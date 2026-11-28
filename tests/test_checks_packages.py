@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from auditless.checks import disable_command_cache, reset_command_cache
+from auditless.checks import CheckResult, disable_command_cache, reset_command_cache
 from auditless.checks_packages import (
     check_apt_security_updates,
     check_package_audit_log,
@@ -24,6 +24,7 @@ from auditless.checks_packages import (
     check_repository_gpg_keys,
     check_vulnerable_packages,
     check_yum_security_plugin,
+    run_all_package_management_checks,
 )
 
 
@@ -118,6 +119,20 @@ class TestCheckYumSecurityPlugin:
         result = check_yum_security_plugin(ssh, "testpass")
         assert result.status == "pass"
         assert "dnf security features are functional" in result.details.lower()
+
+    def test_dnf_security_features_unclear(self):
+        """Should warn when DNF updateinfo output is inconclusive"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "ID=rhel\nID_LIKE=fedora\n", ""),  # cat os-release (rhel family)
+                (0, "/usr/bin/dnf", ""),  # which yum dnf
+                (0, "", ""),  # dnf list | grep plugin - not found
+                (0, "Nothing to do", ""),  # dnf updateinfo list security
+            ]
+        )
+        result = check_yum_security_plugin(ssh, "testpass")
+        assert result.status == "warn"
+        assert "security features unclear" in result.details.lower()
 
     def test_yum_no_security_plugin(self):
         """Should fail when YUM installed but no security plugin"""
@@ -261,6 +276,31 @@ class TestCheckRepositoryGpgKeys:
         assert result.status == "fail"
         assert "no repository gpg keys" in result.details.lower()
 
+    def test_apt_modern_key_count_non_numeric(self):
+        """Should tolerate a non-numeric trusted.gpg.d count"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/apt-get", ""),  # which apt-get yum dnf
+                (0, "1", ""),  # apt-key list | grep -c 'pub'
+                (0, "not-a-count", ""),  # ls /etc/apt/trusted.gpg.d/ | wc -l
+            ]
+        )
+        result = check_repository_gpg_keys(ssh, "testpass")
+        assert result.status == "pass"
+        assert "1 keys" in result.details
+
+    def test_rpm_key_count_non_numeric(self):
+        """Should treat an unparseable RPM key count as no keys"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/yum", ""),  # which apt-get yum dnf
+                (0, "error: package gpg-pubkey is not installed", ""),  # rpm -q
+            ]
+        )
+        result = check_repository_gpg_keys(ssh, "testpass")
+        assert result.status == "fail"
+        assert "no repository gpg keys" in result.details.lower()
+
     def test_no_package_manager(self):
         """Should warn when no package manager found"""
         ssh = mock_ssh_exec(
@@ -324,6 +364,18 @@ class TestCheckPackageSigningEnabled:
         result = check_package_signing_enabled(ssh, "testpass")
         assert result.status == "fail"
         assert "disabled" in result.details.lower()
+
+    def test_yum_gpgcheck_missing(self):
+        """Should fail when YUM/DNF GPG configuration is absent"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/yum", ""),  # which apt-get yum dnf
+                (0, "", ""),  # grep 'gpgcheck' - no configuration found
+            ]
+        )
+        result = check_package_signing_enabled(ssh, "testpass")
+        assert result.status == "fail"
+        assert "configuration not found" in result.details.lower()
 
     def test_apt_unauthenticated_allowed(self):
         """Should fail when APT allows unauthenticated packages"""
@@ -390,6 +442,42 @@ class TestCheckVulnerablePackages:
         result = check_vulnerable_packages(ssh, "testpass")
         assert result.status == "fail"
         assert "15 security updates pending" in result.details
+
+    def test_apt_update_count_non_numeric(self):
+        """Should treat an unparseable APT update count as zero"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/apt", ""),  # which apt dnf yum | head -1
+                (0, "0", ""),  # apt-get update | grep -c 'error'
+                (0, "unknown", ""),  # apt list --upgradable | wc -l
+            ]
+        )
+        result = check_vulnerable_packages(ssh, "testpass")
+        assert result.status == "pass"
+        assert "no security updates" in result.details.lower()
+
+    def test_dnf_update_count_non_numeric(self):
+        """Should treat an unparseable DNF update count as zero"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/dnf", ""),  # which apt dnf yum | head -1
+                (0, "unavailable", ""),  # dnf updateinfo list security | wc -l
+            ]
+        )
+        result = check_vulnerable_packages(ssh, "testpass")
+        assert result.status == "pass"
+        assert "no security updates" in result.details.lower()
+
+    def test_unsupported_package_manager(self):
+        """Should warn for a package manager without a known advisory source"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/pacman", ""),  # which apt dnf yum | head -1
+            ]
+        )
+        result = check_vulnerable_packages(ssh, "testpass")
+        assert result.status == "warn"
+        assert "unsupported package manager: pacman" in result.details.lower()
 
     def test_no_package_manager(self):
         """Should warn when no package manager found"""
@@ -496,6 +584,36 @@ class TestCheckPackageAuditLog:
         assert result.status == "warn"
         assert "no package manager log files found" in result.details.lower()
 
+    def test_logs_found_but_stale(self):
+        """Should warn when package logs exist but are older than 30 days"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "apt_history", ""),  # test -f /var/log/apt/history.log
+                (1, "", ""),  # test -f /var/log/dpkg.log
+                (1, "", ""),  # test -f /var/log/yum.log
+                (1, "", ""),  # test -f /var/log/dnf.log
+                (0, "0", ""),  # find /var/log -mtime -30 | wc -l
+            ]
+        )
+        result = check_package_audit_log(ssh, "testpass")
+        assert result.status == "warn"
+        assert "may be stale" in result.details.lower()
+
+    def test_log_count_non_numeric(self):
+        """Should treat an unparseable recent-log count as stale"""
+        ssh = mock_ssh_exec(
+            [
+                (0, "apt_history", ""),  # test -f /var/log/apt/history.log
+                (1, "", ""),  # test -f /var/log/dpkg.log
+                (1, "", ""),  # test -f /var/log/yum.log
+                (1, "", ""),  # test -f /var/log/dnf.log
+                (0, "unknown", ""),  # find /var/log -mtime -30 | wc -l
+            ]
+        )
+        result = check_package_audit_log(ssh, "testpass")
+        assert result.status == "warn"
+        assert "may be stale" in result.details.lower()
+
     def test_no_package_manager(self):
         """Should warn when no package logs found"""
         ssh = mock_ssh_exec(
@@ -509,3 +627,44 @@ class TestCheckPackageAuditLog:
         result = check_package_audit_log(ssh, "testpass")
         assert result.status == "warn"
         assert "no package manager log files found" in result.details.lower()
+
+
+class TestRunAllPackageManagementChecks:
+    """Test the package-management check runner."""
+
+    def test_run_all_returns_result_from_each_check(self, monkeypatch):
+        """Should invoke every registered check and keep its result."""
+        import auditless.checks_packages as packages_mod
+
+        names = [
+            "check_yum_security_plugin",
+            "check_apt_security_updates",
+            "check_repository_gpg_keys",
+            "check_package_signing_enabled",
+            "check_vulnerable_packages",
+            "check_package_audit_log",
+        ]
+        calls = []
+
+        def fake_check(name):
+            def _fake(ssh, password=""):
+                calls.append((name, ssh, password))
+                return CheckResult(
+                    category="Package Management",
+                    item=name,
+                    status="pass",
+                    details="ok",
+                    recommendation="none",
+                    test_id="PKGS-7300",
+                )
+
+            return _fake
+
+        for name in names:
+            monkeypatch.setattr(packages_mod, name, fake_check(name))
+
+        ssh = object()
+        results = run_all_package_management_checks(ssh, "testpass")
+
+        assert [result.item for result in results] == names
+        assert calls == [(name, ssh, "testpass") for name in names]
