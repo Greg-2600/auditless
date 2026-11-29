@@ -172,7 +172,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 116 — [P3] CLI interactive TUI (`auditless interactive`: pick host → scan → browse results). `cli` (effort: L)
 - [ ] 117 — [P3] Shell completions (bash/zsh/fish) for CLI flags + test IDs. `cli` (effort: S)
 - [ ] 118 — [P3] `--watch` mode (rescan on interval with terminal dashboard). `cli` (effort: M)
-- [ ] 119 — [P3] Public status/health page for the dashboard service (`/healthz` extended: version, uptime, queue depth). `api` (effort: S)
+- [x] 119 — [P3] Public status/health page for the dashboard service (`/healthz` extended: version, uptime, queue depth). `api` (effort: S) (done: `/healthz` stays public and reports status, version, uptime_seconds, and in-memory queued+running scan queue_depth)
 - [ ] 120 — [P3] MCP server (Model Context Protocol) exposing scans/reports to AI assistants, reusing bearer auth. `integrations` (effort: M)
 
 ---

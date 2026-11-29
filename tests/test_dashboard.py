@@ -100,7 +100,35 @@ def _raw_error(client, method: str, path: str, payload=None):
 
 
 def test_healthz(client):
-    assert client.health() == {"status": "ok"}
+    from auditless import __version__
+
+    health = client.health()
+    assert health["status"] == "ok"
+    assert health["version"] == __version__
+    assert isinstance(health["uptime_seconds"], (int, float))
+    assert health["uptime_seconds"] >= 0
+    assert health["queue_depth"] == 0
+
+
+def test_healthz_queue_depth_counts_queued_and_running(client):
+    from auditless.dashboard import ScanJob, _jobs, _jobs_lock
+
+    jobs = [
+        ScanJob(id="health-q", hostname="a", username="u", status="queued"),
+        ScanJob(id="health-r", hostname="b", username="u", status="running"),
+        ScanJob(id="health-d", hostname="c", username="u", status="done"),
+    ]
+    with _jobs_lock:
+        for job in jobs:
+            _jobs[job.id] = job
+            dashboard._jobs_order.append(job.id)
+    try:
+        assert client.health()["queue_depth"] == 2
+    finally:
+        with _jobs_lock:
+            for job in jobs:
+                _jobs.pop(job.id, None)
+                dashboard._jobs_order.remove(job.id)
 
 
 def test_scheduler_status_endpoint(client):
@@ -893,7 +921,7 @@ def test_token_auth_flow(client, monkeypatch):
         assert resp.status == 200
 
     # Liveness, UI shell, and docs stay public.
-    assert client.health() == {"status": "ok"}
+    assert client.health()["status"] == "ok"
     with urllib.request.urlopen(base + "/", timeout=10) as resp:
         html = resp.read().decode()
         assert "tokbar" in html and "sessionStorage" in html
