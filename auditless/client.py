@@ -81,7 +81,7 @@ class ApiClient:
             raise ApiError(exc.code, body) from exc
 
     def health(self) -> dict[str, Any]:
-        """Liveness probe (GET /healthz)."""
+        """Liveness and status probe (GET /healthz)."""
         result: dict[str, Any] = self._request("GET", "/healthz")
         return result
 

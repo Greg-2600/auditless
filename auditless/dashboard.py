@@ -150,6 +150,7 @@ _guarded = [Depends(require_token)]
 _jobs: dict[str, "ScanJob"] = {}
 _jobs_order: list[str] = []
 _jobs_lock = threading.Lock()
+_STARTED_AT = time.time()
 
 _proposals: dict[str, dict] = {}
 _proposals_lock = threading.Lock()
@@ -896,6 +897,16 @@ def delete_job(job_id: str) -> bool:
         if job_id in _jobs_order:
             _jobs_order.remove(job_id)
         return True
+
+
+def _queue_depth() -> int:
+    """Count scan jobs waiting or running (in-memory queue depth)."""
+    with _jobs_lock:
+        return sum(
+            1
+            for job_id in _jobs_order
+            if job_id in _jobs and _jobs[job_id].status in {"queued", "running"}
+        )
 
 
 def get_version_info() -> dict:
@@ -1855,10 +1866,17 @@ def index() -> str:
     return INDEX_HTML
 
 
-@app.get("/healthz", summary="Liveness probe")
+@app.get("/healthz", summary="Liveness and service status probe")
 def healthz() -> dict:
-    """Confirm the server is up."""
-    return {"status": "ok"}
+    """Report liveness plus version, uptime, and scan queue depth."""
+    from . import __version__
+
+    return {
+        "status": "ok",
+        "version": __version__,
+        "uptime_seconds": round(max(0.0, time.time() - _STARTED_AT), 3),
+        "queue_depth": _queue_depth(),
+    }
 
 
 @app.get(
