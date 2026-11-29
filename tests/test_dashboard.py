@@ -1,8 +1,9 @@
 """Tests for the Auditless FastAPI dashboard + documented API.
 
-The suite talks to the app exclusively through the first-party
-ApiClient (real HTTP against uvicorn), so every assertion exercises the
-public API surface exactly as users see it.
+The suite talks to the app through the first-party ApiClient (real HTTP
+against uvicorn), so every assertion exercises the public API surface
+exactly as users see it. Transport-sensitive path guards use an in-process
+TestClient so an unread request body cannot reset a Windows socket.
 """
 
 import asyncio
@@ -528,15 +529,18 @@ def test_client_refuses_non_http_scheme():
         ApiClient("ftp://example.com").health()
 
 
-def test_hostile_ids_never_touch_disk(client):
+def test_hostile_ids_never_touch_disk(asgi_client, tmp_path):
     """Traversal ids 404 without creating files (path-injection guard)."""
-    for hostile in ("..%2Fescape", "..", "a/b"):
-        with pytest.raises(ApiError) as exc_info:
-            client.put_host_key(hostile, "x")
-        assert exc_info.value.status == 404
-        with pytest.raises(ApiError) as exc_info:
-            client.get_host_key(hostile)
-        assert exc_info.value.status == 404
+    data_dir = tmp_path / "data"
+    dashboard.get_store()  # create the database + keys dir up front
+    before = {path for path in data_dir.rglob("*")}
+    for hostile in ("..%2Fescape", "..", "%2E%2E", "a/b"):
+        put = asgi_client.put(f"/api/hosts/{hostile}/key", json={"key": "x"})
+        assert put.status_code == 404
+        get = asgi_client.get(f"/api/hosts/{hostile}/key")
+        assert get.status_code == 404
+    assert {path for path in data_dir.rglob("*")} == before
+    assert not (tmp_path / "escape").exists()
 
 
 def test_jump_key_lifecycle(client):
