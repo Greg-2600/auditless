@@ -909,6 +909,17 @@ def _queue_depth() -> int:
         )
 
 
+def _prom_number(value: float) -> str:
+    """Render a finite number in Prometheus text format without noise."""
+    rendered = f"{float(value):.6f}".rstrip("0").rstrip(".")
+    return rendered or "0"
+
+
+def _prom_label(value: str) -> str:
+    """Escape a Prometheus label value (backslash, quote, newline)."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
 def get_version_info() -> dict:
     """Scanner + API version metadata."""
     import platform
@@ -1877,6 +1888,71 @@ def healthz() -> dict:
         "uptime_seconds": round(max(0.0, time.time() - _STARTED_AT), 3),
         "queue_depth": _queue_depth(),
     }
+
+
+@app.get(
+    "/metrics",
+    summary="Prometheus metrics for scans, scores, and durations",
+    dependencies=_guarded,
+)
+def metrics() -> Response:
+    """Prometheus text exposition of aggregate scan metrics.
+
+    Aggregate only: report counts by status, hardening-index aggregates,
+    scan durations, and the in-memory queue depth. Hostnames, usernames,
+    and report payloads never appear. Every series is a gauge because
+    deleting a report can legitimately lower the value.
+    """
+    snapshot = get_store().report_metrics()
+    lines = [
+        "# HELP auditless_reports_total Stored scan reports (gauge).",
+        "# TYPE auditless_reports_total gauge",
+        f"auditless_reports_total {snapshot['total']}",
+        "# HELP auditless_reports_by_status Stored scan reports by status.",
+        "# TYPE auditless_reports_by_status gauge",
+    ]
+    for status in sorted(snapshot["by_status"]):
+        lines.append(
+            f'auditless_reports_by_status{{status="{_prom_label(status)}"}} '
+            f"{snapshot['by_status'][status]}"
+        )
+    lines += [
+        "# HELP auditless_hardening_index Hardening index across scored reports.",
+        "# TYPE auditless_hardening_index gauge",
+    ]
+    for aggregation, value in (
+        ("average", snapshot["score_avg"]),
+        ("min", snapshot["score_min"]),
+        ("max", snapshot["score_max"]),
+    ):
+        if value is not None:
+            lines.append(
+                f'auditless_hardening_index{{aggregation="{aggregation}"}} '
+                f"{_prom_number(value)}"
+            )
+    lines += [
+        "# HELP auditless_scan_duration_seconds Completed scan duration.",
+        "# TYPE auditless_scan_duration_seconds gauge",
+    ]
+    for aggregation, value in (
+        ("average", snapshot["duration_avg"]),
+        ("max", snapshot["duration_max"]),
+        ("total", snapshot["duration_total"]),
+    ):
+        if snapshot["durations"]:
+            lines.append(
+                f'auditless_scan_duration_seconds{{aggregation="{aggregation}"}} '
+                f"{_prom_number(value)}"
+            )
+    lines += [
+        "# HELP auditless_scan_queue_depth Queued plus running in-memory jobs.",
+        "# TYPE auditless_scan_queue_depth gauge",
+        f"auditless_scan_queue_depth {_queue_depth()}",
+    ]
+    return Response(
+        content="\n".join(lines) + "\n",
+        media_type="text/plain; version=0.0.4",
+    )
 
 
 @app.get(

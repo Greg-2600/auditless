@@ -86,6 +86,34 @@ def test_report_roundtrip(store):
     assert store.delete_report("r1") is False
 
 
+def test_report_metrics_aggregates_and_ignores_bad_durations(store):
+    """Metrics count all rows but score/duration only usable ones; gauges drop."""
+    assert store.report_metrics()["total"] == 0
+    store.save_report(
+        "r1",
+        "h",
+        "u",
+        "done",
+        {"summary": {"hardening_index": 80}},
+        None,
+        "host1",
+        1.0,
+        5.0,
+    )
+    store.save_report("r2", "h", "u", "error", None, "boom", None, 2.0, 1.0)
+    store.save_report("r3", "h", "u", "queued", None, None, None, 3.0, None)
+    snapshot = store.report_metrics()
+    assert snapshot["total"] == 3
+    assert snapshot["by_status"] == {"done": 1, "error": 1, "queued": 1}
+    assert (snapshot["scored"], snapshot["score_avg"]) == (1, 80.0)
+    assert (snapshot["score_min"], snapshot["score_max"]) == (80, 80)
+    assert (snapshot["durations"], snapshot["duration_total"]) == (1, 4.0)
+    assert (snapshot["duration_avg"], snapshot["duration_max"]) == (4.0, 4.0)
+    assert store.delete_report("r1") is True
+    assert store.report_metrics()["total"] == 2
+    assert store.report_metrics()["scored"] == 0
+
+
 def test_host_id_traversal_rejected(store, tmp_path):
     """Hostile ids must never reach the filesystem (CodeQL py/path-injection)."""
     from auditless.store import _safe_id

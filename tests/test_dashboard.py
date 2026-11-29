@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from auditless import dashboard
-from auditless.client import ApiError
+from auditless.client import ApiClient, ApiError
 from auditless.dashboard import get_job, list_jobs
 
 SENTINEL_PASSWORD = "s3cr3t-pw-SENTINEL-9z9z"
@@ -129,6 +129,73 @@ def test_healthz_queue_depth_counts_queued_and_running(client):
             for job in jobs:
                 _jobs.pop(job.id, None)
                 dashboard._jobs_order.remove(job.id)
+
+
+def test_metrics_exposes_aggregate_gauges(client):
+    """Prometheus output covers reports, scores and durations without payloads."""
+    store = dashboard.get_store()
+    store.save_report(
+        "m1",
+        "sensitive-host",
+        "root",
+        "done",
+        canned_report(),
+        None,
+        None,
+        100.0,
+        108.0,
+    )
+    store.save_report(
+        "m2",
+        "sensitive-host",
+        "root",
+        "error",
+        None,
+        "secret-error",
+        None,
+        200.0,
+        204.0,
+    )
+    body = client.metrics()
+    assert body.startswith("# HELP ")
+    assert "# TYPE auditless_reports_total gauge" in body
+    assert "auditless_reports_total 2\n" in body
+    assert 'auditless_reports_by_status{status="done"} 1\n' in body
+    assert 'auditless_reports_by_status{status="error"} 1\n' in body
+    assert 'auditless_hardening_index{aggregation="average"} 50\n' in body
+    assert 'auditless_hardening_index{aggregation="min"} 50\n' in body
+    assert 'auditless_hardening_index{aggregation="max"} 50\n' in body
+    assert 'auditless_scan_duration_seconds{aggregation="average"} 6\n' in body
+    assert 'auditless_scan_duration_seconds{aggregation="max"} 8\n' in body
+    assert 'auditless_scan_duration_seconds{aggregation="total"} 12\n' in body
+    assert body.endswith("auditless_scan_queue_depth 0\n")
+    assert "sensitive-host" not in body
+    assert "secret-error" not in body
+
+
+def test_metrics_empty_store_omits_aggregates_and_escapes_labels(client):
+    """No scores or durations means no series; status labels are escaped."""
+    body = client.metrics()
+    assert "auditless_reports_total 0\n" in body
+    assert "auditless_hardening_index{aggregation=" not in body
+    assert "auditless_scan_duration_seconds{aggregation=" not in body
+
+    status = 'quote"back\\slash\nline'
+    dashboard.get_store().save_report(
+        "m3", "h", "u", status, None, None, None, 1.0, 2.0
+    )
+    body = client.metrics()
+    assert 'status="quote\\"back\\\\slash\\nline"} 1\n' in body
+
+
+def test_metrics_respects_token_auth(client, monkeypatch):
+    """The metrics route is guarded when an env token is configured."""
+    monkeypatch.setenv("AUDITLESS_TOKEN", "metrics-token")
+    with pytest.raises(ApiError) as exc:
+        client.metrics()
+    assert exc.value.status == 401
+    authed = ApiClient(client.base_url, token="metrics-token")
+    assert "auditless_reports_total 0\n" in authed.metrics()
 
 
 def test_scheduler_status_endpoint(client):
