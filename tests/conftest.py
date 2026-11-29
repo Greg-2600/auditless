@@ -48,3 +48,24 @@ def client(tmp_path, monkeypatch):
     dashboard.reset_store()
     dashboard._jobs.clear()
     dashboard._jobs_order.clear()
+
+
+@pytest.fixture()
+def asgi_client(tmp_path, monkeypatch):
+    """In-process ASGI client for transport-sensitive guards.
+
+    An unmatched route returns 404 without reading the request body. Over a
+    real Windows socket that can surface as ConnectionResetError before the
+    response reaches the client, so these checks stay in-process.
+    """
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("AUDITLESS_DATA_DIR", str(tmp_path / "data"))
+    dashboard.reset_store()
+    dashboard._jobs.clear()
+    dashboard._jobs_order.clear()
+    with TestClient(app) as api:
+        yield api
+    dashboard.reset_store()
+    dashboard._jobs.clear()
+    dashboard._jobs_order.clear()
