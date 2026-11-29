@@ -5,12 +5,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import auditless.checks_tls as tls_module
 from auditless.checks import disable_command_cache, reset_command_cache
 from auditless.checks_tls import (
     _extract_tls_cert_paths,
     _parse_not_after,
     check_tls_certificate_expiry,
+    get_tls_cert_warn_days,
     run_all_tls_checks,
+    set_tls_cert_warn_days,
 )
 
 
@@ -281,6 +284,114 @@ class TestTlsConfigParsing:
         parsed = _parse_not_after("notAfter=Jan  1 00:00:00 2030 GMT")
         assert parsed is not None
         assert parsed.year == 2030
+
+
+class TestTlsConfigParsingEdgeCases:
+    """Coverage for parsing fallbacks that the common directives do not hit."""
+
+    def test_service_label_falls_back_to_config_directory(self):
+        output = (
+            "/etc/mysql/my.cnf:2:ssl_cert = /etc/mysql/server.pem\n"
+            "/etc/my.cnf:2:ssl_cert = /etc/mysql/alt.pem\n"
+            "/etc/postgresql/15/main/postgresql.conf:2:ssl_cert = /etc/ssl/pg.pem\n"
+            "/etc/nginx/conf.d/ssl.conf:2:ssl_cert = /etc/nginx/site.pem\n"
+            "/etc/apache2/sites-enabled/ssl.conf:2:ssl_cert = /etc/apache2/site.pem\n"
+            "/etc/httpd/conf/ssl.conf:2:ssl_cert = /etc/httpd/site.pem\n"
+            "/etc/custom/service.conf:2:ssl_cert = /opt/service/site.pem\n"
+        )
+
+        assert _extract_tls_cert_paths(output) == [
+            ("mysql/mariadb", "/etc/mysql/server.pem"),
+            ("mysql/mariadb", "/etc/mysql/alt.pem"),
+            ("postgresql", "/etc/ssl/pg.pem"),
+            ("nginx", "/etc/nginx/site.pem"),
+            ("apache", "/etc/apache2/site.pem"),
+            ("apache", "/etc/httpd/site.pem"),
+            ("local service", "/opt/service/site.pem"),
+        ]
+
+    def test_inline_comment_is_removed_from_directive_value(self):
+        output = (
+            "/etc/nginx/nginx.conf:30:ssl_certificate "
+            "/etc/nginx/cert.pem # managed by certbot\n"
+        )
+
+        assert _extract_tls_cert_paths(output) == [("nginx", "/etc/nginx/cert.pem")]
+
+    def test_unresolved_variable_reference_is_discarded(self):
+        output = (
+            "/etc/nginx/nginx.conf:30:ssl_certificate ${cert_dir}/cert.pem\n"
+            "/etc/nginx/nginx.conf:31:ssl_certificate /etc/nginx/valid.pem\n"
+        )
+
+        assert _extract_tls_cert_paths(output) == [("nginx", "/etc/nginx/valid.pem")]
+
+    def test_value_less_and_malformed_directives_are_ignored(self):
+        output = (
+            "/etc/nginx/nginx.conf:32:ssl_certificate\n"
+            "/etc/nginx/nginx.conf:33:123ssl_certificate /etc/nginx/bad.pem\n"
+            "/etc/nginx/nginx.conf:34:ssl_certificate /etc/nginx/good.pem;\n"
+        )
+
+        assert _extract_tls_cert_paths(output) == [("nginx", "/etc/nginx/good.pem")]
+
+    def test_parse_not_after_assumes_utc_without_timezone(self):
+        parsed = _parse_not_after("notAfter=Tue Jan  1 00:00:00 2030")
+
+        assert parsed == datetime(2030, 1, 1, tzinfo=timezone.utc)
+
+
+def test_configured_warn_days_apply_without_per_call_override(monkeypatch):
+    monkeypatch.setattr(tls_module, "TLS_CERT_WARN_DAYS", 30)
+    set_tls_cert_warn_days(60)
+    assert get_tls_cert_warn_days() == 60
+
+    ssh = mock_ssh_exec(
+        [
+            (
+                0,
+                _config_line(
+                    "/etc/nginx/nginx.conf", "ssl_certificate", "/etc/nginx/cert.pem"
+                ),
+                "",
+            ),
+            (0, _expiry(45), ""),
+        ]
+    )
+
+    result = check_tls_certificate_expiry(ssh)
+
+    assert result.status == "warn"
+    assert "expiring within 60 days" in result.details
+
+
+def test_expired_and_unreadable_certificates_are_both_reported():
+    ssh = mock_ssh_exec(
+        [
+            (
+                0,
+                _config_line(
+                    "/etc/postfix/main.cf",
+                    "smtpd_tls_cert_file",
+                    "/etc/postfix/expired.pem",
+                )
+                + _config_line(
+                    "/etc/apache2/sites-enabled/default-ssl.conf",
+                    "SSLCertificateFile",
+                    "/etc/apache2/missing.pem",
+                ),
+                "",
+            ),
+            (0, _expiry(-2), ""),
+            (1, "", "No such file"),
+        ]
+    )
+
+    result = check_tls_certificate_expiry(ssh, warn_days=30)
+
+    assert result.status == "fail"
+    assert "Expired certificate(s)" in result.details
+    assert "unreadable: apache /etc/apache2/missing.pem" in result.details
 
 
 def test_run_all_tls_checks_returns_one_result():
