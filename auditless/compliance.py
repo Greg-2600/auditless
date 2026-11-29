@@ -318,19 +318,27 @@ FRAMEWORKS: dict[str, Framework] = {
 }
 
 
+def _detect_framework(os_string: str) -> tuple[str, bool]:
+    """Resolve the auto-detection chain and whether a marker matched."""
+    text = (os_string or "").lower()
+    if "debian" in text:
+        return "cis-debian12", True
+    for marker in ("rhel", "red hat", "centos", "rocky", "alma", "oracle"):
+        if marker in text:
+            return "cis-rhel9", True
+    if "ubuntu" in text:
+        return "cis-ubuntu22", True
+    return "cis-ubuntu22", False
+
+
 def detect_framework(os_string: str) -> str:
     """Pick a framework from a report's OS string (auto mode).
 
-    Returns a framework id; unknown distros fall back to cis-ubuntu22
-    and the caller records what was detected.
+    Returns a framework id; unknown or empty OS strings fall back to
+    cis-ubuntu22. Callers that need to surface the fallback should use
+    ``compliance_summary``'s ``detection`` block.
     """
-    text = (os_string or "").lower()
-    if "debian" in text:
-        return "cis-debian12"
-    for marker in ("rhel", "red hat", "centos", "rocky", "alma", "oracle"):
-        if marker in text:
-            return "cis-rhel9"
-    return "cis-ubuntu22"
+    return _detect_framework(os_string)[0]
 
 
 def _score_of(status: str) -> float:
@@ -344,14 +352,36 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
         report: Stored report payload (checks + optional system info).
         framework: Framework id, or "auto" to detect from report.system.os.
 
-    Returns benchmark metadata, per-control verdicts (worst contributing
-    check wins), per-section scores, an overall 0-100 score, coverage,
-    and the unmapped "extended" checks.
+    Returns benchmark metadata, auto-detection provenance (mode, matched,
+    fallback, reason), per-control verdicts (worst contributing check
+    wins), per-section scores, an overall 0-100 score, coverage, and the
+    unmapped "extended" checks.
     """
+    os_string = (report.get("system") or {}).get("os", "")
     if framework == "auto":
-        detected = detect_framework((report.get("system") or {}).get("os", ""))
+        detected, matched = _detect_framework(os_string)
+        detection = {
+            "mode": "auto",
+            "os": os_string,
+            "framework": detected,
+            "matched": matched,
+            "fallback": not matched,
+            "reason": (
+                ""
+                if matched
+                else "no known distro marker in OS string; fell back to cis-ubuntu22"
+            ),
+        }
     else:
         detected = framework
+        detection = {
+            "mode": "explicit",
+            "os": os_string,
+            "framework": detected,
+            "matched": True,
+            "fallback": False,
+            "reason": "",
+        }
     if detected not in FRAMEWORKS:
         raise ValueError(f"unknown framework {detected!r}")
     active = FRAMEWORKS[detected]
@@ -439,6 +469,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
     return {
         "benchmark": f"{active.title} {active.version}",
         "framework": active.id,
+        "detection": detection,
         "overall_score": overall,
         "coverage": {
             "mapped_checks": mapped,

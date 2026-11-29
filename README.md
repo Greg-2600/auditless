@@ -426,6 +426,14 @@ out-of-scope checks are explicitly listed, never silent):
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
 - PCI-DSS v4.0 (focused overlay: firewall, auth, logging, integrity)
 
+Auto-detection reads the report's OS string in this order: Debian,
+then the RHEL family (`rhel`, `red hat`, `centos`, `rocky`, `alma`,
+`oracle`), then Ubuntu. Unknown or empty OS strings still score against
+Ubuntu 22.04, but the response marks the fallback explicitly
+(`detection.matched=false`, `detection.fallback=true`, with a reason)
+so an unrecognised distro is never silently presented as a match. Pass
+an explicit framework id to override detection.
+
 ```bash
 curl http://127.0.0.1:8080/api/compliance/controls | head -c 300
 ```

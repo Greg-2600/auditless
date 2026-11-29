@@ -88,8 +88,60 @@ def test_detect_framework():
     assert detect_framework("Debian GNU/Linux 12 (bookworm)") == "cis-debian12"
     assert detect_framework("Red Hat Enterprise Linux 9.4") == "cis-rhel9"
     assert detect_framework("Rocky Linux 9.3") == "cis-rhel9"
+    assert detect_framework("CentOS Stream 9") == "cis-rhel9"
+    assert detect_framework("AlmaLinux 9.4") == "cis-rhel9"
+    assert detect_framework("Oracle Linux Server 9.4") == "cis-rhel9"
     assert detect_framework("") == "cis-ubuntu22"
     assert detect_framework("Something Else 1.0") == "cis-ubuntu22"
+
+
+def test_auto_detection_records_match():
+    summary = compliance_summary(
+        {
+            "system": {"os": "Debian GNU/Linux 12 (bookworm)"},
+            "summary": {},
+            "checks": [],
+        }
+    )
+    assert summary["detection"] == {
+        "mode": "auto",
+        "os": "Debian GNU/Linux 12 (bookworm)",
+        "framework": "cis-debian12",
+        "matched": True,
+        "fallback": False,
+        "reason": "",
+    }
+
+
+def test_auto_detection_marks_unknown_distro_fallback():
+    summary = compliance_summary(
+        {"system": {"os": "Something Else 1.0"}, "summary": {}, "checks": []}
+    )
+    assert summary["framework"] == "cis-ubuntu22"
+    detection = summary["detection"]
+    assert detection["mode"] == "auto"
+    assert detection["matched"] is False
+    assert detection["fallback"] is True
+    assert "fell back to cis-ubuntu22" in detection["reason"]
+
+
+def test_auto_detection_marks_empty_os_fallback():
+    summary = compliance_summary({"summary": {}, "checks": []})
+    assert summary["framework"] == "cis-ubuntu22"
+    assert summary["detection"]["fallback"] is True
+    assert summary["detection"]["os"] == ""
+
+
+def test_explicit_framework_records_mode():
+    summary = compliance_summary({"summary": {}, "checks": []}, "pci-dss4")
+    assert summary["detection"] == {
+        "mode": "explicit",
+        "os": "",
+        "framework": "pci-dss4",
+        "matched": True,
+        "fallback": False,
+        "reason": "",
+    }
 
 
 def test_frameworks_all_registered():
