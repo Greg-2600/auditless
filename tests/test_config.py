@@ -344,3 +344,86 @@ def test_profile_lint_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["profile", "bogus"])
     assert exc_info.value.code == 2
+
+
+def test_load_profile_empty_file_uses_defaults(tmp_path: Path) -> None:
+    """An empty YAML document loads as the default profile."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "empty.yaml"
+    profile.write_text("", encoding="utf-8")
+    assert load_profile(profile) == ScanProfile()
+
+
+def test_load_profile_auto_skips_invalid_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken candidate is skipped so a later valid profile can load."""
+    _isolate(tmp_path, monkeypatch)
+    (tmp_path / "auditless.yaml").write_text("name: [broken\n", encoding="utf-8")
+    _write(tmp_path / ".auditless.yaml", "fallback")
+    profile = load_profile_auto()
+    assert profile is not None
+    assert profile.name == "fallback"
+
+
+def test_should_skip_test_without_profile() -> None:
+    """No profile means nothing is filtered out."""
+    from auditless.config import should_skip_test
+
+    assert should_skip_test("AUTH-9328", "Authentication", None) is False
+
+
+def test_lint_profile_requires_mapping() -> None:
+    """Non-mapping YAML documents are rejected with a clear error."""
+    from auditless.config import lint_profile
+
+    assert lint_profile(["not", "a", "mapping"]) == (
+        ["profile must be a mapping of settings"],
+        [],
+    )
+
+
+def test_lint_rejects_non_string_list_entries() -> None:
+    """List fields must contain strings, including skip_categories."""
+    from auditless.config import lint_profile
+
+    errors, _ = lint_profile(
+        {
+            "skip_tests": [123],
+            "only_tests": [None],
+            "skip_categories": [42],
+        }
+    )
+    assert "'skip_tests' entries must be strings" in errors
+    assert "'only_tests' entries must be strings" in errors
+    assert "'skip_categories' entries must be strings" in errors
+
+
+def test_lint_profile_file_empty_document(tmp_path: Path) -> None:
+    """An empty profile file is valid and produces no findings."""
+    from auditless.config import lint_profile_file
+
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("", encoding="utf-8")
+    assert lint_profile_file(empty) == ([], [])
+
+
+def test_pyyaml_missing_behaviour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without PyYAML, loaders fail clearly and lint reports a requirement."""
+    import auditless.config as config
+
+    monkeypatch.setattr(config, "YAML_AVAILABLE", False)
+    with pytest.raises(ImportError, match="PyYAML is required"):
+        config.load_profile(tmp_path / "profile.yaml")
+    with pytest.raises(ImportError, match="PyYAML is required"):
+        config.create_default_profile(tmp_path / "profile.yaml")
+    assert config.load_profile_auto() is None
+    existing = tmp_path / "profile.yaml"
+    existing.write_text("name: x\n", encoding="utf-8")
+    assert config.lint_profile_file(existing) == (
+        ["PyYAML is required for profile support"],
+        [],
+    )
