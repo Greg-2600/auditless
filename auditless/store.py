@@ -641,6 +641,43 @@ class Store:
             cursor = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
         return cursor.rowcount > 0
 
+    def report_metrics(self) -> dict[str, Any]:
+        """Aggregate stored-report counters for the Prometheus endpoint.
+
+        Returns totals grouped by status plus score and duration aggregates.
+        Only reports with a score or a usable duration contribute to those
+        aggregates. These are gauges, not counters: deleting a report can
+        legitimately lower them.
+        """
+        with _connect(self.db_path) as conn:
+            total = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+            status_rows = conn.execute(
+                "SELECT status, COUNT(*) FROM reports GROUP BY status"
+            ).fetchall()
+            score = conn.execute(
+                "SELECT COUNT(*), AVG(hardening_index), MIN(hardening_index),"
+                " MAX(hardening_index) FROM reports"
+                " WHERE hardening_index IS NOT NULL"
+            ).fetchone()
+            duration = conn.execute(
+                "SELECT COUNT(*), SUM(finished_at - created_at),"
+                " AVG(finished_at - created_at), MAX(finished_at - created_at)"
+                " FROM reports WHERE created_at IS NOT NULL"
+                " AND finished_at IS NOT NULL AND finished_at >= created_at"
+            ).fetchone()
+        return {
+            "total": int(total or 0),
+            "by_status": {str(row[0]): int(row[1]) for row in status_rows},
+            "scored": int(score[0] or 0),
+            "score_avg": score[1],
+            "score_min": score[2],
+            "score_max": score[3],
+            "durations": int(duration[0] or 0),
+            "duration_total": duration[1] or 0.0,
+            "duration_avg": duration[2] or 0.0,
+            "duration_max": duration[3] or 0.0,
+        }
+
     # -- schedules ----------------------------------------------------
 
     def create_schedule(

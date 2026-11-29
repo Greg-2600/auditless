@@ -313,6 +313,8 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   lag, recent failures, and whether the scheduler worker is busy
 - `GET /healthz` stays public and reports service status, version,
   uptime, and in-memory scan queue depth (queued + running jobs)
+- `GET /metrics` returns Prometheus text gauges: stored report counts
+  (total and by status), hardening index, scan durations, and queue depth
 - The SSH password is write-only: in server memory for the run only —
   never stored, logged, or returned by the API. The dashboard binds to
   localhost; do not expose it to untrusted networks without authentication
@@ -333,7 +335,8 @@ curl -H "Authorization: Bearer $AUDITLESS_TOKEN" http://127.0.0.1:8080/api/scans
 ```
 
 Without the variable, the historical behavior applies (loopback-only,
-no auth). `/`, `/docs`, `/openapi.json` and `/healthz` stay public.
+no auth). `/`, `/docs`, `/openapi.json` and `/healthz` stay public;
+`/metrics` is guarded like the API routes.
 
 ### Operator trust: encrypted secrets, audit trail
 

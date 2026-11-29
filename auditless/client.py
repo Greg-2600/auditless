@@ -85,6 +85,11 @@ class ApiClient:
         result: dict[str, Any] = self._request("GET", "/healthz")
         return result
 
+    def metrics(self) -> str:
+        """Prometheus text exposition of aggregate metrics (GET /metrics)."""
+        result: str = self._request("GET", "/metrics")
+        return result
+
     def version(self) -> dict[str, Any]:
         """Scanner + API version metadata (GET /api/version)."""
         result: dict[str, Any] = self._request("GET", "/api/version")

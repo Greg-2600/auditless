@@ -160,7 +160,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 104 — [P3] PDF report export (via HTML → print pipeline, no new runtime dep if possible). `reports` (effort: M)
 - [ ] 105 — [P3] CI machine-readable outputs: SARIF (`--format sarif`) for code-scanning ingestion + JUnit XML for test-tab ingestion. `reports` (effort: M)
 - [ ] 106 — [P3] CycloneDX + SPDX report artifacts alongside existing SBOM attestation. `reports` (effort: S)
-- [ ] 107 — [P3] Prometheus metrics endpoint (`/metrics`: scans, scores, durations). `api` (effort: S)
+- [x] 107 — [P3] Prometheus metrics endpoint (`/metrics`: scans, scores, durations). `api` (effort: S) (done: guarded Prometheus text exposition with report counts by status, hardening-index and scan-duration aggregates, and in-memory queue depth; only aggregate values are exposed, never hostnames or payloads)
 - [ ] 108 — [P3] Grafana dashboard JSON + ELK/Splunk field mapping docs. `integrations` (effort: M)
 - [ ] 109 — [P3] Slack/Teams/PagerDuty notifiers in addition to generic webhook. `integrations` (effort: M)
 - [ ] 110 — [P3] Jira/ServiceNow auto-ticketing for failed criticals (dedupe by test-ID + host). `integrations` (effort: M)
