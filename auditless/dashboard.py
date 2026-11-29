@@ -34,12 +34,17 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, SecretStr
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .discovery import parse_network, probe_hosts
 from .heatmap import build_heatmap
@@ -1695,6 +1700,153 @@ app = FastAPI(
     ),
     version="1.0",
 )
+
+PROBLEM_CONTENT = {
+    "application/problem+json": {
+        "schema": {"$ref": "#/components/schemas/Problem"},
+        "example": {
+            "type": "about:blank",
+            "title": "Not Found",
+            "status": 404,
+            "detail": "unknown report",
+            "instance": "/api/reports/unknown",
+        },
+    }
+}
+
+PROBLEM_SERVER_CONTENT = {
+    "application/problem+json": {
+        "schema": {"$ref": "#/components/schemas/Problem"},
+        "example": {
+            "type": "about:blank",
+            "title": "Internal Server Error",
+            "status": 500,
+            "detail": "Internal server error",
+            "instance": "/api/scans",
+        },
+    }
+}
+
+PROBLEM_SCHEMA = {
+    "type": "object",
+    "required": ["type", "title", "status", "detail"],
+    "properties": {
+        "type": {"type": "string", "format": "uri-reference"},
+        "title": {"type": "string"},
+        "status": {"type": "integer"},
+        "detail": {"type": "string"},
+        "instance": {"type": "string", "format": "uri-reference"},
+    },
+    "example": PROBLEM_CONTENT["application/problem+json"]["example"],
+}
+
+
+def _problem_response(
+    request: Request,
+    status: int,
+    title: str,
+    detail: str,
+    headers: dict[str, str] | None = None,
+    **extra: object,
+) -> JSONResponse:
+    """Render an RFC 7807 problem document for an API error."""
+    body: dict[str, object] = {
+        "type": "about:blank",
+        "title": title,
+        "status": status,
+        "detail": detail,
+        "instance": request.url.path,
+    }
+    body.update(extra)
+    return JSONResponse(
+        status_code=status,
+        content=body,
+        media_type="application/problem+json",
+        headers=headers,
+    )
+
+
+def _status_title(status: int) -> str:
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return "HTTP error"
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_exception_problem(
+    request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    detail = exc.detail if isinstance(exc.detail, str) else json.dumps(exc.detail)
+    return _problem_response(
+        request,
+        exc.status_code,
+        _status_title(exc.status_code),
+        detail,
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_problem(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    return _problem_response(
+        request,
+        422,
+        _status_title(422),
+        "Request validation failed",
+        errors=jsonable_encoder(exc.errors()),
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_problem(
+    request: Request, _exc: Exception
+) -> JSONResponse:
+    return _problem_response(request, 500, _status_title(500), "Internal server error")
+
+
+def _problem_openapi() -> dict:
+    """Add the shared problem schema and 4xx/5xx responses to the OpenAPI spec."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+    )
+    schemas = schema.setdefault("components", {}).setdefault("schemas", {})
+    schemas["Problem"] = PROBLEM_SCHEMA
+    methods = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+    for path_item in schema.get("paths", {}).values():
+        for method, operation in path_item.items():
+            if method not in methods:
+                continue
+            responses = operation.setdefault("responses", {})
+            for code in list(responses):
+                if code[:1] in {"4", "5"}:
+                    content = (
+                        PROBLEM_CONTENT if code[:1] == "4" else PROBLEM_SERVER_CONTENT
+                    )
+                    responses[code] = {
+                        "description": responses[code].get("description", "Error"),
+                        "content": content,
+                    }
+            responses.setdefault(
+                "4XX",
+                {"description": "Client error", "content": PROBLEM_CONTENT},
+            )
+            responses.setdefault(
+                "5XX",
+                {"description": "Server error", "content": PROBLEM_SERVER_CONTENT},
+            )
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _problem_openapi  # type: ignore[method-assign]
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)

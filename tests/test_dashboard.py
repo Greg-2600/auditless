@@ -5,6 +5,7 @@ ApiClient (real HTTP against uvicorn), so every assertion exercises the
 public API surface exactly as users see it.
 """
 
+import asyncio
 import json
 import socket
 import time
@@ -73,6 +74,28 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def _raw_error(client, method: str, path: str, payload=None):
+    import urllib.error
+    import urllib.request
+
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        client.base_url + path, data=data, headers=headers, method=method
+    )
+    try:
+        urllib.request.urlopen(request, timeout=10)
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, exc.headers.get("Content-Type", ""), exc.read().decode()
+        finally:
+            exc.close()
+    raise AssertionError("expected HTTP error")
 
 
 def test_healthz(client):
@@ -318,6 +341,97 @@ def test_openapi_spec_is_complete(client):
         "enable_rootkit_scan",
     ):
         assert field in props, field
+
+
+def test_http_errors_use_problem_json(client):
+    status, content_type, body = _raw_error(client, "GET", "/api/scans/nope")
+    assert status == 404
+    assert content_type == "application/problem+json"
+    problem = json.loads(body)
+    assert problem["type"] == "about:blank"
+    assert problem["title"] == "Not Found"
+    assert problem["status"] == 404
+    assert problem["detail"] == "unknown scan id"
+    assert problem["instance"] == "/api/scans/nope"
+
+
+def test_other_http_errors_use_problem_json(client):
+    status, content_type, body = _raw_error(
+        client, "GET", "/api/reports?since=not-a-time"
+    )
+    assert status == 400
+    assert content_type == "application/problem+json"
+    problem = json.loads(body)
+    assert problem["title"] == "Bad Request"
+    assert problem["detail"] == "since must be epoch seconds or ISO-8601"
+    assert problem["instance"] == "/api/reports"
+
+    status, content_type, body = _raw_error(client, "DELETE", "/healthz")
+    assert status == 405
+    assert content_type == "application/problem+json"
+    assert json.loads(body)["status"] == 405
+
+
+def test_validation_errors_use_problem_json(client):
+    status, content_type, body = _raw_error(client, "POST", "/api/scans", [1, 2])
+    assert status == 422
+    assert content_type == "application/problem+json"
+    problem = json.loads(body)
+    assert problem["title"].startswith("Unprocessable")
+    assert problem["status"] == 422
+    assert problem["detail"] == "Request validation failed"
+    assert problem["errors"]
+
+
+def test_unhandled_exception_uses_problem_json():
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/boom",
+        "headers": [],
+        "query_string": b"",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 1),
+        "root_path": "",
+        "http_version": "1.1",
+    }
+    response = asyncio.run(
+        dashboard._unhandled_exception_problem(Request(scope), RuntimeError("secret"))
+    )
+    assert response.status_code == 500
+    assert response.media_type == "application/problem+json"
+    body = json.loads(response.body)
+    assert body["status"] == 500
+    assert body["title"] == "Internal Server Error"
+    assert "secret" not in response.body.decode()
+
+
+def test_openapi_documents_problem_errors(client):
+    spec = client.openapi_spec()
+    problem = spec["components"]["schemas"]["Problem"]
+    assert problem["required"] == ["type", "title", "status", "detail"]
+    assert problem["example"]["status"] == 404
+    methods = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+    for path, path_item in spec["paths"].items():
+        for method, operation in path_item.items():
+            if method not in methods:
+                continue
+            responses = operation["responses"]
+            assert "4XX" in responses, (method, path)
+            assert "5XX" in responses, (method, path)
+            client_example = responses["4XX"]["content"]["application/problem+json"]
+            server_example = responses["5XX"]["content"]["application/problem+json"]
+            assert client_example["example"]["status"] == 404
+            assert server_example["example"]["status"] == 500
+            for code, response in responses.items():
+                if code[:1] not in {"4", "5"}:
+                    continue
+                media = response.get("content", {}).get("application/problem+json")
+                assert media is not None, (method, path, code)
+                assert media["schema"] == {"$ref": "#/components/schemas/Problem"}
 
 
 def test_profiles_endpoint_returns_list(client):
