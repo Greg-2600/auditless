@@ -12,6 +12,14 @@ import pytest
 
 from auditless.checks import disable_command_cache, reset_command_cache
 from auditless.checks_database import (
+    _assess_datastore,
+    _detect_datastores,
+    _is_loopback_address,
+    _listener_section,
+    _normalize_host,
+    _parse_elasticsearch_config,
+    _parse_memcached_config,
+    _split_host_port,
     check_database_backup_configuration,
     check_database_service_hardening,
     check_datastore_auth,
@@ -811,3 +819,198 @@ class TestRunAllDatabaseChecks:
         assert len(results) == 9
         assert all(r.status == "unknown" for r in results)
         assert all("error" in r.details.lower() for r in results)
+
+
+class TestDatabaseCheckBranches:
+    """Exercise warning/error branches and parser edge cases (DBS-1000..1008)."""
+
+    def test_mysql_root_password_unverifiable_warns(self):
+        """A non-auth failure while probing root access must warn, not pass."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/mysql", ""),  # which mysql
+                (1, "", "socket connection failed"),  # mysql probe, no ERROR text
+            ]
+        )
+
+        result = check_mysql_root_password(ssh)
+
+        assert result.status == "warn"
+        assert "could not verify" in result.details.lower()
+
+    def test_mysql_anonymous_accounts_permission_error_warns(self):
+        """A MySQL error must not be reported as a clean no-anonymous result."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/mysql", ""),  # which mysql
+                (1, "", "ERROR 1045 (28000): Access denied"),  # SELECT users
+            ]
+        )
+
+        result = check_mysql_anonymous_accounts(ssh, password="test")
+
+        assert result.status == "warn"
+        assert "cannot verify" in result.details.lower()
+
+    def test_mysql_remote_root_permission_error_warns(self):
+        """Permission failures while reading remote root rows must warn."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/mysql", ""),  # which mysql
+                (1, "", ""),  # grep bind-address (not found)
+                (1, "", "ERROR 1045 (28000): Access denied"),  # SELECT users
+            ]
+        )
+
+        result = check_mysql_remote_root(ssh, password="test")
+
+        assert result.status == "warn"
+        assert "cannot verify" in result.details.lower()
+
+    def test_postgresql_plain_password_authentication_warns(self):
+        """PostgreSQL password auth without md5/scram is weak but not trust."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/psql", ""),  # which psql
+                (0, "active", ""),  # systemctl is-active
+                (0, "/etc/postgresql/14/main/pg_hba.conf", ""),  # find
+                (0, "host all all 10.0.0.0/8 password", ""),  # grep auth
+            ]
+        )
+
+        result = check_postgresql_security(ssh, password="test")
+
+        assert result.status == "warn"
+        assert "plain 'password'" in result.details
+
+    def test_postgresql_missing_config_warns(self):
+        """A running PostgreSQL without a discoverable pg_hba.conf must warn."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/psql", ""),  # which psql
+                (0, "active", ""),  # systemctl is-active
+                (0, "", ""),  # find pg_hba.conf returns nothing
+            ]
+        )
+
+        result = check_postgresql_security(ssh, password="test")
+
+        assert result.status == "warn"
+        assert "could not locate" in result.details.lower()
+
+    def test_mongodb_security_section_without_authorization_warns(self):
+        """A security block lacking an authorization directive is ambiguous."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/mongod", ""),  # which mongod
+                (0, "12345", ""),  # systemctl is-active / pgrep
+                (0, "security:\n  keyFile: /etc/mongodb.key", ""),  # grep
+            ]
+        )
+
+        result = check_mongodb_authentication(ssh, password="test")
+
+        assert result.status == "warn"
+        assert "authorization unclear" in result.details.lower()
+
+    def test_detect_datastores_from_config_markers(self):
+        """CONF: markers identify Redis, Memcached, and Elasticsearch."""
+        output = (
+            "CONF:/etc/redis/redis.conf\n"
+            "CONF:/etc/memcached.conf\n"
+            "CONF:/etc/elasticsearch/elasticsearch.yml\n"
+            "CONF:/etc/other.conf\n"
+        )
+
+        assert _detect_datastores(output) == {
+            "redis",
+            "memcached",
+            "elasticsearch",
+        }
+
+    def test_split_host_port_rejects_malformed_tokens(self):
+        """Malformed address tokens return None instead of raising."""
+        assert _split_host_port("   ") is None
+        assert _split_host_port("[::1") is None
+        assert _split_host_port("[::1]missing-colon") is None
+        assert _split_host_port("host:not-a-port") is None
+        assert _split_host_port("[2001:db8::1]:8080") == ("2001:db8::1", 8080)
+        assert _split_host_port("127.0.0.1:80") == ("127.0.0.1", 80)
+
+    def test_normalize_host_strips_zone_and_brackets(self):
+        """IPv6 zone identifiers and brackets are removed for comparison."""
+        assert _normalize_host("fe80::1%eth0") == "fe80::1"
+        assert _normalize_host("-127.0.0.1") == "127.0.0.1"
+        assert _normalize_host("[::1]") == "::1"
+
+    def test_is_loopback_address_handles_names_and_mapped_ipv6(self):
+        """Loopback names, invalid text, and IPv4-mapped IPv6 are classified."""
+        assert _is_loopback_address("localhost") is True
+        assert _is_loopback_address("not-an-address") is False
+        assert _is_loopback_address("::ffff:127.0.0.1") is True
+        assert _is_loopback_address("::ffff:8.8.8.8") is False
+        assert _is_loopback_address("10.0.0.1") is False
+
+    def test_parse_memcached_config_variants(self):
+        """Memcached parser handles shlex errors plus --listen= and -lADDR."""
+        assert _parse_memcached_config('-l "127.0.0.1\n-S\n') == (True, True)
+        assert _parse_memcached_config("--listen=127.0.0.1\n") == (False, False)
+        assert _parse_memcached_config("-l127.0.0.1\n") == (False, False)
+        assert _parse_memcached_config("-l127.0.0.1,10.0.0.1\n") == (True, False)
+
+    def test_parse_elasticsearch_config_variants(self):
+        """Elasticsearch parser handles bare keys and bracketed host lists."""
+        assert _parse_elasticsearch_config("network.host\n") == (False, False)
+        assert _parse_elasticsearch_config("network.host: [_local_]\n") == (
+            False,
+            False,
+        )
+        assert _parse_elasticsearch_config('network.host: ["_site_"]\n') == (
+            True,
+            False,
+        )
+        assert _parse_elasticsearch_config("network.host: []\n") == (False, False)
+
+    def test_assess_datastore_auth_and_loopback_only_paths(self):
+        """Assessor reports auth without listeners and loopback-only listeners."""
+        assert _assess_datastore("Redis", (6379,), {}, False, True, "auth") == (
+            [],
+            ["Redis requires auth"],
+        )
+        assert _assess_datastore(
+            "Redis", (6379,), {6379: ["127.0.0.1"]}, False, False, "auth"
+        ) == ([], ["Redis listening on loopback only"])
+
+    def test_mysql_remote_root_restricted_passes(self):
+        """No remote root rows and no bind hint still passes as restricted."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/mysql", ""),  # which mysql
+                (1, "", ""),  # grep bind-address (not found)
+                (1, "", ""),  # SELECT users returns no rows
+            ]
+        )
+
+        result = check_mysql_remote_root(ssh, password="test")
+
+        assert result.status == "pass"
+        assert "restricted to localhost" in result.details.lower()
+
+    def test_mongodb_missing_security_config_fails(self):
+        """A MongoDB without any security section fails closed."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/bin/mongod", ""),  # which mongod
+                (0, "12345", ""),  # systemctl is-active / pgrep
+                (0, "net:\n  port: 27017", ""),  # grep security (no match)
+            ]
+        )
+
+        result = check_mongodb_authentication(ssh, password="test")
+
+        assert result.status == "fail"
+        assert "configuration not found" in result.details.lower()
+
+    def test_listener_section_absent_returns_empty(self):
+        """Probe output without the listener marker yields an empty section."""
+        assert _listener_section("BIN:redis-server\n") == ""
