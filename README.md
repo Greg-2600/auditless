@@ -640,6 +640,25 @@ python -m auditless <hostname> <username> <password> [options]
 | `--enable-rootkit-scan` | — | Execute rkhunter if available on target |
 | `--check-package-hygiene` | — | Analyze orphaned/unused packages |
 
+#### Shell Completions
+
+Generate tab completion for every CLI flag and test ID (bash, zsh, or fish):
+
+```bash
+# bash
+auditless completions bash > ~/.local/share/bash-completion/completions/auditless
+
+# zsh (place the file in a directory on your $fpath)
+auditless completions zsh > ~/.zsh/completions/_auditless
+
+# fish
+auditless completions fish > ~/.config/fish/completions/auditless.fish
+```
+
+Completions are generated from the live argument parser and the canonical
+test-ID registry, so new flags and checks are picked up automatically.
+In bash, `--only-tests` and `--skip-tests` complete comma-separated test IDs.
+
 ### Usage Examples
 
 #### Standard Security Assessment

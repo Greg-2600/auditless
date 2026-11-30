@@ -334,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     raw = argv if argv is not None else sys.argv[1:]
     if len(raw) >= 2 and raw[0] == "profile" and raw[1] in ("lint", "-h", "--help"):
         return _profile_cli(list(raw[1:]))
+    if raw and raw[0] == "completions":
+        return _completions_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -552,6 +554,36 @@ def main(argv: list[str] | None = None) -> int:
         stdout: Any = sys.stdout
         stdout.reconfigure(encoding="utf-8")
         print(report)
+    return 0
+
+
+def _completions_cli(args: list[str]) -> int:
+    """Handle `auditless completions SHELL` (returns the exit code)."""
+    from .completions import SHELLS, render_completion
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless completions SHELL")
+        print()
+        print("Print shell completion code for SHELL: " + ", ".join(SHELLS) + ".")
+        print()
+        print("Install examples:")
+        print(
+            "  bash: auditless completions bash > "
+            "~/.local/share/bash-completion/completions/auditless"
+        )
+        print("  zsh:  auditless completions zsh > ~/.zsh/completions/_auditless")
+        print(
+            "  fish: auditless completions fish > "
+            "~/.config/fish/completions/auditless.fish"
+        )
+        return 0
+    if len(args) != 1 or args[0] not in SHELLS:
+        print(
+            f"usage: auditless completions {{{','.join(SHELLS)}}}",
+            file=sys.stderr,
+        )
+        return 2
+    print(render_completion(args[0], build_parser()))
     return 0
 
 
