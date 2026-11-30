@@ -438,6 +438,10 @@ an explicit framework id to override detection.
 curl http://127.0.0.1:8080/api/compliance/controls | head -c 300
 ```
 
+The dashboard's **Compliance coverage** card lists the mapped test-ID
+count and the reason every extended (non-CIS) check is unmapped for the
+selected framework, so coverage gaps stay visible instead of silent.
+
 - `GET /api/hosts/{id}/compliance?framework=auto` scores the host's
   latest report (auto-detects the distro from the report, `auto` is the
   default; pass an explicit id to override): per-control verdicts

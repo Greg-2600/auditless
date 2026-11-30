@@ -120,7 +120,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 74 — [P2] Compliance trend per host (score over time, §-level deltas). `dashboard` (effort: M)
 - [ ] 75 — [P2] Framework version pinning + deprecation (CIS v2.0.0 vs v3.0.0 side-by-side). `compliance` (effort: S)
 - [x] 76 — [P2] `auto` distro detection: test + document fallback chain; explicit `unknown-distro` verdict path. `compliance` (effort: S) (done: auto-detection tries Debian, RHEL-family markers, then Ubuntu; unknown/empty OS strings fall back to Ubuntu 22.04 but return a `detection` block with matched/fallback/reason so the fallback is explicit, with tests and README docs)
-- [ ] 77 — [P2] Unmapped-checks transparency report per framework (never silent — already policy; add UI surface). `ui` (effort: S)
+- [x] 77 — [P2] Unmapped-checks transparency report per framework (never silent — already policy; add UI surface). `ui` (effort: S) (done: dashboard Compliance coverage card selects a framework, shows mapped test-ID counts, and lists every extended check with its documented reason via `/api/compliance/controls`)
 - [ ] 78 — [P2] Compliance PDF attestation pack (auditor-ready: scope, method, versions, hashes). `reports` (effort: M)
 - [ ] 79 — [P2] Waivers/exceptions workflow (risk-accepted control with expiry + approver in audit trail). `compliance` (effort: M)
 - [ ] 80 — [P2] Control → remediation linkage (every failed control links to a propose/approve fix). `remediation` (effort: M)

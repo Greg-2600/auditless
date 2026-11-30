@@ -1153,6 +1153,12 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="trend"></div>
 <div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-rhel9">CIS RHEL 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select></div>
 </div>
+<div class="card"><h3 style="margin-top:0">Compliance coverage <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; mapped vs extended checks</span></h3>
+<div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-rhel9">CIS RHEL 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select>
+<button style="margin:0" onclick="loadCoverage()">Refresh</button></div>
+<div id="covsum" class="hist">loading&hellip;</div>
+<div id="covunmapped" class="hist"></div>
+</div>
 <div class="card"><h3 style="margin-top:0">Heatmap <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts / issues at a glance</span></h3>
 <div class="toolbar">
 <select id="hmmode" onchange="loadHeatmap()" style="max-width:180px"><option value="host">by host</option><option value="issue">by issue</option></select>
@@ -1443,6 +1449,17 @@ async function loadFleet(){
    `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`).join("")+
    "</table>"):"no saved hosts yet";}
  catch(e){document.getElementById("fleet").textContent="unavailable"}}
+async function loadCoverage(){
+ const fw=(document.getElementById("covfw")||{}).value||"cis-ubuntu22";
+ const sum=document.getElementById("covsum"),un=document.getElementById("covunmapped");
+ try{const c=await api("/api/compliance/controls?framework="+encodeURIComponent(fw));
+  const mapped=Object.keys(c.mapping||{}).length;
+  const unmapped=Object.entries(c.unmapped||{}).sort((a,b)=>a[0].localeCompare(b[0]));
+  sum.innerHTML=`<b>${esc(c.benchmark)}</b> &mdash; ${mapped} mapped test IDs, ${unmapped.length} extended (non-CIS) checks`;
+  un.innerHTML=unmapped.length?("<table><tr><th>Test ID</th><th>Why it is unmapped</th></tr>"+
+   unmapped.map(([tid,why])=>`<tr><td><code>${esc(tid)}</code></td><td>${esc(why)}</td></tr>`).join("")+
+   "</table>"):"<p class='hist'>no unmapped checks for this framework</p>";}
+ catch(e){sum.textContent="unavailable";un.textContent=""}}
 async function showTrend(id,name){
  const t=await api("/api/hosts/"+id+"/trend?limit=100");
  const el=document.getElementById("trend");
@@ -1682,6 +1699,7 @@ loadHosts();
 loadCompareHosts();
 loadReports();
 loadFleet();
+loadCoverage();
 loadHeatmap();
 loadScheds();
 loadTokens();
