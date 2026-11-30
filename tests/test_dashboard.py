@@ -234,6 +234,20 @@ def test_index_compare_reports_controls(client):
     assert "esc(x.test_id" in html
 
 
+def test_index_compliance_coverage_surfaces_unmapped(client):
+    """The UI lists mapped counts and every extended check per framework."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("covfw", "covsum", "covunmapped"):
+        assert f'id="{control}"' in html
+    assert 'api("/api/compliance/controls?framework="' in html
+    assert "Object.entries(c.unmapped" in html
+    assert "Why it is unmapped" in html
+    assert "loadCoverage();" in html
+
+
 def test_swagger_ui_available(client):
     import urllib.request
 
