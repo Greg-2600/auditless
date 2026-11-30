@@ -1193,7 +1193,14 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div class="toolbar"><button style="margin:0" onclick="loadCompareHosts()">Refresh list</button></div>
 <div id="cmpstat" class="hist"></div><div id="cmpout"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved reports (persisted)</h3>
-<div class="toolbar"><button style="margin:0" onclick="loadReports()">Refresh</button></div>
+<div class="row" style="grid-template-columns:1fr 150px 150px 150px 140px">
+<div><label>Host contains</label><input id="repq" placeholder="web-01" onchange="loadReports()"></div>
+<div><label>Status</label><select id="repstatus" onchange="loadReports()"><option value="">any</option><option value="done">done</option><option value="error">error</option></select></div>
+<div><label>Since (UTC date)</label><input id="repsince" type="date" onchange="loadReports()"></div>
+<div><label>Until (UTC date)</label><input id="repuntil" type="date" onchange="loadReports()"></div>
+<div><label>&nbsp;</label><button style="margin:0" onclick="copyReportView()">Copy view link</button></div>
+</div>
+<div class="toolbar"><button style="margin:0" onclick="loadReports()">Refresh</button><span class="note">Filters sync to the URL; copy it to share this view.</span></div>
 <div id="reps" class="hist">loading&hellip;</div><div id="diff"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved hosts</h3>
 <div class="row" style="grid-template-columns:1fr 1fr 1fr 100px 110px">
@@ -1571,8 +1578,34 @@ async function toggleSched(id,en){await api("/api/schedules/"+id,{method:"PATCH"
  headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!!en})});loadScheds()}
 async function runSched(id){const j=await api("/api/schedules/"+id+"/run",{method:"POST"});
  status("manual run started: "+j.id);cur=j.id;poll();loadHist()}
+function reportFilterQuery(){
+ const p=new URLSearchParams();
+ const host=((document.getElementById("repq")||{}).value||"").trim();
+ const status=(document.getElementById("repstatus")||{}).value||"";
+ const since=(document.getElementById("repsince")||{}).value||"";
+ const until=(document.getElementById("repuntil")||{}).value||"";
+ if(host)p.set("host",host);
+ if(status)p.set("status",status);
+ if(since)p.set("since",since);
+ if(until)p.set("until",until);
+ return p.toString()}
+function restoreReportFilters(){
+ const p=new URLSearchParams(location.search);
+ const ids={repq:"host",repstatus:"status",repsince:"since",repuntil:"until"};
+ for(const [id,key] of Object.entries(ids)){
+  const el=document.getElementById(id),v=p.get(key);
+  if(el&&v)el.value=v}}
+function copyReportView(){
+ const q=reportFilterQuery();
+ const url=location.origin+location.pathname+(q?"?"+q:"");
+ if(navigator.clipboard&&navigator.clipboard.writeText){
+  navigator.clipboard.writeText(url).then(()=>status("report view link copied"),
+   ()=>prompt("Copy this view link:",url))}
+ else prompt("Copy this view link:",url)}
 async function loadReports(){
- try{const r=await api("/api/reports?limit=30");
+ const q=reportFilterQuery();
+ try{const r=await api("/api/reports?limit=30"+(q?"&"+q:""));
+  history.replaceState(null,"",location.pathname+(q?"?"+q:""));
   document.getElementById("reps").innerHTML=r.length?r.map(x=>
    `<div><a onclick="viewReport('${x.id}')">${esc(x.hostname)}</a> &mdash; ${x.status}`+
    (x.hardening_index!=null?` &mdash; <b>${x.hardening_index}/100</b>`:"")+
@@ -1697,6 +1730,7 @@ function dl(){const b=new Blob([JSON.stringify(window._rep,null,2)],
 loadHist();
 loadHosts();
 loadCompareHosts();
+restoreReportFilters();
 loadReports();
 loadFleet();
 loadCoverage();

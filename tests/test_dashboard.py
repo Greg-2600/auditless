@@ -248,6 +248,22 @@ def test_index_compliance_coverage_surfaces_unmapped(client):
     assert "loadCoverage();" in html
 
 
+def test_index_saved_report_views_are_shareable(client):
+    """Saved-report filters sync to the URL so a view can be shared."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("repq", "repstatus", "repsince", "repuntil"):
+        assert f'id="{control}"' in html
+    assert "reportFilterQuery()" in html
+    assert "new URLSearchParams(location.search)" in html
+    assert 'history.replaceState(null,"",location.pathname' in html
+    assert 'api("/api/reports?limit=30"+(q?"&"+q:"")' in html
+    assert "copyReportView()" in html
+    assert "restoreReportFilters();" in html
+
+
 def test_swagger_ui_available(client):
     import urllib.request
 

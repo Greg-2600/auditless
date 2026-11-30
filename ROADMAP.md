@@ -62,7 +62,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 26 — [P1] Live scan progress via WebSocket/SSE (`/api/scans/{id}/events`) instead of poll-only. `api` (effort: M)
 - [ ] 27 — [P1] Bulk host import (CSV/JSON) + export; validation errors reported per-row. `dashboard` (effort: M)
 - [ ] 28 — [P1] Global search (hosts, reports, check IDs, CVE strings) with keyboard shortcut. `ui` (effort: M)
-- [ ] 29 — [P1] Saved report views (filters as shareable query strings). `ui` (effort: S)
+- [x] 29 — [P1] Saved report views (filters as shareable query strings). `ui` (effort: S) (done: saved-report card filters by host, status and UTC date range, syncs them to the page URL for sharing, and restores them on reload)
 - [ ] 30 — [P1] Per-host scan history timeline with index sparkline drill-down (click point → report). `ui` (effort: M)
 - [x] 31 — [P1] Compare any two reports from UI (today API-only `/api/diff` + one button path — make it first-class). `ui` (effort: S) (done: dedicated compare card filters reports by host, offers baseline/current selectors and reuses `/api/diff`; A/B shortcuts prefill it and host-controlled text is escaped)
 - [ ] 32 — [P1] Host groups / tags (prod/staging, team) with group-level fleet rollups. `api` (effort: M)
