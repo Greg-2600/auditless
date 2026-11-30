@@ -409,7 +409,7 @@ exposing it.
 - **Reports** (`/api/reports`) persist across restarts; **diff**
   (`/api/diff?from_id=..&to_id=..`) shows fixed/regressed/changed checks.
   The UI compare card filters by host and lets you pick any baseline and
-  current report; lists page and filter by host, status, date.
+  current report; lists filter by host, status and date; filters sync to URL.
 - **Backups** (`POST /api/maintenance/backup`, plus a daily automatic
   snapshot, pruned server-side) protect the SQLite store.
 
