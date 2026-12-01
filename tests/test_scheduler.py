@@ -208,10 +208,11 @@ def test_run_due_skips_future_and_disabled(store):
     assert calls == []
 
 
-def test_post_webhook_delivery():
+def test_post_webhook_delivery(monkeypatch):
     """Real HTTP POST against a stub receiver (no secrets in logs)."""
     import http.server
 
+    monkeypatch.delenv("AUDITLESS_WEBHOOK_SECRET", raising=False)
     received = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -220,6 +221,7 @@ def test_post_webhook_delivery():
             # with it unread RSTs the connection on some stacks (flaky 200s).
             length = int(self.headers.get("Content-Length", 0))
             received["body"] = self.rfile.read(length)
+            received["signature"] = self.headers.get("X-Auditless-Signature")
             self.send_response(200)
             self.end_headers()
 
@@ -241,6 +243,89 @@ def test_post_webhook_delivery():
         server.shutdown()
         thread.join(timeout=5)
     assert json.loads(received["body"])["event"] == "scan.completed"
+    assert received["signature"] is None  # unsigned unless a secret is configured
+
+
+def test_post_webhook_signs_body_with_explicit_secret():
+    """The signature covers the exact raw body and uses sha256=<hex>."""
+    import hashlib
+    import hmac
+    import http.server
+
+    received = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            received["body"] = self.rfile.read(length)
+            received["signature"] = self.headers.get("X-Auditless-Signature")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}
+    )
+    thread.daemon = True
+    thread.start()
+    try:
+        assert (
+            post_webhook(
+                f"http://127.0.0.1:{server.server_address[1]}/hook",
+                {"event": "scan.completed", "regressed": []},
+                secret="shared-secret",
+            )
+            is True
+        )
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    expected = hmac.new(b"shared-secret", received["body"], hashlib.sha256).hexdigest()
+    assert received["signature"] == f"sha256={expected}"
+
+
+def test_post_webhook_uses_env_secret(monkeypatch):
+    """AUDITLESS_WEBHOOK_SECRET signs deliveries when no secret is passed."""
+    import hashlib
+    import hmac
+    import http.server
+
+    monkeypatch.setenv("AUDITLESS_WEBHOOK_SECRET", "env-secret")
+    received = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            received["body"] = self.rfile.read(length)
+            received["signature"] = self.headers.get("X-Auditless-Signature")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}
+    )
+    thread.daemon = True
+    thread.start()
+    try:
+        assert (
+            post_webhook(
+                f"http://127.0.0.1:{server.server_address[1]}/hook",
+                {"event": "scan.completed"},
+            )
+            is True
+        )
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    expected = hmac.new(b"env-secret", received["body"], hashlib.sha256).hexdigest()
+    assert received["signature"] == f"sha256={expected}"
 
 
 def test_post_webhook_retries_then_gives_up():
