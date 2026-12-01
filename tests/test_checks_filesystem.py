@@ -117,6 +117,37 @@ class TestCheckNFSExportsSecurity:
         assert result.status == "pass"
         assert "no exports" in result.details.lower()
 
+    def test_nfs_installed_no_active_exports(self):
+        """Test when /etc/exports exists but has no active entries."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/sbin/nfsd", ""),  # which nfsd
+                (0, "exists", ""),  # test -f /etc/exports
+                (0, "", ""),  # grep exports (only comments/blank lines)
+            ]
+        )
+
+        result = check_nfs_exports_security(ssh, password="test")
+
+        assert result.status == "pass"
+        assert "no active nfs exports" in result.details.lower()
+
+    def test_nfs_insecure_options(self):
+        """Test that no_root_squash, async, and missing subtree_check warn."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/usr/sbin/nfsd", ""),  # which
+                (0, "exists", ""),  # test -f
+                (0, "/share 192.168.1.0/24(rw,no_root_squash,async)", ""),  # exports
+            ]
+        )
+
+        result = check_nfs_exports_security(ssh, password="test")
+
+        assert result.status == "warn"
+        assert "no_root_squash" in result.details
+        assert "async" in result.details.lower()
+
     def test_world_readable_exports(self):
         """Test when NFS has insecure world-readable exports."""
         ssh = mock_ssh_exec(
@@ -184,6 +215,26 @@ class TestCheckMountOptionsSecurity:
         assert result.status == "fail"
         assert "/tmp" in result.details.lower()
         assert "noexec" in result.details.lower()
+
+    def test_vartmp_and_home_mount_option_issues(self):
+        """Test /var/tmp noexec and /home nosuid gaps produce a warning."""
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "/dev/sda1 on /var/tmp type ext4 (rw,nodev,nosuid)\n"
+                    "/dev/sda2 on /home type ext4 (rw,nodev)",
+                    "",
+                ),
+            ]
+        )
+
+        result = check_mount_options_security(ssh)
+
+        assert result.status == "warn"
+        assert "/var/tmp" in result.details.lower()
+        assert "/home" in result.details.lower()
+        assert "2 mount option issues" in result.details
 
     def test_secure_mount_options(self):
         """Test when all filesystems have secure mount options."""
@@ -326,6 +377,25 @@ class TestCheckVarPermissions:
         assert result.status == "warn"
         assert "world-writable" in result.details.lower()
 
+    def test_var_group_writable_and_log_world_writable(self):
+        """Test group-writable /var and world-writable /var/log are flagged."""
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "drwxrwxr-x 14 root root 4096 Jan  1 12:00 /var\n"
+                    "drwxrwxrwx  8 root root 4096 Jan  1 12:00 /var/log",
+                    "",
+                ),
+            ]
+        )
+
+        result = check_var_permissions(ssh)
+
+        assert result.status == "warn"
+        assert "/var is group-writable" in result.details
+        assert "/var/log is world-writable" in result.details
+
     def test_secure_var_permissions(self):
         """Test when /var has secure permissions."""
         ssh = mock_ssh_exec(
@@ -450,6 +520,28 @@ class TestCheckPrivilegedWritableTriage:
         assert result.status == "warn"
         assert "Package-owned world-writable file(s)" in result.details
         assert "package coreutils" in result.details
+
+    def test_many_unpackaged_files_are_summarized(self, privileged_probe):
+        """More than five unpackaged findings are summarized with a count."""
+        rows = [
+            _probe_row(f"/usr/local/bin/evil{i}", "4755", owner="alice")
+            for i in range(6)
+        ]
+        rows.append(_probe_row("/usr/bin/sudo", "4755", "sudo"))
+        result = check_privileged_writable_triage(privileged_probe(rows))
+
+        assert result.status == "fail"
+        assert "(+1 more)" in result.details
+        assert "1 package-owned SUID/SGID binaries allowlisted" in result.details
+
+    def test_many_allowlisted_binaries_are_summarized(self, privileged_probe):
+        """More than three allowlisted binaries are summarized with a count."""
+        rows = [_probe_row(f"/usr/bin/tool{i}", "4755", f"pkg{i}") for i in range(4)]
+        result = check_privileged_writable_triage(privileged_probe(rows))
+
+        assert result.status == "pass"
+        assert "(+1 more)" in result.details
+        assert "4 package-owned SUID/SGID binary(ies) allowlisted" in result.details
 
     def test_sticky_world_writable_file_is_ignored(self, privileged_probe):
         """A sticky world-writable file is not a finding."""
