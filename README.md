@@ -473,6 +473,22 @@ appending a `Remediation` entry (see `docs/REMEDIATION_AUTHORING.md`).
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
 
+For air-gapped hosts, export the same reviewable commands as a POSIX
+shell script and carry it to the target. Nothing runs at export time;
+review the sections, then run as root:
+
+```bash
+# All catalog fixes to stdout, or one/more by id
+auditless fix export --format sh
+auditless fix export --id ssh-password-auth --id usb-storage --output fixes.sh
+
+# On the offline host
+sudo sh fixes.sh
+```
+
+Exported lines keep their own `sudo -S` prefix, so ordering, validation
+and reload behaviour match an approved apply.
+
 ### Unattended schedules, trends & drift alerts
 
 The serving process runs a 30s scheduler loop (`--no-scheduler` opts

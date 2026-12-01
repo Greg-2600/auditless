@@ -336,6 +336,12 @@ def main(argv: list[str] | None = None) -> int:
         return _profile_cli(list(raw[1:]))
     if raw and raw[0] == "completions":
         return _completions_cli(list(raw[1:]))
+    if (
+        raw
+        and raw[0] == "fix"
+        and (len(raw) == 1 or raw[1] in ("export", "-h", "--help"))
+    ):
+        return _fix_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -584,6 +590,67 @@ def _completions_cli(args: list[str]) -> int:
         )
         return 2
     print(render_completion(args[0], build_parser()))
+    return 0
+
+
+def _fix_cli(args: list[str]) -> int:
+    """Handle `auditless fix export` (returns the exit code)."""
+    from .remediations import REMEDIATIONS, render_shell_export
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless fix export [--format sh] [--id ID] [--output PATH]")
+        print()
+        print("Export reviewable remediation scripts for air-gapped hosts.")
+        print("Nothing runs at export time; review, then run as root.")
+        print()
+        print("  --format sh    Output format (only sh is supported)")
+        print(
+            "  --id ID        Export one fix by catalog id (repeatable/comma-separated)"
+        )
+        print("  --output PATH  Write the script to PATH instead of stdout")
+        return 0
+    if args[0] != "export":
+        print("usage: auditless fix export [options]", file=sys.stderr)
+        return 2
+
+    parser = argparse.ArgumentParser(
+        prog="auditless fix export",
+        description="Export remediation scripts as a POSIX shell script.",
+    )
+    parser.add_argument("--format", default="sh", choices=["sh"])
+    parser.add_argument(
+        "--id",
+        action="append",
+        default=[],
+        dest="ids",
+        metavar="ID",
+        help="catalog id to export (repeatable or comma-separated)",
+    )
+    parser.add_argument("--output", default=None, help="write to PATH")
+    try:
+        opts = parser.parse_args(args[1:])
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    requested = [part for value in opts.ids for part in value.split(",") if part]
+    catalog = {entry.id: entry for entry in REMEDIATIONS}
+    unknown = sorted({entry_id for entry_id in requested if entry_id not in catalog})
+    if unknown:
+        print(
+            f"unknown remediation id: {', '.join(unknown)} "
+            f"(known: {', '.join(sorted(catalog))})",
+            file=sys.stderr,
+        )
+        return 2
+
+    selected = [catalog[entry_id] for entry_id in requested] if requested else None
+    text = render_shell_export(selected)
+    if opts.output:
+        Path(opts.output).write_text(text, encoding="utf-8")
+        count = len(selected) if selected is not None else len(REMEDIATIONS)
+        print(f"Wrote {count} fix(es) to {opts.output}")
+    else:
+        print(text, end="")
     return 0
 
 
