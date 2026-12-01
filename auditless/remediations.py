@@ -13,6 +13,7 @@ Risk levels:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 
@@ -127,6 +128,37 @@ REMEDIATIONS: list[Remediation] = [
         ],
     ),
 ]
+
+
+def _comment(text: str) -> str:
+    """Collapse newlines so catalog text cannot break the exported script."""
+    return " ".join(text.split())
+
+
+def render_shell_export(entries: Iterable[Remediation] | None = None) -> str:
+    """Render remediations as one reviewable POSIX shell script.
+
+    The output is exactly what an approval would execute, grouped per fix
+    with risk and preconditions in comments. Nothing runs at export time.
+    Run the script as root on the air-gapped host (for example
+    ``sudo sh auditless-fixes.sh``); individual lines keep their own
+    ``sudo -S`` prefix so behaviour matches an approved apply.
+    """
+    selected = list(REMEDIATIONS if entries is None else entries)
+    lines = [
+        "#!/bin/sh",
+        "# Auditless remediation export (offline; nothing has run yet).",
+        "# Review each section, then run as root: sudo sh <this-file>",
+        "",
+    ]
+    for entry in selected:
+        lines.append(f"# --- {entry.id}: {_comment(entry.title)} ---")
+        lines.append(f"# risk: {entry.risk}")
+        lines.append(f"# test IDs: {', '.join(entry.test_ids) or 'none'}")
+        lines.append(f"# preconditions: {_comment(entry.preconditions)}")
+        lines.extend(entry.script)
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def propose_for_report(report: dict) -> list[dict]:
