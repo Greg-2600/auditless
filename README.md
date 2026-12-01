@@ -3106,3 +3106,24 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
 ### Built with ❤️ for security professionals worldwide
 
 Achieving enterprise-grade security assessment with the simplicity of agentless SSH
+
+---
+
+## Redacted Reports for Sharing
+
+Use `--redact` to strip identifying values from the report this run emits
+(printed to stdout or written via `--output`). It is opt-in: without the
+flag, and for stored/dashboard reports, output is unchanged.
+
+```bash
+auditless web.example.com admin --ask-password \
+  --format md --redact ips,users --output shared-report.md
+```
+
+- `ips` replaces valid IPv4/IPv6 literals with `[REDACTED-IP]` while
+  leaving version numbers, timestamps, CIDR suffixes and MACs intact.
+- `users` replaces usernames in the logged-in and SSH-login fields with
+  `[REDACTED-USER]`.
+
+Unknown kinds are rejected with a clear CLI error; redaction never changes
+the stored report or the hardening index.
