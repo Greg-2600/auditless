@@ -3127,3 +3127,13 @@ auditless web.example.com admin --ask-password \
 
 Unknown kinds are rejected with a clear CLI error; redaction never changes
 the stored report or the hardening index.
+
+---
+
+## Webhook signature verification
+
+Scheduled-scan webhooks can be HMAC-signed by setting
+`AUDITLESS_WEBHOOK_SECRET` on the Auditless server. Each delivery then
+carries `X-Auditless-Signature: sha256=<hex>` over the exact request
+body. See [docs/WEBHOOK_VERIFICATION.md](docs/WEBHOOK_VERIFICATION.md)
+for a copy-paste receiver check and replay guidance.

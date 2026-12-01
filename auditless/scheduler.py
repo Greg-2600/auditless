@@ -11,11 +11,17 @@ never returned by the API, and never appear in logs.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
 import threading
 import time
 import urllib.request
 from typing import Any
+
+WEBHOOK_SECRET_ENV = "AUDITLESS_WEBHOOK_SECRET"
+WEBHOOK_SIGNATURE_HEADER = "X-Auditless-Signature"
 
 
 def _previous_report(store: Any, host_id: str, exclude_id: str) -> dict | None:
@@ -46,20 +52,43 @@ def should_notify(schedule: dict, report: dict | None, diff: dict | None) -> boo
     return bool(diff and diff.get("regressed"))
 
 
-def post_webhook(url: str, payload: dict, retries: int = 3) -> bool:
+def sign_webhook(body: bytes, secret: str) -> str:
+    """Return an HMAC-SHA256 signature for a raw webhook body.
+
+    The value is sent in ``X-Auditless-Signature`` as ``sha256=<hex>``.
+    Receivers must verify it against the exact bytes they received.
+    """
+    digest = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
+
+
+def post_webhook(
+    url: str,
+    payload: dict,
+    retries: int = 3,
+    secret: str | None = None,
+) -> bool:
     """POST JSON to a webhook URL with backoff retries.
 
-    Secrets never logged. Returns True on delivery, False after
-    exhausting retries (delivery failure never fails the scan).
+    When a signing secret is supplied (or set via
+    ``AUDITLESS_WEBHOOK_SECRET``), deliveries carry an HMAC-SHA256
+    signature header. Secrets never logged. Returns True on delivery,
+    False after exhausting retries (delivery failure never fails the scan).
     """
     if not url:
         return False
     body = json.dumps(payload).encode("utf-8")
+    signing_secret = (
+        os.environ.get(WEBHOOK_SECRET_ENV, "") if secret is None else secret
+    )
+    headers = {"Content-Type": "application/json"}
+    if signing_secret:
+        headers[WEBHOOK_SIGNATURE_HEADER] = sign_webhook(body, signing_secret)
     for attempt in range(max(1, retries)):
         request = urllib.request.Request(
             url,
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
