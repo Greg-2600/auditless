@@ -48,6 +48,7 @@ from .checks_filesystem import run_all_filesystem_checks
 from .checks_packages import run_all_package_management_checks
 from .checks_tls import run_all_tls_checks, set_tls_cert_warn_days
 from .checks_webserver import run_all_webserver_checks
+from .redaction import parse_redact_kinds, redact_report
 from .report import render_report, render_report_json, render_report_text
 from .scanner import COMMON_PORTS, scan_ports
 from .ssh_client import SSHSession, pooled_session
@@ -89,6 +90,14 @@ def parse_ports(raw: str | None) -> list[int]:
         except ValueError as exc:
             raise argparse.ArgumentTypeError(f"Invalid port: {part}") from exc
     return ports if ports else COMMON_PORTS
+
+
+def _redact_arg(raw: str) -> set[str]:
+    """argparse converter for ``--redact`` (turns ValueError into 2)."""
+    try:
+        return parse_redact_kinds(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -182,6 +191,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["md", "text", "json"],
         default="text",
         help="Report format (md, text, or json)",
+    )
+    parser.add_argument(
+        "--redact",
+        type=_redact_arg,
+        default=set(),
+        metavar="KINDS",
+        help="Comma-separated report fields to redact before output "
+        "(ips, users); default: none",
     )
     parser.add_argument(
         "--profile",
@@ -551,6 +568,9 @@ def main(argv: list[str] | None = None) -> int:
         report = render_report(
             system_info, check_results, port_results, detailed_security
         )
+
+    if args.redact:
+        report = redact_report(report, args.redact)
 
     if args.output:
         Path(args.output).write_text(report, encoding="utf-8")
