@@ -86,6 +86,9 @@ def test_detect_framework():
 
     assert detect_framework("Ubuntu 22.04.5 LTS") == "cis-ubuntu22"
     assert detect_framework("Debian GNU/Linux 12 (bookworm)") == "cis-debian12"
+    assert detect_framework("Debian GNU/Linux 13 (trixie)") == "cis-debian13"
+    assert detect_framework("Debian GNU/Linux 13.1") == "cis-debian13"
+    assert detect_framework("Debian trixie/sid") == "cis-debian13"
     assert detect_framework("Red Hat Enterprise Linux 9.4") == "cis-rhel9"
     assert detect_framework("Rocky Linux 9.3") == "cis-rhel9"
     assert detect_framework("CentOS Stream 9") == "cis-rhel9"
@@ -147,9 +150,57 @@ def test_explicit_framework_records_mode():
 def test_frameworks_all_registered():
     from auditless.compliance import FRAMEWORKS
 
-    assert set(FRAMEWORKS) == {"cis-ubuntu22", "cis-debian12", "cis-rhel9", "pci-dss4"}
+    assert set(FRAMEWORKS) == {
+        "cis-ubuntu22",
+        "cis-debian12",
+        "cis-debian13",
+        "cis-rhel9",
+        "pci-dss4",
+    }
     for fw in FRAMEWORKS.values():
         assert fw.title and fw.version and fw.sections and fw.titles
+
+
+def test_debian13_framework_is_a_documented_delta_from_debian12():
+    """Debian 13 reuses control IDs but names its own services and version."""
+    from auditless.compliance import FRAMEWORKS
+
+    debian12 = FRAMEWORKS["cis-debian12"]
+    debian13 = FRAMEWORKS["cis-debian13"]
+    assert debian13.mapping == debian12.mapping
+    assert debian13.unmapped == debian12.unmapped
+    assert debian13.version == "v1.0.0"
+    assert "13" in debian13.title and "12" in debian12.title
+    assert "timesyncd" in debian13.titles["2.2"]
+    assert debian13.titles["2.2"] != debian12.titles["2.2"]
+    assert "nftables" in debian13.titles["3.4"]
+    assert "iptables" not in debian13.titles["3.4"]
+
+
+def test_debian13_auto_detection_and_scoring():
+    report = {
+        "system": {"os": "Debian GNU/Linux 13 (trixie)"},
+        "summary": {},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH",
+                "status": "pass",
+                "recommendation": "",
+            },
+        ],
+    }
+    summary = compliance_summary(report)
+    assert summary["framework"] == "cis-debian13"
+    assert summary["detection"]["matched"] is True
+    assert summary["detection"]["fallback"] is False
+    assert "Debian Linux 13" in summary["benchmark"]
+    assert summary["coverage"]["mapped_checks"] == 1
+    ssh = next(c for c in summary["controls"] if c["control"] == "5.2")
+    assert ssh["status"] == "pass"
+    explicit = compliance_summary(report, "cis-debian13")
+    assert explicit["framework"] == "cis-debian13"
+    assert explicit["controls"] == summary["controls"]
 
 
 def test_pci_scoring_and_auto_detection():

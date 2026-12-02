@@ -248,6 +248,15 @@ def test_index_compliance_coverage_surfaces_unmapped(client):
     assert "loadCoverage();" in html
 
 
+def test_index_offers_debian13_compliance_framework(client):
+    """Both compliance selectors expose the Debian 13 benchmark."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 2
+
+
 def test_index_saved_report_views_are_shareable(client):
     """Saved-report filters sync to the URL so a view can be shared."""
     import urllib.request
