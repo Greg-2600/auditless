@@ -33,6 +33,17 @@ def test_secret_box_roundtrip_and_passthrough():
 
 
 @needs_crypto
+def test_secret_box_unreadable_tokens_pass_through():
+    """Foreign, tampered, and malformed Fernet values are surfaced as-is."""
+    box = SecretBox(_key())
+    foreign = SecretBox(_key()).encrypt("other-owner")
+    tampered = box.encrypt("s3cr3t")
+    tampered = tampered[:-1] + ("A" if tampered[-1] != "A" else "B")
+    for stored in (foreign, tampered, "gAAAAAnot-a-fernet-token"):
+        assert box.decrypt(stored) == stored
+
+
+@needs_crypto
 def test_master_key_validation(monkeypatch):
     monkeypatch.delenv("AUDITLESS_MASTER_KEY", raising=False)
     assert load_master_key() is None
