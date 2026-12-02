@@ -1,0 +1,34 @@
+[Unit]
+Description=Auditless security scanner dashboard
+Documentation=https://github.com/Greg-2600/auditless
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=auditless
+Group=auditless
+WorkingDirectory=/opt/auditless
+Environment=AUDITLESS_DATA_DIR=/var/lib/auditless
+EnvironmentFile=-/etc/auditless/auditless.env
+ExecStart=/opt/auditless/.venv/bin/python -m auditless --serve
+Restart=on-failure
+RestartSec=5
+StateDirectory=auditless
+LogsDirectory=auditless
+StandardOutput=append:/var/log/auditless/auditless.log
+StandardError=append:/var/log/auditless/auditless.log
+UMask=0077
+
+# Hardening: the service needs its data directory and outbound SSH only.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/auditless
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
