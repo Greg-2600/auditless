@@ -1620,19 +1620,28 @@ async function viewReport(id){const r=await api("/api/reports/"+id);
 async function proposeFixes(id){
  const ps=await api("/api/reports/"+id+"/remediations",{method:"POST"});
  if(!ps.length){status("no safe fixes proposed for this report");return}
+ window._props=Object.fromEntries(ps.map(p=>[p.proposal_id,p]));
  document.getElementById("diff").innerHTML="<h3>Proposed fixes (dry-run — nothing executed)</h3>"+
   ps.map(p=>`<div class="card"><b>${esc(p.title)}</b> `+
    `<span class="chip">${p.risk}</span> <span class="chip">${esc(p.test_id)} ${esc(p.item)}</span>`+
+   (p.requires_confirmation?`<span class="chip">typed confirmation</span>`:"")+
    `<p class="hist">${esc(p.description)}<br>Preconditions: ${esc(p.preconditions)}</p>`+
    `<pre>${esc(p.script.join("\\n"))}</pre>`+
    `<button onclick="approveFix('${p.proposal_id}')">Approve &amp; apply</button></div>`).join("");}
 async function approveFix(pid){
+ const prop=(window._props||{})[pid]||{};
+ let confirmation="";
+ if(prop.requires_confirmation){
+  confirmation=prompt("Dangerous fix. Type "+prop.remediation_id+" to confirm:","")||"";
+  if(confirmation!==prop.remediation_id){
+   status('<span class="err">dangerous fix not confirmed</span>');return}
+ }
  const pw=prompt("SSH/sudo password (empty for key-auth hosts):","")||"";
  const hid=window._repHost||(hostsel.value||prompt("Host id to fix:","")||"");
  if(!hid){status('<span class="err">no host selected</span>');return}
  const r=await api("/api/remediations/"+pid+"/apply",{method:"POST",
   headers:{"Content-Type":"application/json"},
-  body:JSON.stringify({host_id:hid,password:pw})});
+  body:JSON.stringify({host_id:hid,password:pw,confirmation:confirmation})});
  const rows=r.results.map(x=>`<tr><td><code>${esc(x.command.slice(0,60))}</code></td>`+
   `<td class="${x.exit_code===0?"pass":"fail"}"><b>${x.exit_code}</b></td>`+
   `<td>${esc((x.stdout||x.stderr||"").slice(0,200))}</td></tr>`).join("");
@@ -2814,6 +2823,8 @@ def api_remediation_catalog() -> list[dict]:
             "preconditions": r.preconditions,
             "test_ids": r.test_ids,
             "script": list(r.script),
+            "dangerous_patterns": r.dangerous_patterns,
+            "requires_confirmation": r.requires_confirmation,
         }
         for r in REMEDIATIONS
     ]
@@ -2826,6 +2837,10 @@ class RemediationApply(BaseModel):
     password: SecretStr | None = Field(
         default=None,
         description="SSH/sudo password (memory-only; key hosts may omit).",
+    )
+    confirmation: str | None = Field(
+        default=None,
+        description="Exact remediation id typed by the approver for dangerous fixes.",
     )
 
 
@@ -2877,6 +2892,13 @@ def api_apply_remediation(
         proposal = _proposals.get(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="unknown proposal")
+    if proposal.get("requires_confirmation"):
+        expected = proposal["remediation_id"]
+        if (data.confirmation or "").strip() != expected:
+            raise HTTPException(
+                status_code=400,
+                detail=f"dangerous fix requires typed confirmation: {expected}",
+            )
     try:
         base, run_params = resolve_host_scan(
             data.host_id,

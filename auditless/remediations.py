@@ -9,12 +9,60 @@ Risk levels:
     safe     file writes with no service impact (verified by rescan).
     service  touches a running service config (sshd reload); preconditions
              in the entry must hold before approving.
+
+Guardrails: scripts are scanned against a blocklist of destructive
+operations (recursive deletes, raw device writes, firewall flushes, and
+similar). A matching fix stays visible for review, but the API requires
+the approver to type its exact id and the shell export prompts for the
+same confirmation before running any line.
 """
 
 from __future__ import annotations
 
+import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+
+# Non-exhaustive blocklist for operations that can destroy data or access.
+# A fix that matches any of these is still reviewable but never runs without
+# the approver typing its id, both in the API and in the shell export.
+DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("recursive delete", re.compile(r"\brm\s+(?:-[^\s]*r[^\s]*|--recursive)\b", re.I)),
+    ("filesystem format", re.compile(r"\bmkfs(?:\.[a-z0-9]+)?\b", re.I)),
+    ("raw device write", re.compile(r"\bdd\b[^;\n]*\bof=/dev/", re.I)),
+    (
+        "raw device redirect",
+        re.compile(r">\s*/dev/(?:sd|hd|vd|nvme|xvd)[a-z0-9]*", re.I),
+    ),
+    ("device wipe", re.compile(r"\b(?:wipefs|shred)\b", re.I)),
+    ("world-writable chmod", re.compile(r"\bchmod\s+(?:-[^\s]+\s+)*0?777\b", re.I)),
+    (
+        "pipe to shell",
+        re.compile(r"\b(?:curl|wget)\b[^;\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b", re.I),
+    ),
+    (
+        "host power change",
+        re.compile(r"\b(?:shutdown|reboot|poweroff|halt|init\s+[06])\b", re.I),
+    ),
+    ("account deletion", re.compile(r"\b(?:userdel|groupdel)\b", re.I)),
+    (
+        "firewall flush",
+        re.compile(r"\b(?:iptables|ip6tables|nft)\b[^;\n]*\s(?:-F|flush)\b", re.I),
+    ),
+    ("firewall disable", re.compile(r"\bufw\s+disable\b", re.I)),
+    ("fork bomb", re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:", re.I)),
+)
+
+
+def dangerous_commands(script: Iterable[str]) -> list[str]:
+    """Return the blocklist labels matched by a remediation script."""
+    found: set[str] = set()
+    for line in script:
+        for label, pattern in DANGEROUS_PATTERNS:
+            if pattern.search(line):
+                found.add(label)
+    return sorted(found)
 
 
 @dataclass(frozen=True)
@@ -37,6 +85,16 @@ class Remediation:
     def render(self) -> str:
         """Dry-run text: the exact commands approval would execute."""
         return "\n".join(self.script)
+
+    @property
+    def dangerous_patterns(self) -> list[str]:
+        """Blocklist labels matched by this fix's script."""
+        return dangerous_commands(self.script)
+
+    @property
+    def requires_confirmation(self) -> bool:
+        """Dangerous fixes require the approver to type the exact id."""
+        return bool(self.dangerous_patterns)
 
 
 REMEDIATIONS: list[Remediation] = [
@@ -156,6 +214,18 @@ def render_shell_export(entries: Iterable[Remediation] | None = None) -> str:
         lines.append(f"# risk: {entry.risk}")
         lines.append(f"# test IDs: {', '.join(entry.test_ids) or 'none'}")
         lines.append(f"# preconditions: {_comment(entry.preconditions)}")
+        hazards = entry.dangerous_patterns
+        if hazards:
+            lines.append(f"# DANGER: {', '.join(hazards)}; typed confirmation required")
+            prompt = f"Type {entry.id} to run this dangerous fix: "
+            lines.append(f"printf '%s' {shlex.quote(prompt)}")
+            lines.append("read -r _auditless_confirm")
+            lines.append(
+                f'if [ "$_auditless_confirm" != {shlex.quote(entry.id)} ]; then'
+            )
+            lines.append('  echo "auditless: dangerous fix not confirmed; aborted" >&2')
+            lines.append("  exit 1")
+            lines.append("fi")
         lines.extend(entry.script)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
@@ -172,6 +242,7 @@ def propose_for_report(report: dict) -> list[dict]:
             continue
         for entry in REMEDIATIONS:
             if entry.matches(check.get("test_id", ""), check.get("item", "")):
+                hazards = entry.dangerous_patterns
                 proposals.append(
                     {
                         "remediation_id": entry.id,
@@ -183,6 +254,8 @@ def propose_for_report(report: dict) -> list[dict]:
                         "item": check.get("item", ""),
                         "status": check.get("status", ""),
                         "script": list(entry.script),
+                        "dangerous_patterns": hazards,
+                        "requires_confirmation": bool(hazards),
                     }
                 )
     return proposals

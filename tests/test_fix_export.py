@@ -5,7 +5,13 @@ import pathlib
 import pytest
 
 from auditless.cli import main
-from auditless.remediations import REMEDIATIONS, render_shell_export
+from auditless.remediations import (
+    DANGEROUS_PATTERNS,
+    REMEDIATIONS,
+    Remediation,
+    dangerous_commands,
+    render_shell_export,
+)
 
 
 def test_render_export_contains_every_fix_and_script_line() -> None:
@@ -88,3 +94,39 @@ def test_cli_help(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "auditless fix export" in out
     assert "--id" in out
+
+
+def _dangerous_entry() -> Remediation:
+    return Remediation(
+        id="danger-wipe",
+        title="Dangerous test fix",
+        risk="service",
+        description="Exercises the guardrail only.",
+        preconditions="None.",
+        test_ids=["TEST-0001"],
+        match_item="Dangerous",
+        script=["sudo rm -rf /var/tmp/auditless-test"],
+    )
+
+
+def test_dangerous_commands_match_blocklist() -> None:
+    """Destructive operations are labelled, benign ones are not."""
+    assert dangerous_commands(["sudo rm -rf /tmp/x"]) == ["recursive delete"]
+    assert dangerous_commands(["sudo mkfs.ext4 /dev/sdb1"]) == ["filesystem format"]
+    assert dangerous_commands(["swapoff -a"]) == []
+    assert all(label and pattern.pattern for label, pattern in DANGEROUS_PATTERNS)
+
+
+def test_catalog_has_no_hidden_dangerous_scripts() -> None:
+    """Every shipped fix is benign, so no approval flow changes for users."""
+    assert all(not entry.requires_confirmation for entry in REMEDIATIONS)
+
+
+def test_export_gates_dangerous_fix_with_typed_confirmation() -> None:
+    """Dangerous fixes prompt for the exact id before executing any line."""
+    entry = _dangerous_entry()
+    text = render_shell_export([entry])
+    assert "# DANGER: recursive delete; typed confirmation required" in text
+    assert "read -r _auditless_confirm" in text
+    assert "dangerous fix not confirmed" in text
+    assert text.index("read -r") < text.index(entry.script[0])

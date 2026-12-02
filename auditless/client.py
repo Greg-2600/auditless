@@ -500,12 +500,22 @@ class ApiClient:
         return result
 
     def apply_remediation(
-        self, proposal_id: str, host_id: str, password: str = ""
+        self,
+        proposal_id: str,
+        host_id: str,
+        password: str = "",
+        confirmation: str = "",
     ) -> dict[str, Any]:
-        """Approve + execute a fix, then verify (POST .../apply)."""
+        """Approve + execute a fix, then verify (POST .../apply).
+
+        Dangerous fixes additionally require ``confirmation`` set to the
+        exact remediation id returned by the proposal.
+        """
         payload: dict[str, Any] = {"host_id": host_id}
         if password:
             payload["password"] = password
+        if confirmation:
+            payload["confirmation"] = confirmation
         result: dict[str, Any] = self._request(
             "POST", f"/api/remediations/{proposal_id}/apply", payload
         )
