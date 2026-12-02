@@ -378,3 +378,126 @@ class TestRunAllWebserverChecks:
         for result in results:
             assert result.test_id.startswith("HTTP-")
             assert result.status in ("pass", "warn", "fail")
+
+
+class TestWebServerCoverageEdgeCases:
+    """Additional branches for the low-coverage web server checks."""
+
+    def test_apache_only_with_version_probe_failure(self):
+        """Apache detected alone falls back to a bare name when -v fails."""
+        ssh = create_mock_ssh(
+            [
+                (0, "/usr/sbin/apache2", ""),  # which apache2 httpd
+                (1, "", ""),  # which nginx
+                (1, "", ""),  # apache2ctl -v fails
+            ]
+        )
+        result = check_web_server_installed(ssh, "password")
+        assert result.status == "pass"
+        assert result.details == "Web server installed: Apache"
+
+    def test_nginx_only_with_version_probe_failure(self):
+        """Nginx detected alone falls back to a bare name when -v fails."""
+        ssh = create_mock_ssh(
+            [
+                (1, "", ""),  # which apache2 httpd
+                (0, "/usr/sbin/nginx", ""),  # which nginx
+                (1, "", ""),  # nginx -v fails
+            ]
+        )
+        result = check_web_server_installed(ssh, "password")
+        assert result.status == "pass"
+        assert result.details == "Web server installed: Nginx"
+
+    def test_nginx_only_ssl_enabled(self):
+        """Nginx SSL without Apache SSL is reported as a pass."""
+        ssh = create_mock_ssh(
+            [
+                (0, "ssl_certificate", ""),  # nginx -T | grep ssl
+                (1, "", ""),  # apache2ctl -M | grep ssl
+            ]
+        )
+        result = check_ssl_tls_enabled(ssh, "password")
+        assert result.status == "pass"
+        assert result.details == "SSL/TLS enabled: Nginx SSL"
+
+    def test_certificate_probe_failures_do_not_create_findings(self):
+        """Unreadable Nginx and Apache certs are skipped, leaving a warning."""
+        ssh = create_mock_ssh(
+            [
+                (0, "/etc/nginx/ssl/site.crt", ""),  # find nginx certs
+                (1, "", ""),  # openssl cannot read nginx cert
+                (0, "/etc/apache2/ssl/site.pem", ""),  # find apache certs
+                (1, "", ""),  # openssl cannot read apache cert
+            ]
+        )
+        result = check_ssl_certificate_validity(ssh, "password")
+        assert result.status == "warn"
+        assert "No SSL certificates found" in result.details
+
+    def test_security_headers_partial_configuration(self):
+        """Headers in one server but not the other produce a partial warning."""
+        ssh = create_mock_ssh(
+            [
+                (0, "1", ""),  # nginx headers found
+                (0, "0", ""),  # apache headers missing
+            ]
+        )
+        result = check_security_headers(ssh, "password")
+        assert result.status == "warn"
+        assert result.details.startswith("Partial: Nginx security headers")
+        assert "Apache HSTS/X-Frame-Options" in result.details
+
+    def test_redirect_nginx_only(self):
+        """A redirect configured only in Nginx is reported as a pass."""
+        ssh = create_mock_ssh(
+            [
+                (0, "1", ""),  # nginx redirect found
+                (0, "0", ""),  # apache redirect missing
+            ]
+        )
+        result = check_http_to_https_redirect(ssh, "password")
+        assert result.status == "pass"
+        assert result.details == "HTTP to HTTPS redirect configured: Nginx"
+
+    def test_redirect_apache_only(self):
+        """A redirect configured only in Apache is reported as a pass."""
+        ssh = create_mock_ssh(
+            [
+                (0, "0", ""),  # nginx redirect missing
+                (0, "1", ""),  # apache redirect found
+            ]
+        )
+        result = check_http_to_https_redirect(ssh, "password")
+        assert result.status == "pass"
+        assert result.details == "HTTP to HTTPS redirect configured: Apache"
+
+    def test_directory_listing_apache_indexes_found(self):
+        """Apache Indexes is flagged even when Nginx autoindex is off."""
+        ssh = create_mock_ssh(
+            [
+                (0, "0", ""),  # nginx autoindex off
+                (0, "1", ""),  # apache Indexes found
+            ]
+        )
+        result = check_directory_listing_disabled(ssh, "password")
+        assert result.status == "warn"
+        assert (
+            result.details
+            == "Directory listing enabled: Apache Indexes directive found"
+        )
+
+    def test_security_modules_geoip_and_mod_evasive(self):
+        """GeoIP filtering and mod_evasive are reported when present."""
+        ssh = create_mock_ssh(
+            [
+                (1, "", ""),  # Apache ModSecurity absent
+                (0, "0", ""),  # no Nginx rate limiting
+                (0, "1", ""),  # Nginx GeoIP present
+                (0, "found", ""),  # Apache mod_evasive present
+            ]
+        )
+        result = check_security_modules_enabled(ssh, "password")
+        assert result.status == "pass"
+        assert "Nginx GeoIP filtering" in result.details
+        assert "Apache mod_evasive" in result.details
