@@ -48,6 +48,52 @@ def test_match_is_case_insensitive():
     assert entry.matches("OTHER-1", "PasswordAuthentication") is False
 
 
+def test_propose_flags_dangerous_fix(monkeypatch):
+    """Dangerous scripts carry a typed-confirmation requirement."""
+    dangerous = Remediation(
+        id="danger-wipe",
+        title="Dangerous test fix",
+        risk="service",
+        description="Exercises the guardrail only.",
+        preconditions="None.",
+        test_ids=["TEST-0001"],
+        match_item="Dangerous",
+        script=["sudo rm -rf /var/tmp/auditless-test"],
+    )
+    monkeypatch.setattr("auditless.remediations.REMEDIATIONS", [dangerous])
+    proposals = propose_for_report(_report(("TEST-0001", "Dangerous", "fail")))
+    assert proposals[0]["requires_confirmation"] is True
+    assert proposals[0]["dangerous_patterns"] == ["recursive delete"]
+
+
+def test_apply_rejects_unconfirmed_dangerous_proposal(client):
+    """The API refuses to run a dangerous fix without the exact typed id."""
+    from auditless import dashboard as dash
+
+    proposal_id = "danger-proposal-1"
+    dash._proposals[proposal_id] = {
+        "script": ["true"],
+        "remediation_id": "danger-wipe",
+        "requires_confirmation": True,
+    }
+    try:
+        with pytest.raises(ApiError) as exc_info:
+            client.apply_remediation(proposal_id, "missing")
+        assert exc_info.value.status == 400
+        assert "requires typed confirmation: danger-wipe" in exc_info.value.body
+
+        with pytest.raises(ApiError) as exc_info:
+            client.apply_remediation(proposal_id, "missing", confirmation="wrong")
+        assert exc_info.value.status == 400
+
+        # The correct id clears the guard, then the unknown host is reported.
+        with pytest.raises(ApiError) as exc_info:
+            client.apply_remediation(proposal_id, "missing", confirmation="danger-wipe")
+        assert exc_info.value.status == 404
+    finally:
+        dash._proposals.pop(proposal_id, None)
+
+
 def test_propose_skips_passing_checks():
     proposals = propose_for_report(
         _report(

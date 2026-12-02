@@ -27,6 +27,14 @@ every apply is followed by an automatic verification rescan.
    there (needs reboot, bare metal, absent tooling), say so in the
    description instead of shipping it.
 
+**No silent destructive operations.** The blocklist in
+`DANGEROUS_PATTERNS` covers recursive deletes, filesystem formats,
+raw device writes, firewall flushes, account deletion, power changes,
+and similar. A matching fix is still reviewable, but approval requires
+typing the exact remediation id and `auditless fix export` prompts for
+the same confirmation before executing it. Prefer adding a narrowly
+scoped fix over widening the blocklist.
+
 ## Anatomy of an entry
 
 ```python
