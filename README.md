@@ -417,19 +417,19 @@ exposing it.
 
 Every check carries its Lynis-style test ID at runtime (`CHECK_TEST_IDS`
 registry in `auditless/test_ids.py` — attached by decorator, no manual
-patching), and each ID maps to controls across four frameworks
+patching), and each ID maps to controls across five frameworks
 (`auditless/compliance.py`, best effort with direct/partial levels;
 out-of-scope checks are explicitly listed, never silent):
 
 - CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0
-- CIS Debian Linux 12 Benchmark v1.0.0
+- CIS Debian Linux 12 / 13 Benchmarks v1.0.0
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
 - PCI-DSS v4.0 (focused overlay: firewall, auth, logging, integrity)
 
-Auto-detection reads the report's OS string in this order: Debian,
-then the RHEL family (`rhel`, `red hat`, `centos`, `rocky`, `alma`,
-`oracle`), then Ubuntu. Unknown or empty OS strings still score against
-Ubuntu 22.04, but the response marks the fallback explicitly
+Auto-detection reads the report's OS string: Debian 13 (`trixie` or
+13), then Debian 12, the RHEL family (`rhel`, `red hat`, `centos`,
+`rocky`, `alma`, `oracle`), then Ubuntu; unknown OS strings score
+against Ubuntu 22.04, but the response marks the fallback explicitly
 (`detection.matched=false`, `detection.fallback=true`, with a reason)
 so an unrecognised distro is never silently presented as a match. Pass
 an explicit framework id to override detection.

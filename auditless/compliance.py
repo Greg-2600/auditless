@@ -1,6 +1,6 @@
 """Compliance mapping and scoring across frameworks (best effort).
 
-Ships CIS mappings for Ubuntu 22.04, Debian 12 and RHEL 9 plus a
+Ships CIS mappings for Ubuntu 22.04, Debian 12/13 and RHEL 9 plus a
 PCI-DSS 4.0 overlay. Mappings carry a level (direct = the check validates
 the control, partial = adjacent coverage); checks with no corresponding
 control land in the "extended" bucket and neither help nor hurt the
@@ -11,6 +11,7 @@ benchmarks — validate critical findings against CIS-CAT or an assessor.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 BENCHMARK = "CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0"
@@ -177,6 +178,19 @@ DEBIAN_CONTROL_TITLES.update(
     }
 )
 
+# Debian 13 keeps the Debian 12 control numbering; the delta is in which
+# distro-specific services the controls name (timesyncd, nftables, journald).
+DEBIAN13_SECTION_NAMES = dict(DEBIAN_SECTION_NAMES)
+
+DEBIAN13_CONTROL_TITLES = dict(DEBIAN_CONTROL_TITLES)
+DEBIAN13_CONTROL_TITLES.update(
+    {
+        "2.2": "Unnecessary services disabled; systemd-timesyncd in use",
+        "3.4": "Host firewall enabled (nftables)",
+        "4.2": "Centralized logging (journald) configured",
+    }
+)
+
 RHEL_SECTION_NAMES = {
     "1": "Initial Setup",
     "2": "Services",
@@ -297,6 +311,15 @@ FRAMEWORKS: dict[str, Framework] = {
         mapping=TEST_CIS,
         unmapped=UNMAPPED_REASONS,
     ),
+    "cis-debian13": Framework(
+        id="cis-debian13",
+        title="CIS Debian Linux 13 Benchmark",
+        version="v1.0.0",
+        sections=DEBIAN13_SECTION_NAMES,
+        titles=DEBIAN13_CONTROL_TITLES,
+        mapping=TEST_CIS,
+        unmapped=UNMAPPED_REASONS,
+    ),
     "cis-rhel9": Framework(
         id="cis-rhel9",
         title="CIS Red Hat Enterprise Linux 9 Benchmark",
@@ -322,6 +345,8 @@ def _detect_framework(os_string: str) -> tuple[str, bool]:
     """Resolve the auto-detection chain and whether a marker matched."""
     text = (os_string or "").lower()
     if "debian" in text:
+        if "trixie" in text or re.search(r"(?<!\d)13(?!\d)", text):
+            return "cis-debian13", True
         return "cis-debian12", True
     for marker in ("rhel", "red hat", "centos", "rocky", "alma", "oracle"):
         if marker in text:

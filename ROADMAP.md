@@ -108,7 +108,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 - [ ] 63 — [P2] CIS Rocky Linux 9 + AlmaLinux 9 mappings (RHEL-family reuse audit). `compliance` (effort: M)
 - [ ] 64 — [P2] CIS Ubuntu 24.04 LTS mapping (delta from 22.04). `compliance` (effort: M)
-- [ ] 65 — [P2] CIS Debian 13 mapping (delta from 12). `compliance` (effort: S)
+- [x] 65 — [P2] CIS Debian 13 mapping (delta from 12). `compliance` (effort: S)
 - [ ] 66 — [P2] DISA STIG (RHEL 9) overlay, partial/best-effort with explicit gaps. `compliance` (effort: L)
 - [ ] 67 — [P2] NIST 800-53 rev5 overlay (control → test-ID traceability matrix). `compliance` (effort: L)
 - [ ] 68 — [P2] SOC 2 CC7 overlay (change/logging/availability evidence mapping). `compliance` (effort: M)
