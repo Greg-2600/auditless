@@ -26,13 +26,14 @@ every apply is followed by an automatic verification rescan.
    containerized e2e range (`tests/test_e2e.py`). If it cannot flip
    there (needs reboot, bare metal, absent tooling), say so in the
    description instead of shipping it.
-6. **No silent destructive operations.** The blocklist in
-   `DANGEROUS_PATTERNS` covers recursive deletes, filesystem formats,
-   raw device writes, firewall flushes, account deletion, power changes,
-   and similar. A matching fix is still reviewable, but approval requires
-   typing the exact remediation id and `auditless fix export` prompts for
-   the same confirmation before executing it. Prefer adding a narrowly
-   scoped fix over widening the blocklist.
+
+**No silent destructive operations.** The blocklist in
+`DANGEROUS_PATTERNS` covers recursive deletes, filesystem formats,
+raw device writes, firewall flushes, account deletion, power changes,
+and similar. A matching fix is still reviewable, but approval requires
+typing the exact remediation id and `auditless fix export` prompts for
+the same confirmation before executing it. Prefer adding a narrowly
+scoped fix over widening the blocklist.
 
 ## Anatomy of an entry
 
