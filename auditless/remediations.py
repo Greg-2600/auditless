@@ -74,6 +74,7 @@ class Remediation:
     risk: str  # safe | service
     description: str
     preconditions: str
+    idempotence: str = ""  # how a re-apply stays a no-op
     test_ids: list[str] = field(default_factory=list)
     match_item: str = ""  # case-insensitive substring of the check item
     script: list[str] = field(default_factory=list)
@@ -107,6 +108,10 @@ REMEDIATIONS: list[Remediation] = [
             "sshd -t, and reloads sshd. Findings flip on the next scan."
         ),
         preconditions="Key-based auth already works for at least one account.",
+        idempotence=(
+            "cp -n keeps the first backup, sed replaces any existing directive, "
+            "and grep -q prevents a duplicate append."
+        ),
         test_ids=["SSH-7408"],
         match_item="PasswordAuthentication",
         script=[
@@ -126,6 +131,10 @@ REMEDIATIONS: list[Remediation] = [
             "Root keeps key-only access; use sudo from user accounts."
         ),
         preconditions="A non-root sudo-capable account exists.",
+        idempotence=(
+            "cp -n keeps the first backup, sed replaces any existing directive, "
+            "and grep -q prevents a duplicate append."
+        ),
         test_ids=["SSH-7408"],
         match_item="PermitRootLogin",
         script=[
@@ -145,6 +154,7 @@ REMEDIATIONS: list[Remediation] = [
             "(idempotent: skipped when already present)."
         ),
         preconditions="None.",
+        idempotence="grep -q guards both appends, so each setting is written once.",
         test_ids=["SHLL-6202"],
         match_item="Shell security",
         script=[
@@ -163,6 +173,10 @@ REMEDIATIONS: list[Remediation] = [
             "not fatal."
         ),
         preconditions="None. Some keys are read-only under container runtimes.",
+        idempotence=(
+            "sysctl -w reapplies the same values and the persistent file is "
+            "overwritten, not appended."
+        ),
         test_ids=["KERN-5820"],
         match_item="Kernel hardening",
         script=[
@@ -179,6 +193,7 @@ REMEDIATIONS: list[Remediation] = [
             "Takes effect for future module loads; no reboot, no services."
         ),
         preconditions="None.",
+        idempotence="the modprobe file is overwritten with the same line each run.",
         test_ids=["USB-1000"],
         match_item="USB storage",
         script=[

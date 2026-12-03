@@ -32,6 +32,25 @@ def test_catalog_has_five_safe_starting_fixes():
     assert all(r.id and r.title for r in REMEDIATIONS)
 
 
+def test_catalog_conforms_to_authoring_guide():
+    """Every fix documents risk, idempotence proof and its verify mapping."""
+    from auditless.test_ids import CHECK_TEST_IDS
+
+    known_ids = set(CHECK_TEST_IDS.values())
+    catalog_ids = [entry.id for entry in REMEDIATIONS]
+    assert len(catalog_ids) == len(set(catalog_ids))
+    for entry in REMEDIATIONS:
+        assert entry.risk in {"safe", "service"}, entry.id
+        assert entry.title.strip(), entry.id
+        assert entry.description.strip(), entry.id
+        assert entry.preconditions.strip(), entry.id
+        assert entry.idempotence.strip(), entry.id
+        assert entry.test_ids, entry.id
+        assert set(entry.test_ids) <= known_ids, entry.id
+        assert entry.match_item.strip(), entry.id
+        assert entry.script, entry.id
+
+
 def test_match_is_case_insensitive():
     entry = Remediation(
         id="x",
