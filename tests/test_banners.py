@@ -13,8 +13,30 @@ from auditless.scanner import (
     PortStatus,
     _grab_banner,
     _identify_service,
+    _scan_single,
     scan_ports,
 )
+
+
+class _StubSocket:
+    """Minimal socket double for banner edge cases (never opens a connection)."""
+
+    def __init__(self, responses: list[bytes | BaseException]) -> None:
+        self._responses = responses
+        self.sent: list[bytes] = []
+        self.timeouts: list[float] = []
+
+    def settimeout(self, timeout: float) -> None:
+        self.timeouts.append(timeout)
+
+    def recv(self, size: int) -> bytes:
+        response = self._responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    def sendall(self, data: bytes) -> None:
+        self.sent.append(data)
 
 
 def _serve_once(payload: bytes, holder: dict[str, Any]) -> int:
@@ -92,6 +114,29 @@ def test_grab_banner_http_probe() -> None:
     threading.Thread(target=_run, daemon=True).start()
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         assert _grab_banner(sock, 80, 2.0) == "HTTP/1.0 200 OK Server: TestSvc/1.2"
+
+
+@pytest.mark.parametrize(
+    "failure", [socket.timeout("silent"), OSError("connection reset")]
+)
+def test_grab_banner_http_probe_failure_returns_empty(failure: BaseException) -> None:
+    """A failed HEAD probe is non-fatal and yields an empty banner."""
+    sock = _StubSocket([b"", failure])
+    assert _grab_banner(sock, 80, 2.0) == ""
+    assert sock.sent == [b"HEAD / HTTP/1.0\r\nHost: auditless\r\n\r\n"]
+
+
+def test_scan_single_unresolvable_host_returns_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DNS/protocol lookup failures are reported, never raised."""
+
+    def _fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise socket.gaierror("name resolution failed")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fail)
+    result = _scan_single("no-such-host.invalid", 443, 0.1)
+    assert result == PortStatus(port=443, open=False, reason="name resolution failed")
 
 
 def test_scan_single_reports_banner_service_version() -> None:
