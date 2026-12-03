@@ -139,7 +139,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 88 — [P2] Approval workflow: propose → second-operator approve → apply (4-eyes for `service`+ risk). `api` (effort: M)
 - [ ] 89 — [P2] Scheduled remediation windows (apply only in maintenance window, auto-verify after). `scheduler` (effort: M)
 - [ ] 90 — [P2] Remediation history per host (what ran, when, by whom, before/after index). `dashboard` (effort: M)
-- [ ] 91 — [P2] `REMEDIATION_AUTHORING.md` conformance test (every entry has risk, idempotence proof, verify-check mapping). `tests` (effort: S)
+- [x] 91 — [P2] `REMEDIATION_AUTHORING.md` conformance test (every entry has risk, idempotence proof, verify-check mapping). `tests` (effort: S) (done: every catalog entry carries an explicit `idempotence` proof, and the conformance test checks risk, non-empty metadata, unique IDs, and that `test_ids` are real registry checks)
 - [ ] 92 — [P2] Idempotence guarantee: re-applying a fix is a no-op (tested per remediation). `remediation` (effort: M)
 - [ ] 93 — [P2] Fix-plan bundles (one approval applies N related fixes as a transaction with per-step results). `api` (effort: M)
 - [ ] 94 — [P2] Pre-flight safety checks (disk space, config syntax `sshd -t`/`visudo -c`, service existence) before apply. `remediation` (effort: M)

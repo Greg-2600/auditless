@@ -44,6 +44,7 @@ Remediation(
     risk="service",                  # safe | service
     description="What it changes and how verification looks.",
     preconditions="Key-based auth already works for one account.",
+    idempotence="cp -n keeps the first backup; grep -q guards the append.",
     test_ids=["SSH-7408"],           # findings it may address
     match_item="PasswordAuthentication",  # substring of the check item
     script=[                        # the exact commands, in order
@@ -55,6 +56,8 @@ Remediation(
 
 ## Checklist before opening a PR
 
+- [ ] Entry has `risk`, an `idempotence` proof, and a `test_ids` + `match_item`
+      verify mapping (enforced by `test_catalog_conforms_to_authoring_guide`).
 - [ ] Dry-run (`GET /api/remediations`, propose endpoint) shows the script.
 - [ ] Unit test: propose matches the finding; apply executes lines in
       order with `use_cache=False` (see `tests/test_remediations.py`).
