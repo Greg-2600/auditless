@@ -1,0 +1,223 @@
+"""Offline coverage tests for CLI edge paths (no network or SSH)."""
+
+import argparse
+import builtins
+import importlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditless import cli
+from auditless.checks import CheckResult, SystemInfo
+from auditless.scanner import PortStatus
+
+
+class _FakeSession:
+    """Context-manager SSH double recording constructor arguments."""
+
+    kwargs: dict[str, Any] = {}
+
+    def __init__(self, **kwargs: Any) -> None:
+        _FakeSession.kwargs = kwargs
+
+    def __enter__(self) -> "_FakeSession":
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+
+def _stub_scan(monkeypatch: pytest.MonkeyPatch) -> type[_FakeSession]:
+    """Stub every scan dependency so main() runs entirely in-process."""
+    info = SystemInfo("h", "TestOS 1.0", "1.0", "1 day", "u")
+    check = CheckResult("C", "Item", "pass", "d", "r", test_id="T-1")
+    monkeypatch.setattr(cli, "SSHSession", _FakeSession)
+    monkeypatch.setattr(cli, "gather_system_info", lambda ssh: info)
+    monkeypatch.setattr(cli, "run_all_checks", lambda ssh, pw: [check])
+    monkeypatch.setattr(cli, "run_all_checks_parallel", lambda ssh, pw, **kw: [check])
+    for name in (
+        "run_all_database_checks",
+        "run_all_audit_checks",
+        "run_all_filesystem_checks",
+        "run_all_package_management_checks",
+        "run_all_container_checks",
+        "run_all_webserver_checks",
+        "run_all_tls_checks",
+        "run_all_dns_checks",
+    ):
+        monkeypatch.setattr(cli, name, lambda *a, **k: [])
+    for name in (
+        "gather_suid_binaries",
+        "gather_root_logins",
+        "gather_successful_ssh_logins",
+        "gather_failed_ssh_logins",
+        "gather_top_processes",
+        "gather_disk_usage_dirs",
+        "gather_available_updates",
+        "gather_firewall_rules",
+        "gather_sshd_config_check",
+        "gather_failed_systemd_units",
+        "gather_sudoers_info",
+        "gather_critical_file_permissions",
+        "gather_rkhunter_scan",
+        "gather_unused_packages",
+    ):
+        monkeypatch.setattr(cli, name, lambda *a, **k: "x")
+    monkeypatch.setattr(
+        cli,
+        "scan_ports",
+        lambda host, ports: [
+            PortStatus(port=port, open=True, reason="stub") for port in ports
+        ],
+    )
+    return _FakeSession
+
+
+def test_parse_ports_skips_empty_segments() -> None:
+    """Blank comma segments are ignored rather than parsed as ports."""
+    assert cli.parse_ports("80,, 443,") == [80, 443]
+
+
+def test_main_takes_password_from_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both ``-`` and --ask-password read the password from getpass."""
+    session = _stub_scan(monkeypatch)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: "prompted")
+    output = str(tmp_path / "report.md")
+    assert cli.main(["h", "u", "-", "--output", output]) == 0
+    assert session.kwargs["password"] == "prompted"
+    assert cli.main(["h", "u", "pw", "--ask-password", "--output", output]) == 0
+    assert session.kwargs["password"] == "prompted"
+
+
+def test_main_warns_on_unloadable_profile(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A missing or invalid profile warns but the scan still completes."""
+    _stub_scan(monkeypatch)
+
+    def missing(path: str) -> None:
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(cli, "load_profile", missing)
+    output = str(tmp_path / "report.md")
+    assert (
+        cli.main(["h", "u", "pw", "--profile", "missing.yaml", "--output", output]) == 0
+    )
+    assert "Warning: Failed to load profile missing.yaml" in capsys.readouterr().out
+
+
+def test_main_builds_bastion_gateway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Jump-host flags are forwarded as a single gateway mapping."""
+    session = _stub_scan(monkeypatch)
+    output = str(tmp_path / "report.md")
+    assert (
+        cli.main(
+            [
+                "h",
+                "u",
+                "",
+                "--key-file",
+                "/k",
+                "--jump-host",
+                "bastion",
+                "--jump-port",
+                "2222",
+                "--jump-user",
+                "ju",
+                "--jump-password",
+                "jp",
+                "--jump-key-file",
+                "/jk",
+                "--output",
+                output,
+            ]
+        )
+        == 0
+    )
+    assert session.kwargs["gateway"] == {
+        "hostname": "bastion",
+        "port": 2222,
+        "username": "ju",
+        "password": "jp",
+        "key_path": "/jk",
+    }
+
+
+def test_main_returns_two_when_parser_error_is_nonfatal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The explicit error return is used if a parser stub does not exit."""
+    _stub_scan(monkeypatch)
+
+    def failed_session(*args: Any, **kwargs: Any) -> None:
+        raise OSError("down")
+
+    monkeypatch.setattr(argparse.ArgumentParser, "error", lambda self, msg: None)
+    monkeypatch.setattr(cli, "_open_session", failed_session)
+    assert cli.main(["h", "u", "pw"]) == 2
+
+
+def test_fix_cli_rejects_unknown_subcommand(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Direct fix dispatch rejects anything other than export/help."""
+    assert cli._fix_cli(["bogus"]) == 2
+    assert "usage: auditless fix export" in capsys.readouterr().err
+
+
+def test_profile_cli_without_config_support(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Profile linting reports a clear error when YAML support is absent."""
+    monkeypatch.setattr(cli, "HAS_CONFIG", False)
+    assert cli._profile_cli(["lint", "profile.yaml"]) == 2
+    assert "profile support requires PyYAML" in capsys.readouterr().err
+
+
+def test_profile_cli_prints_lint_warnings(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Warnings from profile linting are shown on stdout."""
+    from auditless import config
+
+    monkeypatch.setattr(
+        config, "lint_profile_file", lambda path: ([], ["unknown test T-9"])
+    )
+    assert cli._profile_cli(["lint", str(tmp_path / "profile.yaml")]) == 0
+    assert "warning: unknown test T-9" in capsys.readouterr().out
+
+
+def test_missing_config_import_disables_profile_support(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Import failure sets HAS_CONFIG=False and is reverted afterwards."""
+    real_import = builtins.__import__
+
+    def blocked_import(
+        name: str,
+        globals: Any = None,
+        locals: Any = None,
+        fromlist: Any = (),
+        level: int = 0,
+    ) -> Any:
+        if level == 1 and name == "config" and "load_profile" in fromlist:
+            raise ImportError("simulated missing PyYAML")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    try:
+        importlib.reload(cli)
+        assert cli.HAS_CONFIG is False
+        assert cli._profile_cli(["lint", "profile.yaml"]) == 2
+    finally:
+        monkeypatch.setattr(builtins, "__import__", real_import)
+        importlib.reload(cli)
+    assert cli.HAS_CONFIG is True
+    assert "profile support requires PyYAML" in capsys.readouterr().err
