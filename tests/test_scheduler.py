@@ -488,3 +488,36 @@ def test_scheduler_loop_ticks_and_stops(store):
     stop.set()
     thread.join(timeout=5)
     assert calls and all(c == host["id"] for c in calls)
+
+
+def test_post_webhook_blank_url_is_skipped():
+    """An unset webhook URL is a no-op, never an HTTP request."""
+    assert post_webhook("", {"event": "scan.completed"}) is False
+
+
+def test_scheduler_loop_survives_backup_and_tick_failures(monkeypatch, capsys):
+    """Backup and tick errors are swallowed so the daemon keeps running."""
+    import auditless.scheduler as sched_mod
+
+    class OneTickStop:
+        """Stop event that allows exactly one loop iteration."""
+
+        def __init__(self):
+            self.calls = 0
+
+        def wait(self, interval):
+            self.calls += 1
+            return self.calls > 1
+
+    def fail_backup():
+        raise RuntimeError("db locked")
+
+    def fail_tick(*args, **kwargs):
+        raise RuntimeError("tick boom")
+
+    store = type("Store", (), {"backup": staticmethod(fail_backup)})()
+    monkeypatch.setattr(sched_mod, "run_due_schedules", fail_tick)
+
+    sched_mod.scheduler_loop(store, OneTickStop(), interval=0)
+
+    assert "scheduler tick failed: tick boom" in capsys.readouterr().out
