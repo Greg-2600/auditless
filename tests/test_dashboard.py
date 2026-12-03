@@ -273,6 +273,26 @@ def test_index_saved_report_views_are_shareable(client):
     assert "restoreReportFilters();" in html
 
 
+def test_index_supports_light_dark_and_report_printing(client):
+    """The UI offers a persisted theme toggle and a print-ready report."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert ':root[data-theme="light"]' in html
+    assert 'id="themeBtn"' in html
+    assert 'onclick="toggleTheme()"' in html
+    assert "localStorage.getItem(THEME_KEY)" in html
+    assert "localStorage.setItem(THEME_KEY,next)" in html
+    assert 'window.matchMedia("(prefers-color-scheme: light)")' in html
+    assert "initTheme();" in html
+    assert "@media print" in html
+    assert "body>.wrap>*:not(#result)" in html
+    assert "#result button,#result .toolbar" in html
+    assert 'onclick="printReport()"' in html
+    assert "window.print()" in html
+
+
 def test_swagger_ui_available(client):
     import urllib.request
 

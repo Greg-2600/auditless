@@ -3137,3 +3137,15 @@ Scheduled-scan webhooks can be HMAC-signed by setting
 carries `X-Auditless-Signature: sha256=<hex>` over the exact request
 body. See [docs/WEBHOOK_VERIFICATION.md](docs/WEBHOOK_VERIFICATION.md)
 for a copy-paste receiver check and replay guidance.
+
+---
+
+## Dashboard theme and printed reports
+
+The dashboard uses a dark theme by default, or light when the operating
+system prefers it. The header button switches themes and remembers the
+choice in the browser.
+
+Rendered reports have a **Print report** button. The print stylesheet
+hides scan controls and other panels, and prints the report on white
+paper with page-break-friendly tables.

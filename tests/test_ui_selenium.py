@@ -342,3 +342,37 @@ def test_range_scan_renders_per_host_table(
     driver.find_element(By.CSS_SELECTOR, "#rj0 a").click()
     wait.until(EC.text_to_be_present_in_element((By.ID, "result"), "Hardening index"))
     _assert_no_severe_console_errors(driver)
+
+
+def test_theme_toggle_persists_and_report_is_printable(
+    driver: Chrome, server: tuple[str, ApiClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The theme toggle survives reloads; rendered reports can be printed."""
+    base_url, api = server
+    _seed_done_scan(api, monkeypatch)
+    driver.get(base_url + "/")
+    wait = WebDriverWait(driver, WAIT_SECONDS)
+    wait.until(EC.text_to_be_present_in_element((By.ID, "hist"), "web-01"))
+    initial = driver.execute_script("return document.documentElement.dataset.theme")
+    expected = "dark" if initial == "light" else "light"
+    driver.find_element(By.ID, "themeBtn").click()
+    assert (
+        driver.execute_script("return document.documentElement.dataset.theme")
+        == expected
+    )
+    assert (
+        driver.execute_script("return localStorage.getItem('auditless_theme')")
+        == expected
+    )
+    driver.refresh()
+    assert (
+        driver.execute_script("return document.documentElement.dataset.theme")
+        == expected
+    )
+    wait.until(EC.text_to_be_present_in_element((By.ID, "hist"), "web-01"))
+    driver.find_element(By.CSS_SELECTOR, "#hist a").click()
+    wait.until(EC.text_to_be_present_in_element((By.ID, "result"), "FIRE-4512"))
+    assert driver.find_element(
+        By.CSS_SELECTOR, "#result button[onclick='printReport()']"
+    ).is_displayed()
+    _assert_no_severe_console_errors(driver)
