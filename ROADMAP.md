@@ -147,7 +147,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 96 — [P2] Remediation audit-trail linkage (proposal/approval/apply/verify all hash-chained). `trust` (effort: S)
 - [ ] 97 — [P2] Ansible/Puppet/Chef export of approved fixes (take the verified fix to config management). `integrations` (effort: M)
 - [x] 98 — [P2] Shell-script export (`auditless fix export --format sh`) for air-gapped hosts. `cli` (effort: S) (done: `auditless fix export` renders every catalog fix, or a repeatable/comma-separated `--id` subset, as one reviewable POSIX shell script to stdout or `--output`, with risk/test-ID/precondition comments and tests)
-- [ ] 99 — [P2] Remediation coverage matrix in docs (check → fix → risk → verify). `docs` (effort: S)
+- [x] 99 — [P2] Remediation coverage matrix in docs (check → fix → risk → verify). `docs` (effort: S) (done: `docs/REMEDIATION_COVERAGE.md` is generated from the live catalog by `scripts/remediation_coverage.py`, lists every check/risk/verify mapping, and a test fails when the document is stale)
 - [x] 100 — [P2] Dangerous-fix guardrails (blocklist patterns like `rm -rf`, require typed confirmation). `remediation` (effort: S)
 - [ ] 101 — [P2] Fix testing against weakened-target fixtures (prove each fix flips its check in e2e). `tests` (effort: M)
 - [ ] 102 — [P2] Remediation metrics (MTTR per check, fix success rate) on fleet view. `dashboard` (effort: M)

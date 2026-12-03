@@ -42,3 +42,8 @@ Welcome to the comprehensive documentation for **Auditless**
 - ⚙️ **Profile System** - YAML-based configuration and test filtering
 - 🔍 **100+ Security Checks** - Comprehensive coverage across 24 categories
 - 📈 **Hardening Index** - 0-100 score with per-category breakdown
+
+## Remediation coverage
+
+The generated check-to-fix matrix lives in
+[REMEDIATION_COVERAGE.md](REMEDIATION_COVERAGE.md).
