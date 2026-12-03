@@ -1057,7 +1057,11 @@ INDEX_HTML = """<!DOCTYPE html>
 <link rel="icon" href="data:,">
 <style>
 :root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--txt:#e6edf3;--dim:#8b949e;
---grn:#3fb950;--yel:#d29922;--red:#f85149;--acc:#58a6ff}
+--grn:#3fb950;--yel:#d29922;--red:#f85149;--acc:#58a6ff;
+--surface:#0d1117;--heat:#11161d}
+:root[data-theme="light"]{--bg:#f6f8fa;--panel:#fff;--line:#d0d7de;--txt:#1f2328;
+--dim:#57606a;--grn:#1a7f37;--yel:#9a6700;--red:#cf222e;--acc:#0969da;
+--surface:#fff;--heat:#f6f8fa}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--txt);
 font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;padding:24px}
 .wrap{max-width:1080px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}
@@ -1065,7 +1069,7 @@ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;padd
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;
 padding:16px;margin-bottom:16px}
 label{font-size:12px;color:var(--dim);display:block;margin:8px 0 4px}
-input,select{background:#0d1117;border:1px solid var(--line);color:var(--txt);
+input,select{background:var(--surface);border:1px solid var(--line);color:var(--txt);
 border-radius:6px;padding:8px;width:100%}
 .row{display:grid;grid-template-columns:1fr 1fr 1fr 120px;gap:12px}
 .opts{display:flex;gap:16px;margin-top:10px;font-size:13px;color:var(--dim)}
@@ -1084,15 +1088,15 @@ th{color:var(--dim);font-weight:600}.pass{color:var(--grn)}.warn{color:var(--yel
 .err{color:var(--red)}.note{font-size:12px;color:var(--dim);margin-top:8px}
 .logbox{margin-top:8px}
 .logbox summary{cursor:pointer;color:var(--dim);font-size:12px}
-.logbox pre{margin:6px 0 0;background:#0d1117;border:1px solid var(--line);border-radius:6px;padding:8px;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--txt)}
-.heatmap{position:relative;height:420px;background:#0d1117;border:1px solid var(--line);
+.logbox pre{margin:6px 0 0;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:8px;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--txt)}
+.heatmap{position:relative;height:420px;background:var(--surface);border:1px solid var(--line);
 border-radius:6px;overflow:hidden}
 .hmgroup{position:absolute;border:1px solid var(--line);border-radius:4px;
-background:#11161d;overflow:hidden}
+background:var(--heat);overflow:hidden}
 .hmname{position:absolute;top:0;left:0;right:0;height:18px;font-size:11px;
-color:var(--dim);padding:2px 6px;background:#161b22;white-space:nowrap;
+color:var(--dim);padding:2px 6px;background:var(--panel);white-space:nowrap;
 overflow:hidden;text-overflow:ellipsis}
-.hmtile{position:absolute;border:1px solid #0d1117;border-radius:3px;cursor:pointer;
+.hmtile{position:absolute;border:1px solid var(--surface);border-radius:3px;cursor:pointer;
 overflow:hidden;padding:3px;color:#fff;font-size:11px;line-height:1.15}
 .hmtile:hover{filter:brightness(1.3);z-index:2}
 .hmlabel{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1100,12 +1104,23 @@ overflow:hidden;padding:3px;color:#fff;font-size:11px;line-height:1.15}
 overflow:hidden;text-overflow:ellipsis}
 .hmempty{position:absolute;inset:0;display:flex;align-items:center;
 justify-content:center;color:var(--dim)}
+@media print{
+ body{background:#fff;color:#000;padding:0}
+ body>.wrap>*:not(#result){display:none!important}
+ .wrap{max-width:none;margin:0}
+ #result .card{background:#fff;border-color:#bbb;break-inside:avoid}
+ #result button,#result .toolbar,#result input,#result select{display:none!important}
+ th,td{color:#000;border-bottom:1px solid #bbb}
+ thead{display:table-header-group}tr{break-inside:avoid}
+ a{color:#000;text-decoration:none}
+}
 </style>
 </head>
 <body>
 <div class="wrap">
 <h1>Auditless</h1>
-<div class="sub">Agentless Linux security scanner &mdash; hardening index, checks &amp; remediation &mdash; <a style="color:var(--acc)" href="/docs">API reference (Swagger)</a></div>
+<div class="sub">Agentless Linux security scanner &mdash; hardening index, checks &amp; remediation &mdash; <a style="color:var(--acc)" href="/docs">API reference (Swagger)</a>
+<button id="themeBtn" style="margin:0;padding:4px 10px;font-size:12px" onclick="toggleTheme()" aria-label="Switch to light theme">Light mode</button></div>
 <div class="card" id="tokbar" style="display:none;border-color:var(--yel)">
 <h3 style="margin-top:0">API token required</h3>
 <div class="toolbar"><input id="tokinput" type="password" placeholder="paste bearer token"></div>
@@ -1223,6 +1238,17 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <script>
 let cur=null,timer=null,rangeTimer=null,rangeJobs=[],rangeReports={},rangeSummary="";
 let TOK=sessionStorage.getItem("auditless_tok")||"";
+const THEME_KEY="auditless_theme";
+function applyTheme(mode){document.documentElement.dataset.theme=mode;
+ const b=document.getElementById("themeBtn");const light=mode==="light";
+ if(b){b.textContent=light?"Dark mode":"Light mode";
+ b.setAttribute("aria-label",light?"Switch to dark theme":"Switch to light theme")}}
+function toggleTheme(){const next=document.documentElement.dataset.theme==="light"?"dark":"light";
+ applyTheme(next);try{localStorage.setItem(THEME_KEY,next)}catch(e){}}
+function initTheme(){let saved=null;try{saved=localStorage.getItem(THEME_KEY)}catch(e){}
+ const pref=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";
+ applyTheme(saved==="light"||saved==="dark"?saved:pref)}
+function printReport(){if(!window._rep)return;window.print()}
 async function api(p,o){o=o||{};o.headers=Object.assign({},o.headers||{});
  if(TOK)o.headers["Authorization"]="Bearer "+TOK;
  const r=await fetch(p,o);let j=null;
@@ -1715,8 +1741,10 @@ function render(r){
    `<tr><td>${esc(k)}</td><td class="${lvl(v.index)}"><b>${v.index}</b></td>
    <td>${v.passed}</td><td>${v.warned}</td><td>${v.failed}</td></tr>`).join("")}</table></div>
   <div class="card"><h3 style="margin-top:0">Checks
-  <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
-   onclick="dl()">Download JSON</button></h3>
+   <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
+    onclick="dl()">Download JSON</button>
+   <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
+    onclick="printReport()">Print report</button></h3>
   <div class="toolbar"><select id="f" onchange="flt()"><option value="">all</option>
   <option value="fail">fail</option><option value="warn">warn</option>
   <option value="pass">pass</option><option value="unknown">unknown</option></select>
@@ -1736,6 +1764,7 @@ function flt(){const f=(document.getElementById("f")||{}).value||"";
 function dl(){const b=new Blob([JSON.stringify(window._rep,null,2)],
  {type:"application/json"});const a=document.createElement("a");
  a.href=URL.createObjectURL(b);a.download="auditless-report.json";a.click()}
+initTheme();
 loadHist();
 loadHosts();
 loadCompareHosts();
