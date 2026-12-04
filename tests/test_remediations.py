@@ -164,6 +164,17 @@ def test_propose_and_apply_flow(client, monkeypatch):
     assert "sudo -S sh -c" in usb["script"][0]
     assert "install usb-storage /bin/true" in usb["script"][0]
 
+    propose_events = [
+        (row["action"], row["target_id"], row["detail"])
+        for row in dash.get_store().list_audit(limit=50)
+    ]
+    for proposal in proposals:
+        assert (
+            "remediation.propose",
+            proposal["proposal_id"],
+            proposal["remediation_id"],
+        ) in propose_events
+
     host = client.create_host("apply-target", "10.9.9.9", "root", auth="password")
     commands = []
 
@@ -194,6 +205,28 @@ def test_propose_and_apply_flow(client, monkeypatch):
     assert commands == usb["script"]
     assert result["results"][0]["exit_code"] == 0
     assert result["verification_job_id"]
+    client.wait_for(result["verification_job_id"])
+
+    events = [
+        (row["action"], row["target_id"], row["detail"])
+        for row in dash.get_store().list_audit(limit=50)
+    ]
+    assert (
+        "remediation.approve",
+        usb["proposal_id"],
+        usb["remediation_id"],
+    ) in events
+    assert (
+        "remediation.apply",
+        usb["proposal_id"],
+        usb["remediation_id"],
+    ) in events
+    assert (
+        "remediation.verify",
+        usb["proposal_id"],
+        result["verification_job_id"],
+    ) in events
+    assert dash.get_store().verify_audit()["ok"] is True
 
     with pytest.raises(ApiError) as exc_info:
         client.apply_remediation("missing", host["id"], password="x")
