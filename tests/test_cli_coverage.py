@@ -3,6 +3,7 @@
 import argparse
 import builtins
 import importlib
+import runpy
 from pathlib import Path
 from typing import Any
 
@@ -221,3 +222,13 @@ def test_missing_config_import_disables_profile_support(
         importlib.reload(cli)
     assert cli.HAS_CONFIG is True
     assert "profile support requires PyYAML" in capsys.readouterr().err
+
+
+def test_module_entrypoint_propagates_cli_exit_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Running ``python -m auditless`` exits with cli.main()'s status."""
+    monkeypatch.setattr(cli, "main", lambda: 7)
+    with pytest.raises(SystemExit) as excinfo:
+        runpy.run_module("auditless", run_name="__main__")
+    assert excinfo.value.code == 7

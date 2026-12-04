@@ -55,6 +55,18 @@ def test_cron_invalid_rejected():
             CronExpr(bad)
 
 
+def test_cron_empty_list_part_rejected():
+    """An empty comma segment is an error, never a silently ignored field."""
+    with pytest.raises(ValueError, match="empty cron field part"):
+        CronExpr("1,,2 * * * *")
+
+
+def test_cron_expression_that_never_fires_rejected():
+    """An impossible calendar date raises instead of scanning forever."""
+    with pytest.raises(ValueError, match="never fires"):
+        CronExpr("0 0 31 2 *").next_after(datetime.datetime(2026, 1, 1))
+
+
 @pytest.fixture()
 def store(tmp_path):
     """Isolated store."""
