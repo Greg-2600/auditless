@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field, SecretStr
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .discovery import parse_network, probe_hosts
+from .fastapi_app import build_fastapi
 from .heatmap import build_heatmap
 from .store import Store
 
@@ -1803,7 +1804,9 @@ def _public_job(job: ScanJob, include_report: bool = False) -> ScanJobPublic:
     return ScanJobPublic(**data)
 
 
-app = FastAPI(
+# build_fastapi turns native telemetry off when this FastAPI/OpenTelemetry
+# pair would raise TypeError from get_logger on the first request.
+app = build_fastapi(
     title="Auditless API",
     description=(
         "Local web API for the Auditless Linux security scanner. "
