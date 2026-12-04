@@ -2878,7 +2878,9 @@ class RemediationApply(BaseModel):
     summary="Propose fixes for a report (dry-run)",
     dependencies=_guarded,
 )
-def api_propose_remediations(report_id: str) -> list[dict]:
+def api_propose_remediations(
+    report_id: str, actor: str = Depends(require_token)
+) -> list[dict]:
     """Match failed checks to catalog entries; returns scripts, runs nothing."""
     import json as _json
     import uuid as _uuid
@@ -2897,6 +2899,13 @@ def api_propose_remediations(report_id: str) -> list[dict]:
         proposal["report_id"] = report_id
         with _proposals_lock:
             _proposals[proposal["proposal_id"]] = proposal
+        _audit(
+            actor,
+            "remediation.propose",
+            "remediation",
+            proposal["proposal_id"],
+            proposal["remediation_id"],
+        )
         proposals.append(proposal)
     return proposals
 
@@ -2938,6 +2947,13 @@ def api_apply_remediation(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    _audit(
+        actor,
+        "remediation.approve",
+        "remediation",
+        proposal_id,
+        proposal["remediation_id"],
+    )
     password = run_params.get("password", "")
     results = []
     try:
@@ -2966,13 +2982,6 @@ def api_apply_remediation(
     # The fix may restart services (sshd); drop pooled sessions so the
     # verification rescan redials instead of racing a dying connection.
     invalidate_sessions(base["hostname"], base["port"], base["username"])
-
-    job = start_scan({**base, "password": password})
-    worker = threading.Thread(
-        target=_run_job, args=(job, {**run_params}, data.host_id, actor)
-    )
-    worker.daemon = True
-    worker.start()
     _audit(
         actor,
         "remediation.apply",
@@ -2980,6 +2989,20 @@ def api_apply_remediation(
         proposal_id,
         proposal["remediation_id"],
     )
+
+    job = start_scan({**base, "password": password})
+    _audit(
+        actor,
+        "remediation.verify",
+        "remediation",
+        proposal_id,
+        job.id,
+    )
+    worker = threading.Thread(
+        target=_run_job, args=(job, {**run_params}, data.host_id, actor)
+    )
+    worker.daemon = True
+    worker.start()
     return {"results": results, "verification_job_id": job.id}
 
 
