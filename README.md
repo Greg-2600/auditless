@@ -479,6 +479,7 @@ The UI "fix" link on any saved report shows proposals with risk badges
 (`safe` = file writes; `service` = touches sshd + reload) and an
 Approve & apply button with live results. Operators add fixes by
 appending a `Remediation` entry (see `docs/REMEDIATION_AUTHORING.md`).
+
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
 
