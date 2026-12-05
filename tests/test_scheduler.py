@@ -9,6 +9,7 @@ import pytest
 
 from auditless.cron import CronExpr
 from auditless.scheduler import (
+    build_digest,
     post_webhook,
     run_due_schedules,
     scheduler_loop,
@@ -129,6 +130,11 @@ def test_should_notify_policies():
         should_notify({"notify_on": "threshold", "min_index": 70}, _report(80), None)
         is False
     )
+    # Digest batches runs; it never pages for a single regression.
+    assert (
+        should_notify({"notify_on": "digest"}, report, {"regressed": [{"a": 1}]})
+        is False
+    )
 
 
 def _canned(index, status_map=None):
@@ -196,6 +202,127 @@ def test_run_due_schedules_notifies_regression(store):
     assert payload["hardening_after"] == 70
     assert [r["test_id"] for r in payload["regressed"]] == ["A-1"]
     assert "SECRET" not in json.dumps(payload)
+
+
+def _force_due(store, schedule_id):
+    import sqlite3
+
+    with sqlite3.connect(str(store.db_path)) as conn:
+        conn.execute("UPDATE schedules SET next_run = 0 WHERE id = ?", (schedule_id,))
+
+
+def test_build_digest_aggregates_window(store):
+    """The daily summary counts runs, failures and hardening spread."""
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "daily", "* * * * *", notify_on="digest")
+    store.save_report("r1", "h", "u", "done", _canned(80), None, host["id"], 200, 201)
+    store.save_report("r2", "h", "u", "error", None, "boom", host["id"], 250, 251)
+    store.save_report("r3", "h", "u", "done", _canned(90), None, host["id"], 300, 301)
+    # Older report is outside the window and must not be counted.
+    store.save_report("old", "h", "u", "done", _canned(10), None, host["id"], 100, 101)
+
+    digest = build_digest(
+        store,
+        sched,
+        150.0,
+        400.0,
+        _canned(90),
+        {"fixed": [{"test_id": "A-1"}], "regressed": []},
+    )
+
+    assert digest["event"] == "scan.digest"
+    assert digest["schedule_id"] == sched["id"]
+    assert digest["window_start"] == 150.0
+    assert digest["window_seconds"] == 250.0
+    assert digest["runs"] == 3
+    assert digest["completed"] == 2
+    assert digest["failed"] == 1
+    assert digest["hardening_latest"] == 90
+    assert digest["hardening_min"] == 80
+    assert digest["hardening_max"] == 90
+    assert digest["hardening_avg"] == 85.0
+    assert digest["fixed"] == [{"test_id": "A-1"}]
+
+
+def test_run_due_digest_sends_once_per_day(store, monkeypatch):
+    """Digest mode suppresses per-run webhooks and persists its daily marker."""
+    from auditless import dashboard
+
+    host = _host(store)
+    sched = store.create_schedule(
+        host["id"],
+        "daily",
+        "* * * * *",
+        webhook_url="http://x/hook",
+        notify_on="digest",
+    )
+    base = 1_700_000_000.0
+    monkeypatch.setattr("auditless.scheduler.time.time", lambda: base)
+    store.save_report(
+        "r1", "h", "u", "done", _canned(80), None, host["id"], base - 60, base
+    )
+    posted = []
+    monkeypatch.setattr(
+        "auditless.scheduler.post_webhook",
+        lambda url, payload: posted.append((url, payload)) or True,
+    )
+
+    def fake_scan_host(host_id, overrides):
+        job = dashboard.ScanJob(id="job1", hostname="h", username="u")
+        return job, _canned(70, {"A-1": "fail"})
+
+    _force_due(store, sched["id"])
+    first = run_due_schedules(store, fake_scan_host)
+    assert first[0]["digest"] is True
+    assert first[0]["notified"] is True
+    assert len(posted) == 1
+    assert posted[0][1]["event"] == "scan.digest"
+    assert posted[0][1]["runs"] == 1
+
+    _force_due(store, sched["id"])
+    second = run_due_schedules(store, fake_scan_host)
+    assert second[0]["notified"] is False
+    assert len(posted) == 1  # still inside the 24h window
+
+    monkeypatch.setattr("auditless.scheduler.time.time", lambda: base + 86400 + 1)
+    _force_due(store, sched["id"])
+    third = run_due_schedules(store, fake_scan_host)
+    assert third[0]["digest"] is True
+    assert len(posted) == 2
+
+
+def test_run_due_digest_retries_after_failed_delivery(store, monkeypatch):
+    """A failed digest delivery is not recorded, so the next run retries."""
+    from auditless import dashboard
+
+    host = _host(store)
+    sched = store.create_schedule(
+        host["id"],
+        "daily",
+        "* * * * *",
+        webhook_url="http://x/hook",
+        notify_on="digest",
+    )
+    attempts = []
+    monkeypatch.setattr(
+        "auditless.scheduler.post_webhook",
+        lambda url, payload: attempts.append(payload) or False,
+    )
+
+    def fake_scan_host(host_id, overrides):
+        job = dashboard.ScanJob(id="job1", hostname="h", username="u")
+        return job, _canned(70)
+
+    _force_due(store, sched["id"])
+    first = run_due_schedules(store, fake_scan_host)
+    assert first[0]["notified"] is False
+    assert "digest" not in first[0]
+    assert not any(row["action"] == "digest.sent" for row in store.list_audit(limit=50))
+
+    _force_due(store, sched["id"])
+    second = run_due_schedules(store, fake_scan_host)
+    assert "digest" not in second[0]  # attempted again, still undelivered
+    assert len(attempts) == 2
 
 
 def test_run_due_skips_future_and_disabled(store):

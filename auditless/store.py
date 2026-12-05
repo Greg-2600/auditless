@@ -696,7 +696,7 @@ class Store:
 
         if not self.get_host(host_id):
             raise KeyError(f"unknown host {host_id}")
-        if notify_on not in ("regression", "threshold", "always", "never"):
+        if notify_on not in ("regression", "threshold", "always", "never", "digest"):
             raise ValueError(f"bad notify_on: {notify_on!r}")
         CronExpr(cron)  # raises ValueError when invalid
         now = time.time()
@@ -783,6 +783,7 @@ class Store:
             "threshold",
             "always",
             "never",
+            "digest",
         ):
             raise ValueError(f"bad notify_on: {updates['notify_on']!r}")
         if "cron" in updates:

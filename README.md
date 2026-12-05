@@ -503,7 +503,7 @@ and reload behaviour match an approved apply.
 
 The serving process runs a 30s scheduler loop (`--no-scheduler` opts
 out). Schedules are cron expressions per saved host with a notification
-policy (`regression` | `threshold` | `always` | `never`):
+policy (`regression` | `threshold` | `always` | `never` | `digest`):
 
 ```bash
 # Equivalent API calls (ApiClient shown)
@@ -519,6 +519,11 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   scores, or every run) POST a JSON payload to the webhook. Webhook URLs
   are write-only: stored server-side, flagged `has_webhook`, never
   returned or logged.
+- `digest` replaces per-run pages with one `scan.digest` summary at most
+  once every 24 hours per schedule. The payload covers the host's runs
+  in that window (completed/failed counts, latest/min/max/average
+  hardening index, plus the latest fixed/regressed checks); the delivery
+  marker lives in the audit trail so a restart does not resend it.
 - **Trends** (`GET /api/hosts/{id}/trend`) return chronological hardening
   scores for charting; the UI draws per-host SVG sparklines.
 - **Range scan** (`POST /api/scans/range`) probes a network for hosts with

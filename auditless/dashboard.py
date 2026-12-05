@@ -385,7 +385,7 @@ class ScheduleCreate(BaseModel):
     )
     notify_on: str = Field(
         default="regression",
-        description="One of regression, threshold, always, never.",
+        description="One of regression, threshold, always, never, digest.",
     )
     min_index: int | None = Field(
         default=None, description="Breach threshold for threshold policy."
@@ -1189,7 +1189,7 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div><label>Host</label><select id="schedhost"></select></div>
 <div><label>Name</label><input id="schedname" placeholder="nightly"></div>
 <div><label>Cron</label><input id="schedcron" value="0 3 * * *"></div>
-<div><label>Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option></select></div>
+<div><label>Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option><option value="digest">digest (daily summary)</option></select></div>
 </div>
 <div class="row" style="grid-template-columns:1fr 120px">
 <div><label>Webhook URL (optional, stored server-side, never shown)</label><input id="schedhook" placeholder="https://hooks.example.com/..."></div>
