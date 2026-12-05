@@ -435,8 +435,17 @@ so an unrecognised distro is never silently presented as a match. Pass
 an explicit framework id to override detection.
 
 ```bash
-curl http://127.0.0.1:8080/api/compliance/controls | head -c 300
+# Versioned catalog: framework ids, pinned versions, and mapping counts
+curl http://127.0.0.1:8080/api/compliance/v1/frameworks
+# Versioned control catalog for one benchmark
+curl "http://127.0.0.1:8080/api/compliance/v1/controls?framework=cis-ubuntu22"
 ```
+
+The `/api/compliance/v1/...` namespace is the stable contract for
+machine consumers: `GET /v1/frameworks` returns pinned benchmark ids and
+versions, `GET /v1/controls` returns the test-ID mapping, and
+`GET /v1/hosts/{id}` scores a host's latest report. The legacy
+unversioned routes remain as aliases for backward compatibility.
 
 The dashboard's **Compliance coverage** card lists the mapped test-ID
 count and the reason every extended (non-CIS) check is unmapped for the
@@ -470,6 +479,7 @@ The UI "fix" link on any saved report shows proposals with risk badges
 (`safe` = file writes; `service` = touches sshd + reload) and an
 Approve & apply button with live results. Operators add fixes by
 appending a `Remediation` entry (see `docs/REMEDIATION_AUTHORING.md`).
+
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
 

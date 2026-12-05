@@ -535,6 +535,30 @@ class ApiClient:
         )
         return result
 
+    def compliance_v1_frameworks(self) -> list[dict[str, Any]]:
+        """Pinned benchmark catalog (GET /api/compliance/v1/frameworks)."""
+        result: dict[str, Any] = self._request("GET", "/api/compliance/v1/frameworks")
+        frameworks: list[dict[str, Any]] = result["frameworks"]
+        return frameworks
+
+    def compliance_v1_controls(self, framework: str = "cis-ubuntu22") -> dict[str, Any]:
+        """Versioned control catalog (GET /api/compliance/v1/controls)."""
+        result: dict[str, Any] = self._request(
+            "GET", "/api/compliance/v1/controls", params={"framework": framework}
+        )
+        return result
+
+    def compliance_v1_host(
+        self, host_id: str, framework: str = "auto"
+    ) -> dict[str, Any]:
+        """Versioned host compliance score (GET /api/compliance/v1/hosts/{id})."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}",
+            params={"framework": framework},
+        )
+        return result
+
     def wait_for(
         self, job_id: str, deadline: float = 30.0, interval: float = 0.3
     ) -> dict[str, Any]:

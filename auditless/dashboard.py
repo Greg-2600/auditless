@@ -2320,13 +2320,8 @@ def _schedule_public(row: dict) -> SchedulePublic:
     )
 
 
-@app.get(
-    "/api/compliance/controls",
-    summary="Compliance control catalogs",
-    dependencies=_guarded,
-)
-def api_compliance_controls(framework: str = "cis-ubuntu22") -> dict:
-    """Test-ID mappings per framework (best effort, unmapped listed)."""
+def _compliance_controls_payload(framework: str) -> dict:
+    """Shared control-catalog payload for legacy and v1 compliance routes."""
     from .compliance import FRAMEWORKS
 
     if framework not in FRAMEWORKS:
@@ -2345,13 +2340,8 @@ def api_compliance_controls(framework: str = "cis-ubuntu22") -> dict:
     }
 
 
-@app.get(
-    "/api/hosts/{host_id}/compliance",
-    summary="Compliance score for a host's latest report",
-    dependencies=_guarded,
-)
-def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
-    """Score the host's latest completed report (auto-detects distro)."""
+def _host_compliance_payload(host_id: str, framework: str) -> dict:
+    """Shared host-score payload for legacy and v1 compliance routes."""
     import json as _json
 
     from .compliance import FRAMEWORKS, compliance_summary
@@ -2375,6 +2365,58 @@ def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
     return result
+
+
+@app.get(
+    "/api/compliance/controls",
+    summary="Compliance control catalogs (legacy alias)",
+    dependencies=_guarded,
+)
+def api_compliance_controls(framework: str = "cis-ubuntu22") -> dict:
+    """Test-ID mappings per framework (best effort, unmapped listed)."""
+    return _compliance_controls_payload(framework)
+
+
+@app.get(
+    "/api/compliance/v1/frameworks",
+    summary="Versioned compliance framework catalog",
+    dependencies=_guarded,
+)
+def api_compliance_v1_frameworks() -> dict:
+    """Pinned benchmark ids, versions, and mapping counts (API v1)."""
+    from .compliance import framework_catalog
+
+    return {"api_version": "v1", "frameworks": framework_catalog()}
+
+
+@app.get(
+    "/api/compliance/v1/controls",
+    summary="Versioned compliance control catalog",
+    dependencies=_guarded,
+)
+def api_compliance_v1_controls(framework: str = "cis-ubuntu22") -> dict:
+    """Test-ID mappings per framework under the stable v1 namespace."""
+    return {"api_version": "v1", **_compliance_controls_payload(framework)}
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}",
+    summary="Versioned compliance score for a host's latest report",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host(host_id: str, framework: str = "auto") -> dict:
+    """Score the host's latest completed report under the v1 namespace."""
+    return {"api_version": "v1", **_host_compliance_payload(host_id, framework)}
+
+
+@app.get(
+    "/api/hosts/{host_id}/compliance",
+    summary="Compliance score for a host's latest report (legacy alias)",
+    dependencies=_guarded,
+)
+def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
+    """Score the host's latest completed report (auto-detects distro)."""
+    return _host_compliance_payload(host_id, framework)
 
 
 def _host_public(row: dict) -> HostPublic:
