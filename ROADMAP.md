@@ -125,7 +125,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 79 — [P2] Waivers/exceptions workflow (risk-accepted control with expiry + approver in audit trail). `compliance` (effort: M)
 - [ ] 80 — [P2] Control → remediation linkage (every failed control links to a propose/approve fix). `remediation` (effort: M)
 - [ ] 81 — [P2] Multi-framework diff (same host scored against CIS+STIG+NIST side-by-side). `ui` (effort: M)
-- [ ] 82 — [P2] Compliance API versioning (`/api/compliance/v1/...`, framework catalog endpoint tests). `api` (effort: S)
+- [x] 82 — [P2] Compliance API versioning (`/api/compliance/v1/...`, framework catalog endpoint tests). `api` (effort: S) (done: `/api/compliance/v1/frameworks` returns pinned benchmark ids/versions/counts, `/v1/controls` and `/v1/hosts/{id}` mirror the legacy routes behind a stable `api_version`, client methods and offline route tests cover every versioned path, and the unversioned routes stay as aliases)
 
 ---
 

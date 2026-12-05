@@ -5,9 +5,11 @@ import pytest
 from auditless.client import ApiError
 from auditless.compliance import (
     BENCHMARK,
+    FRAMEWORKS,
     TEST_CIS,
     UNMAPPED_REASONS,
     compliance_summary,
+    framework_catalog,
 )
 from auditless.test_ids import CHECK_TEST_IDS
 
@@ -161,6 +163,21 @@ def test_frameworks_all_registered():
         assert fw.title and fw.version and fw.sections and fw.titles
 
 
+def test_framework_catalog_pins_versions_and_is_deterministic():
+    """The catalog is sorted by id and mirrors live mapping metadata."""
+    catalog = framework_catalog()
+    assert [entry["id"] for entry in catalog] == sorted(FRAMEWORKS)
+    assert catalog == framework_catalog()
+    by_id = {entry["id"]: entry for entry in catalog}
+    assert by_id["cis-ubuntu22"]["version"] == "v2.0.0"
+    assert by_id["cis-ubuntu22"]["benchmark"].endswith("v2.0.0")
+    assert by_id["pci-dss4"]["version"] == "v4.0"
+    for entry in catalog:
+        assert entry["controls"] >= 1
+        assert entry["mapped_checks"] == len(FRAMEWORKS[entry["id"]].mapping)
+        assert entry["unmapped_checks"] == len(FRAMEWORKS[entry["id"]].unmapped)
+
+
 def test_debian13_framework_is_a_documented_delta_from_debian12():
     """Debian 13 reuses control IDs but names its own services and version."""
     from auditless.compliance import FRAMEWORKS
@@ -291,8 +308,15 @@ def test_host_compliance_endpoint(client, monkeypatch):
     assert by_control["5.2"]["status"] == "warn"
     assert comp["coverage"]["total_checks"] == 3
     assert [e["test_id"] for e in comp["extended"]] == ["STOR-6310"]
+    versioned = client.compliance_v1_host(host["id"])
+    assert versioned["api_version"] == "v1"
+    assert versioned["controls"] == comp["controls"]
+    assert versioned["coverage"] == comp["coverage"]
     with pytest.raises(ApiError) as exc_info:
         client.host_compliance("missing")
+    assert exc_info.value.status == 404
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host("missing")
     assert exc_info.value.status == 404
 
 
@@ -308,6 +332,34 @@ def test_compliance_controls_catalog(client):
     assert "10.4" in pci["controls"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_controls(framework="soc2")
+    assert exc_info.value.status == 400
+
+
+def test_compliance_v1_catalog_and_controls(client):
+    """The v1 namespace exposes the same catalog plus pinned metadata."""
+    frameworks = client.compliance_v1_frameworks()
+    assert [entry["id"] for entry in frameworks] == sorted(FRAMEWORKS)
+    ubuntu = next(f for f in frameworks if f["id"] == "cis-ubuntu22")
+    assert ubuntu == {
+        "id": "cis-ubuntu22",
+        "title": "CIS Ubuntu Linux 22.04 LTS Benchmark",
+        "version": "v2.0.0",
+        "benchmark": "CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0",
+        "controls": len(
+            {control for mappings in TEST_CIS.values() for control, _level in mappings}
+        ),
+        "mapped_checks": len(TEST_CIS),
+        "unmapped_checks": len(UNMAPPED_REASONS),
+    }
+    legacy = client.compliance_controls()
+    versioned = client.compliance_v1_controls()
+    assert versioned["api_version"] == "v1"
+    assert versioned["framework"] == legacy["framework"]
+    assert versioned["mapping"] == legacy["mapping"]
+    assert versioned["unmapped"] == legacy["unmapped"]
+    assert versioned["controls"] == legacy["controls"]
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_controls(framework="soc2")
     assert exc_info.value.status == 400
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 BENCHMARK = "CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0"
 
@@ -339,6 +340,34 @@ FRAMEWORKS: dict[str, Framework] = {
         unmapped=PCI_UNMAPPED,
     ),
 }
+
+
+def framework_catalog() -> list[dict[str, Any]]:
+    """Stable catalog of every installed benchmark, sorted by framework id.
+
+    Each entry pins the benchmark version so API clients can record exactly
+    which mapping produced a score. Counts are derived from the live mapping
+    tables, so the catalog cannot drift from scoring metadata.
+    """
+    catalog: list[dict[str, Any]] = []
+    for framework in sorted(FRAMEWORKS.values(), key=lambda item: item.id):
+        controls = {
+            control
+            for mappings in framework.mapping.values()
+            for control, _level in mappings
+        }
+        catalog.append(
+            {
+                "id": framework.id,
+                "title": framework.title,
+                "version": framework.version,
+                "benchmark": f"{framework.title} {framework.version}",
+                "controls": len(controls),
+                "mapped_checks": len(framework.mapping),
+                "unmapped_checks": len(framework.unmapped),
+            }
+        )
+    return catalog
 
 
 def _detect_framework(os_string: str) -> tuple[str, bool]:
