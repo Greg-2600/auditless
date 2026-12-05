@@ -50,6 +50,13 @@ ID_LIKE="rhel centos fedora"
 VERSION_ID="9.3"
 """
 
+SLES_15 = """NAME="SUSE Linux Enterprise Server"
+VERSION="15.5"
+ID="sles"
+ID_LIKE="suse"
+VERSION_ID="15.5"
+"""
+
 
 def test_parse_ubuntu() -> None:
     """Ubuntu 22.04 resolves to the debian family with version."""
@@ -87,6 +94,40 @@ def test_parse_derivative_via_like() -> None:
     assert family_for("linuxmint", ("ubuntu",)) == "debian"
     assert family_for("neon", ("ubuntu",)) == "debian"
     assert family_for("something-new", ()) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("distro_id", "like", "expected"),
+    [
+        ("sles", (), "suse"),
+        ("opensuse-leap", (), "suse"),
+        ("opensuse-tumbleweed", (), "suse"),
+        ("opensuse", (), "suse"),
+        ("unknown", ("suse",), "suse"),
+        ("unknown", ("opensuse",), "suse"),
+        ("unknown", ("opensuse-leap",), "suse"),  # transitive via recursive lookup
+        ("arch", (), "arch"),
+        ("manjaro", (), "arch"),
+    ],
+)
+def test_family_for_suse_and_arch(
+    distro_id: str, like: tuple[str, ...], expected: str
+) -> None:
+    """SUSE and Arch resolve by ID, ID_LIKE token, or LIKE chain."""
+    assert family_for(distro_id, like) == expected
+
+
+def test_parse_sles() -> None:
+    """A SLES os-release maps to the suse family end to end."""
+    info = parse_os_release(SLES_15)
+    assert info == DistroInfo(
+        id="sles",
+        name="SUSE Linux Enterprise Server",
+        version_id="15.5",
+        like=("suse",),
+        family="suse",
+    )
+    assert get_distro(_mock_ssh("sles", (0, SLES_15))).family == "suse"
 
 
 def test_parse_tolerates_noise() -> None:
