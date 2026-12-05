@@ -22,6 +22,7 @@ from typing import Any
 
 WEBHOOK_SECRET_ENV = "AUDITLESS_WEBHOOK_SECRET"
 WEBHOOK_SIGNATURE_HEADER = "X-Auditless-Signature"
+DIGEST_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 def _previous_report(store: Any, host_id: str, exclude_id: str) -> dict | None:
@@ -36,9 +37,13 @@ def _previous_report(store: Any, host_id: str, exclude_id: str) -> dict | None:
 
 
 def should_notify(schedule: dict, report: dict | None, diff: dict | None) -> bool:
-    """Decide whether a finished scheduled run pages the webhook."""
+    """Decide whether a finished scheduled run pages the webhook.
+
+    ``digest`` never sends per-run pages; :func:`build_digest` batches
+    those runs into one daily summary instead.
+    """
     policy = schedule.get("notify_on", "regression")
-    if policy == "never":
+    if policy in ("never", "digest"):
         return False
     if policy == "always":
         return True
@@ -50,6 +55,71 @@ def should_notify(schedule: dict, report: dict | None, diff: dict | None) -> boo
         return threshold is not None and index is not None and index < threshold
     # regression (default): any regressed check versus the previous report
     return bool(diff and diff.get("regressed"))
+
+
+def _last_digest_ts(store: Any, schedule_id: str) -> float | None:
+    """Newest persisted digest marker for a schedule, if any.
+
+    The audit trail survives restarts, so a daily digest does not repeat
+    when the serving process is recycled.
+    """
+    for row in store.list_audit(limit=1000):
+        if (
+            row.get("actor") == "scheduler"
+            and row.get("action") == "digest.sent"
+            and row.get("target_id") == schedule_id
+        ):
+            return float(row["ts"])
+    return None
+
+
+def digest_window_start(store: Any, schedule_id: str, now: float) -> float | None:
+    """When the next digest may send, return its window start (or None).
+
+    A digest sends at most once per :data:`DIGEST_INTERVAL_SECONDS`. The
+    first digest covers the preceding interval; later ones start at the
+    last delivered digest.
+    """
+    last = _last_digest_ts(store, schedule_id)
+    if last is not None and now - last < DIGEST_INTERVAL_SECONDS:
+        return None
+    return last if last is not None else now - DIGEST_INTERVAL_SECONDS
+
+
+def build_digest(
+    store: Any,
+    schedule: dict,
+    since: float,
+    now: float,
+    report: dict | None,
+    diff: dict | None,
+) -> dict[str, Any]:
+    """Build the one-page daily summary posted for ``notify_on=digest``."""
+    rows = store.list_reports(host_id=schedule["host_id"], since=since, limit=1000)
+    completed = [row for row in rows if row["status"] == "done"]
+    indexes = [
+        row["hardening_index"]
+        for row in completed
+        if row["hardening_index"] is not None
+    ]
+    latest = (report.get("summary") or {}).get("hardening_index") if report else None
+    return {
+        "event": "scan.digest",
+        "schedule_id": schedule["id"],
+        "schedule_name": schedule.get("name", ""),
+        "host_id": schedule["host_id"],
+        "window_start": round(since, 3),
+        "window_seconds": round(max(0.0, now - since), 3),
+        "runs": len(rows),
+        "completed": len(completed),
+        "failed": sum(1 for row in rows if row["status"] == "error"),
+        "hardening_latest": latest,
+        "hardening_min": min(indexes) if indexes else None,
+        "hardening_max": max(indexes) if indexes else None,
+        "hardening_avg": round(sum(indexes) / len(indexes), 1) if indexes else None,
+        "fixed": (diff or {}).get("fixed", []),
+        "regressed": (diff or {}).get("regressed", []),
+    }
 
 
 def sign_webhook(body: bytes, secret: str) -> str:
@@ -139,7 +209,24 @@ def run_due_schedules(store: Any, scan_host: Any) -> list[dict]:
             if report is not None:
                 outcome["report_id"] = job.id
                 diff = diff_reports(previous, report) if previous else None
-                if should_notify(schedule, report, diff):
+                if schedule.get("notify_on") == "digest":
+                    run_now = time.time()
+                    since = digest_window_start(store, schedule["id"], run_now)
+                    if since is not None:
+                        digest = build_digest(
+                            store, schedule, since, run_now, report, diff
+                        )
+                        if post_webhook(store.webhook_for(schedule), digest):
+                            store.audit(
+                                "scheduler",
+                                "digest.sent",
+                                "schedule",
+                                schedule["id"],
+                                f"runs={digest['runs']}",
+                            )
+                            outcome["notified"] = True
+                            outcome["digest"] = True
+                elif should_notify(schedule, report, diff):
                     if post_webhook(
                         store.webhook_for(schedule),
                         {
