@@ -88,7 +88,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 47 — [P2] Drift-alert digest mode (daily summary instead of per-run spam). `scheduler` (effort: S)
 - [ ] 48 — [P2] Fleet concurrency auto-tuning (bounded pool already — add load-adaptive sizing + `--fleet-jobs`). `engine` (effort: M)
 - [ ] 49 — [P2] Fleet scan queue with priorities + cancellation. `api` (effort: M)
-- [ ] 50 — [P2] Host health (SSH reachability) pre-check with cached status + last-seen. `dashboard` (effort: S)
+- [x] 50 — [P2] Host health (SSH reachability) pre-check with cached status + last-seen. `dashboard` (effort: S) (done: `/api/fleet/health` probes saved hosts per SSH port with a 60-second cache, reports last-seen from the newest stored report, and the dashboard fleet table shows cached status with a forced-refresh action)
 - [ ] 51 — [P2] Bastion 3-hop chains + per-hop key types audit; document `AllowTcpForwarding` requirement per hop. `ssh` (effort: M)
 - [ ] 52 — [P2] SSH certificate auth support (in addition to keys/passwords). `ssh` (effort: M)
 - [ ] 53 — [P2] SSH channel-open failure handling: investigate e2e "Unable to open channel" under load; cover channel exhaustion in retry/backoff or document server limits (do not change code without a repro). `ssh` (effort: S)

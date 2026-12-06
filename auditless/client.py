@@ -412,6 +412,14 @@ class ApiClient:
         result: list[dict[str, Any]] = self._request("GET", "/api/fleet")
         return result
 
+    def fleet_health(self, refresh: bool = False) -> list[dict[str, Any]]:
+        """SSH reachability and last seen per host (GET /api/fleet/health)."""
+        params = {"refresh": "true"} if refresh else None
+        result: list[dict[str, Any]] = self._request(
+            "GET", "/api/fleet/health", params=params
+        )
+        return result
+
     def heatmap(self, mode: str = "host") -> dict[str, Any]:
         """Treemap data for hosts or fleet-wide issues (GET /api/fleet/heatmap)."""
         result: dict[str, Any] = self._request(
