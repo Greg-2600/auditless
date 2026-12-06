@@ -87,6 +87,19 @@ def test_probe_sections_and_ini_values() -> None:
     assert values["opcache.restrict_api"] == "/usr/local/bin"
 
 
+def test_probe_sections_ignores_lines_before_first_marker() -> None:
+    assert probe_sections("banner noise\n===INI\nfoo => bar\n") == {
+        "INI": ["foo => bar"]
+    }
+
+
+def test_ini_values_ignores_lines_without_key_or_separator() -> None:
+    sections = probe_sections(
+        "===INI\nnot a setting\n => orphan\nopcache.enable => On\n"
+    )
+    assert ini_values(sections) == {"opcache.enable": "On"}
+
+
 def test_missing_functions_uses_exact_names() -> None:
     # Substring matching would wrongly accept "exec" from "shell_exec".
     assert missing_functions("shell_exec,system") == [
@@ -140,6 +153,39 @@ def test_fpm_pool_parser_and_root_socket_gaps() -> None:
 
 def test_fpm_absent_adds_no_gaps() -> None:
     assert hardening_gaps(probe_sections(_probe(fpm="inactive\n"))) == []
+
+
+def test_fpm_present_without_pool_config_reports_gap() -> None:
+    gaps = hardening_gaps(
+        probe_sections(_probe(fpm="/usr/sbin/php-fpm\nactive\n", pools=""))
+    )
+    assert "PHP-FPM is present but no pool config was found" in gaps
+
+
+def test_safe_fpm_pools_without_opcache_have_no_gaps() -> None:
+    ini = (
+        "\n".join(
+            line
+            for line in _HARDENED_INI.splitlines()
+            if not line.startswith("opcache.")
+        )
+        + "\n"
+    )
+    pools = (
+        "FILE:/etc/php/8.2/fpm/pool.d/www.conf\n"
+        "user = www-data\n"
+        "group = www-data\n"
+        "listen = /run/php/php8.2-fpm.sock\n"
+        "listen.mode = 0660\n"
+        "FILE:/etc/php/8.2/fpm/pool.d/other.conf\n"
+        "user = www-data\n"
+        "group = www-data\n"
+        "listen = 127.0.0.1:9000\n"
+    )
+    gaps = hardening_gaps(
+        probe_sections(_probe(ini=ini, fpm="/usr/sbin/php-fpm\nactive\n", pools=pools))
+    )
+    assert gaps == []
 
 
 def test_check_php_not_detected() -> None:
