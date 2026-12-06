@@ -712,6 +712,18 @@ class TestCheckDockerContainerRuntime(unittest.TestCase):
         assert result.status == "warn"
         assert "Docker daemon is not running" in result.details
 
+    def test_container_list_error(self):
+        """Test unable to list running containers."""
+        client = mock_ssh_exec(
+            [
+                (0, "", ""),  # docker info
+                (1, "", "permission denied"),
+            ]
+        )
+        result = check_docker_container_runtime(client)
+        assert result.status == "fail"
+        assert "Unable to list running containers" in result.details
+
 
 class TestCheckDockerNetworkIsolation(unittest.TestCase):
     """Tests for check_docker_network_isolation function."""
@@ -861,6 +873,18 @@ class TestCheckDockerResourceLimits(unittest.TestCase):
         result = check_docker_resource_limits(client)
         assert result.status == "warn"
         assert "Docker daemon is not running" in result.details
+
+    def test_container_list_error(self):
+        """Test unable to list running containers."""
+        client = mock_ssh_exec(
+            [
+                (0, "", ""),  # docker info
+                (1, "", "permission denied"),
+            ]
+        )
+        result = check_docker_resource_limits(client)
+        assert result.status == "fail"
+        assert "Unable to list running containers" in result.details
 
 
 class TestRunAllChecks(unittest.TestCase):
