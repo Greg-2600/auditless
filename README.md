@@ -792,7 +792,7 @@ EOF
 
 # Run with profile
 python -m auditless server.example.com admin password \
-  --profile production.yaml \
+  --profile ~/.config/auditless/profiles/production.yaml \
   --format json
 
 # Combine profile with custom options
@@ -1302,14 +1302,14 @@ custom_settings:
   compliance_framework: "CIS Benchmark Level 2"
 ```
 
-#### Profile Discovery Paths
+#### Profile Locations
 
-The scanner automatically searches for profiles in the following locations (in order):
-
-1. **User Config:** `~/.config/auditless/profiles/`
-2. **System Config:** `/etc/auditless/profiles/`
-3. **Current Directory:** `./profiles/`
-4. **Custom Path:** Specified via `--profile /path/to/profile.yaml`
+`--profile` loads exactly the path you pass (absolute, or relative to the
+current directory); bare names are not searched for, and `~` is expanded
+by your shell, not Auditless. The dashboard (`GET /api/profiles`) scans
+`./profiles/`, `~/.config/auditless/profiles/`, `~/.auditless/profiles/`
+and `/etc/auditless/profiles/`, plus `./auditless.yaml`,
+`./.auditless.yaml` and `profile.yaml` in each config directory.
 
 #### Creating Profile Templates
 
@@ -1357,8 +1357,8 @@ skip_tests:
 #### Profile Usage Examples
 
 ```bash
-# Use named profile from config directory
-python -m auditless HOST USER PASS --profile production.yaml
+# Use a full path (profiles are not searched by name)
+python -m auditless HOST USER PASS --profile /etc/auditless/profiles/ci.yaml
 
 # Use absolute path to profile
 python -m auditless HOST USER PASS --profile /opt/security/profiles/cis-benchmark.yaml
@@ -3020,7 +3020,7 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
   - Exclusive mode (run only specified tests)
   - Configurable timeouts (connection and command)
   - Environment-specific profiles (production, development, compliance)
-  - Auto-discovery from `~/.config/auditless/profiles/`, `/etc/auditless/profiles/`
+  - Dashboard discovery from user and system config directories
   - Template profile generator
 
 - ✅ **Test Filtering** — Granular control over scan execution
