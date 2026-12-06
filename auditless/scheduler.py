@@ -23,6 +23,25 @@ from typing import Any
 WEBHOOK_SECRET_ENV = "AUDITLESS_WEBHOOK_SECRET"
 WEBHOOK_SIGNATURE_HEADER = "X-Auditless-Signature"
 DIGEST_INTERVAL_SECONDS = 24 * 60 * 60
+SCHEDULE_JITTER_SECONDS = 30
+
+
+def schedule_jitter_seconds(
+    schedule_id: str, max_seconds: int = SCHEDULE_JITTER_SECONDS
+) -> float:
+    """Return a stable per-schedule delay applied to its next run.
+
+    Spreading otherwise identical cron schedules prevents a thundering
+    herd of scans from starting on the same second. The value is derived
+    from the schedule id, so refreshes and process restarts keep the same
+    offset (``next_run`` is also persisted). ``max_seconds <= 0`` disables
+    jitter.
+    """
+    if max_seconds <= 0:
+        return 0.0
+    digest = hashlib.sha256(schedule_id.encode("utf-8")).digest()
+    bucket = int.from_bytes(digest[:4], "big")
+    return float(bucket % (max_seconds + 1))
 
 
 def _previous_report(store: Any, host_id: str, exclude_id: str) -> dict | None:

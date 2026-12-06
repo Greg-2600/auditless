@@ -81,7 +81,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 ## v2.6.0 — Platform: fleet, SSH, store (42–60)
 
 - [ ] 42 — [P2] Timezone-aware cron schedules (store TZ per schedule; DST-safe next-run; persisted `next_run` survives process restart — prove with restart test). `scheduler` (effort: M)
-- [ ] 43 — [P2] Schedule jitter + overlap guard audit (already partial — prove with contention tests). `scheduler` (effort: S)
+- [x] 43 — [P2] Schedule jitter + overlap guard audit (already partial — prove with contention tests). `scheduler` (effort: S) (done: `next_run` gets a stable per-schedule jitter of up to 30 seconds so identical crons spread out, and the running-set lock plus contention test prove overlapping ticks are skipped, never stacked)
 - [ ] 44 — [P2] Webhook delivery log + dead-letter replay UI (today retry-only) + SSRF guard (deny private-range URLs unless explicitly allowlisted). `scheduler` (effort: M)
 - [x] 45 — [P2] Webhook signing (HMAC) + receiver verification docs. `security` (effort: S) (done: scheduled-scan deliveries carry `X-Auditless-Signature: sha256=<hex>` over the exact body when `AUDITLESS_WEBHOOK_SECRET` is set, with receiver samples and replay notes in `docs/WEBHOOK_VERIFICATION.md`)
 - [ ] 46 — [P2] Threshold policies per group (not just per host) + hysteresis (no flapping alerts). `scheduler` (effort: M)

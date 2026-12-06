@@ -12,6 +12,7 @@ from auditless.scheduler import (
     build_digest,
     post_webhook,
     run_due_schedules,
+    schedule_jitter_seconds,
     scheduler_loop,
     scheduler_status,
     should_notify,
@@ -102,6 +103,32 @@ def test_schedule_crud_validates(store):
     assert store.get_schedule("missing") is None
     assert store.delete_schedule(sched["id"]) is True
     assert store.delete_schedule(sched["id"]) is False
+
+
+def test_schedule_jitter_is_stable_and_bounded():
+    """Jitter is deterministic per schedule and never exceeds the cap."""
+    offsets = {schedule_jitter_seconds(f"schedule-{i}") for i in range(64)}
+    assert all(0.0 <= offset <= 30.0 for offset in offsets)
+    assert len(offsets) > 1  # identical crons do spread out
+    assert schedule_jitter_seconds("same-id") == schedule_jitter_seconds("same-id")
+    assert schedule_jitter_seconds("same-id", max_seconds=0) == 0.0
+
+
+def test_next_run_includes_stable_jitter(store, monkeypatch):
+    """Schedule refresh adds the deterministic offset to the cron minute."""
+    import auditless.scheduler as sched_mod
+
+    fixed = datetime.datetime(2030, 1, 1, 0, 0)
+    monkeypatch.setattr(CronExpr, "next_after", lambda self, moment: fixed)
+    monkeypatch.setattr(sched_mod, "schedule_jitter_seconds", lambda *_: 12.0)
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "yearly", "0 0 1 1 *")
+    assert sched["next_run"] == pytest.approx(fixed.timestamp() + 12.0)
+    # A refresh recomputes the same cron minute and keeps the same offset.
+    store._refresh_next_run(sched["id"])
+    refreshed = store.get_schedule(sched["id"])
+    assert refreshed is not None
+    assert refreshed["next_run"] == pytest.approx(fixed.timestamp() + 12.0)
 
 
 def test_schedule_webhook_never_listed(store):

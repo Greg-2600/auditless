@@ -524,6 +524,10 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   in that window (completed/failed counts, latest/min/max/average
   hardening index, plus the latest fixed/regressed checks); the delivery
   marker lives in the audit trail so a restart does not resend it.
+- Each schedule's `next_run` carries a stable per-schedule jitter of up
+  to 30 seconds, so many hosts on the same cron do not all start at
+  once. The overlap guard still skips a schedule that is already
+  running; a later tick never stacks a second copy.
 - **Trends** (`GET /api/hosts/{id}/trend`) return chronological hardening
   scores for charting; the UI draws per-host SVG sparklines.
 - **Range scan** (`POST /api/scans/range`) probes a network for hosts with
