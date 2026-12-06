@@ -191,3 +191,67 @@ def test_backup_roundtrip_and_prune(store):
         store.backup(keep=2)
     remaining = sorted((store.directory / "backups").glob("auditless-*.db"))
     assert len(remaining) == 2
+
+
+def test_upsert_host_validates_jump_auth(store):
+    """Jump auth is validated like primary auth."""
+    with pytest.raises(ValueError, match="jump_auth must be"):
+        store.upsert_host("x", "h", "u", jump_auth="token")
+
+
+def test_list_hosts_offset_without_limit(store):
+    """Offset-only pagination uses SQLite's unbounded LIMIT -1 form."""
+    for name in ("a", "b", "c"):
+        store.upsert_host(name, f"{name}.example", "u")
+    page = store.list_hosts(offset=1)
+    assert len(page) == 2
+    assert {host["name"] for host in page} <= {"a", "b", "c"}
+    assert len(store.list_hosts(limit=1, offset=2)) == 1
+
+
+def test_unknown_host_key_helpers_are_safe(store):
+    """Key helpers treat a vanished host as absent rather than crashing."""
+    with pytest.raises(KeyError, match="unknown host"):
+        store.read_host_key("missing")
+    store.clear_host_key("missing")
+    store.clear_host_key("missing", kind="jump")
+    assert store.has_host_key("missing") is False
+
+
+def test_refresh_next_run_ignores_unknown_schedule(store):
+    """Best-effort refresh returns quietly when the row disappeared."""
+    store._refresh_next_run("missing")
+
+
+def test_update_schedule_validates_and_handles_empty_updates(store):
+    """Bad notify_on is rejected; an empty update is a read-only no-op."""
+    host = store.upsert_host("s", "h", "u")
+    schedule = store.create_schedule(host["id"], "nightly", "0 3 * * *")
+    with pytest.raises(ValueError, match="bad notify_on"):
+        store.update_schedule(schedule["id"], notify_on="sms")
+    assert store.update_schedule(schedule["id"]) == store.get_schedule(schedule["id"])
+    assert store.update_schedule("missing") is None
+
+
+def test_mark_schedule_run_swallows_storage_errors(store):
+    """A failing database never breaks the scheduler tick."""
+    host = store.upsert_host("s", "h", "u")
+    schedule = store.create_schedule(host["id"], "nightly", "0 3 * * *")
+    store.db_path = store.directory / "missing-dir" / "auditless.db"
+    store.mark_schedule_run(schedule["id"])
+
+
+def test_connect_rolls_back_failed_transaction(store):
+    """Exceptions inside _connect roll back and propagate."""
+    from auditless.store import _connect
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with _connect(store.db_path) as conn:
+            conn.execute(
+                "INSERT INTO hosts (id, name, hostname, username, created_at,"
+                " updated_at) VALUES ('rollback', 'n', 'h', 'u', 1.0, 1.0)"
+            )
+            raise RuntimeError("boom")
+    with _connect(store.db_path) as conn:
+        row = conn.execute("SELECT id FROM hosts WHERE id = 'rollback'").fetchone()
+    assert row is None
