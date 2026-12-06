@@ -466,6 +466,7 @@ def test_openapi_spec_is_complete(client):
         "/api/schedules/{schedule_id}/run",
         "/api/hosts/{host_id}/trend",
         "/api/fleet",
+        "/api/fleet/health",
         "/api/fleet/heatmap",
         "/api/compliance/controls",
         "/api/compliance/v1/frameworks",
@@ -906,6 +907,71 @@ def test_trend_and_fleet(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.host_trend("missing")
     assert exc_info.value.status == 404
+
+
+def test_fleet_health_probes_and_caches(client, monkeypatch):
+    """Health probes stay bounded per port and reuse fresh cached results."""
+    from auditless import dashboard
+
+    calls: list[dict] = []
+
+    def fake_probe(hosts, port=22, timeout=1.0, max_concurrent=32):
+        calls.append(
+            {
+                "hosts": list(hosts),
+                "port": port,
+                "timeout": timeout,
+                "max_concurrent": max_concurrent,
+            }
+        )
+        return [host for host in hosts if host == "10.7.7.7"]
+
+    monkeypatch.setattr(dashboard, "probe_hosts", fake_probe)
+    online = client.create_host("health-on", "10.7.7.7", "u", auth="password")
+    offline = client.create_host("health-off", "10.7.7.8", "u", auth="password")
+
+    first = {row["host_id"]: row for row in client.fleet_health()}
+    assert first[online["id"]]["status"] == "online"
+    assert first[offline["id"]]["status"] == "offline"
+    assert first[online["id"]]["cached"] is False
+    assert first[online["id"]]["last_seen"] is None
+    assert len(calls) == 1
+    assert calls[0]["port"] == 22
+    assert calls[0]["hosts"] == ["10.7.7.7", "10.7.7.8"]
+    assert calls[0]["timeout"] == dashboard.HEALTH_PROBE_TIMEOUT
+    assert calls[0]["max_concurrent"] == dashboard.HEALTH_PROBE_CONCURRENCY
+
+    cached = {row["host_id"]: row for row in client.fleet_health()}
+    assert cached[online["id"]]["status"] == "online"
+    assert cached[online["id"]]["cached"] is True
+    assert len(calls) == 1
+
+    refreshed = {row["host_id"]: row for row in client.fleet_health(refresh=True)}
+    assert refreshed[online["id"]]["cached"] is False
+    assert len(calls) == 2
+
+
+def test_fleet_health_reports_last_seen(client, monkeypatch):
+    """The newest stored report supplies last-seen and its report id."""
+    from auditless import dashboard
+
+    def fake_probe(hosts, **_kwargs):
+        return hosts
+
+    def fake_run_scan(params):
+        params["password"] = None
+        return canned_report()
+
+    monkeypatch.setattr(dashboard, "probe_hosts", fake_probe)
+    monkeypatch.setattr(dashboard, "run_scan", fake_run_scan)
+    host = client.create_host("health-seen", "10.9.9.9", "u", auth="password")
+    assert client.fleet_health()[0]["last_seen"] is None
+    done = client.wait_for(client.start_scan(host_id=host["id"], password="x")["id"])
+    assert done["status"] == "done"
+    trend = client.host_trend(host["id"])
+    entry = client.fleet_health()[0]
+    assert entry["last_seen"] == trend[-1]["created_at"]
+    assert entry["latest_report_id"] == trend[-1]["report_id"]
 
 
 def test_range_scan_discovers_and_launches(client, monkeypatch):

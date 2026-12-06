@@ -57,6 +57,9 @@ MAX_REPORT_PAGE = 200
 MAX_HOST_PAGE = 500
 SCAN_STATUSES = {"queued", "running", "done", "error"}
 REPORT_STATUSES = {"done", "error"}
+HEALTH_CACHE_TTL = 60.0
+HEALTH_PROBE_TIMEOUT = 1.0
+HEALTH_PROBE_CONCURRENCY = 16
 
 _auth_scheme = HTTPBearer(auto_error=False)
 
@@ -154,6 +157,10 @@ _jobs_order: list[str] = []
 _jobs_lock = threading.Lock()
 _STARTED_AT = time.time()
 
+# Process-local SSH reachability cache: (hostname, port) -> (checked_at, online).
+_health_cache: dict[tuple[str, int], tuple[float, bool]] = {}
+_health_lock = threading.Lock()
+
 _proposals: dict[str, dict] = {}
 _proposals_lock = threading.Lock()
 
@@ -169,9 +176,11 @@ def get_store() -> Store:
 
 
 def reset_store() -> None:
-    """Drop the cached store (tests point at isolated dirs)."""
+    """Drop the cached store and health cache (tests isolate them)."""
     global _STORE
     _STORE = None
+    with _health_lock:
+        _health_cache.clear()
 
 
 MAX_JOB_LOG_CHARS = 65536
@@ -1165,6 +1174,7 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="audstat" class="hist"></div><div id="audit" class="hist">loading&hellip;</div></div>
 <div class="card"><h3 style="margin-top:0">Fleet overview</h3>
 <div class="toolbar"><button style="margin:0" onclick="loadFleet()">Refresh</button>
+<button style="margin:0" onclick="loadFleet(true)">Check health</button>
 <button style="margin:0" onclick="scanFleet()">Scan all (parallel)</button></div>
 <div id="fleet" class="hist">loading&hellip;</div>
 <div id="trend"></div>
@@ -1474,14 +1484,21 @@ async function verifyAudit(){
  document.getElementById("audstat").innerHTML=v.ok?
   `<span class="pass">chain valid (${v.checked} records)</span>`:
   `<span class="err">BROKEN at record ${v.broken_at} (${v.checked} verified)</span>`}
-async function loadFleet(){
+async function loadFleet(force){
  try{const f=await api("/api/fleet");
+  let h=[];try{h=await api("/api/fleet/health"+(force?"?refresh=1":""))}catch(e){}
+  const health={};h.forEach(x=>health[x.host_id]=x);
   document.getElementById("fleet").innerHTML=f.length?("<table><tr><th>Host</th>"+
-   "<th>Latest</th><th>Reports</th><th></th></tr>"+f.map(x=>
-   `<tr><td>${esc(x.name)}<br><span style="color:var(--dim)">${esc(x.hostname)}</span></td>`+
-   `<td class="${lvl(x.latest_index||0)}"><b>${x.latest_index??"&ndash;"}</b></td>`+
-   `<td>${x.total_reports}</td>`+
-   `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`).join("")+
+   "<th>Latest</th><th>Reports</th><th>Last seen</th><th>SSH</th><th></th></tr>"+f.map(x=>{
+   const hh=health[x.host_id];
+   const seen=hh&&hh.last_seen?new Date(hh.last_seen*1000).toLocaleString():"&ndash;";
+   const state=!hh?'<span style="color:var(--dim)">unknown</span>':
+    (`<span class="${hh.status==="online"?"pass":"err"}">${esc(hh.status)}</span>`+
+     (hh.cached?' <span style="color:var(--dim)">(cached)</span>':""));
+   return `<tr><td>${esc(x.name)}<br><span style="color:var(--dim)">${esc(x.hostname)}</span></td>`+
+    `<td class="${lvl(x.latest_index||0)}"><b>${x.latest_index??"&ndash;"}</b></td>`+
+    `<td>${x.total_reports}</td><td>${seen}</td><td>${state}</td>`+
+    `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`}).join("")+
    "</table>"):"no saved hosts yet";}
  catch(e){document.getElementById("fleet").textContent="unavailable"}}
 async function loadCoverage(){
@@ -3140,6 +3157,90 @@ def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) 
         launched.append({"host_id": host["id"], "job_id": job.id})
     _audit(actor, "fleet.scan", "fleet", "", f"hosts={len(launched)}")
     return {"jobs": launched}
+
+
+def _health_payload(sample: tuple[float, bool], *, cached: bool, port: int) -> dict:
+    """Shape one cached or freshly probed reachability result."""
+    checked_at, online = sample
+    return {
+        "status": "online" if online else "offline",
+        "checked_at": checked_at,
+        "cached": cached,
+        "port": port,
+    }
+
+
+def _host_health(hosts: list[dict], refresh: bool = False) -> dict[str, dict]:
+    """Return SSH reachability for saved hosts, reusing unexpired results.
+
+    Online/offline is a plain TCP probe on each host's SSH port (no
+    credentials). Results are cached per (hostname, port) for
+    ``HEALTH_CACHE_TTL`` seconds; ``refresh`` bypasses the cache.
+    """
+    now = time.time()
+    statuses: dict[str, dict] = {}
+    pending: dict[int, list[dict]] = {}
+    with _health_lock:
+        for host in hosts:
+            port = int(host["port"])
+            key = (str(host["hostname"]), port)
+            cached = _health_cache.get(key)
+            if (
+                cached is not None
+                and not refresh
+                and now - cached[0] < HEALTH_CACHE_TTL
+            ):
+                statuses[host["id"]] = _health_payload(cached, cached=True, port=port)
+            else:
+                pending.setdefault(port, []).append(host)
+    for port, batch in pending.items():
+        targets = sorted({str(host["hostname"]) for host in batch})
+        reachable = set(
+            probe_hosts(
+                targets,
+                port=port,
+                timeout=HEALTH_PROBE_TIMEOUT,
+                max_concurrent=HEALTH_PROBE_CONCURRENCY,
+            )
+        )
+        checked_at = time.time()
+        with _health_lock:
+            for host in batch:
+                name = str(host["hostname"])
+                online = name in reachable
+                _health_cache[(name, port)] = (checked_at, online)
+                statuses[host["id"]] = _health_payload(
+                    (checked_at, online), cached=False, port=port
+                )
+    return statuses
+
+
+@app.get(
+    "/api/fleet/health",
+    summary="SSH reachability for saved hosts (cached)",
+    dependencies=_guarded,
+)
+def api_fleet_health(refresh: bool = False) -> list[dict]:
+    """Reachability plus last successful scan time for every saved host."""
+    store = get_store()
+    hosts = store.list_hosts()
+    health = _host_health(hosts, refresh=refresh)
+    rows = []
+    for host in hosts:
+        latest = store.list_reports(host["id"], limit=1)
+        last = latest[0] if latest else None
+        rows.append(
+            {
+                "host_id": host["id"],
+                "name": host["name"],
+                "hostname": host["hostname"],
+                "port": int(host["port"]),
+                **health[host["id"]],
+                "last_seen": last["created_at"] if last else None,
+                "latest_report_id": last["id"] if last else None,
+            }
+        )
+    return rows
 
 
 @app.get(
