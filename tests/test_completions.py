@@ -1,5 +1,7 @@
 """Tests for generated shell completions (offline, no shell required)."""
 
+import argparse
+
 import pytest
 
 from auditless.cli import build_parser, main
@@ -60,6 +62,28 @@ def test_completion_includes_every_parser_option() -> None:
     for action in parser._actions:
         for option in action.option_strings:
             assert option in out
+
+
+def test_format_choices_fall_back_when_parser_has_no_format() -> None:
+    """Parsers without --format still get the documented default formats."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--hostname")
+
+    out = render_completion("bash", parser)
+
+    assert "--hostname" in out
+    assert "'md text json'" in out
+
+
+def test_completion_options_deduplicate_repeated_option_strings() -> None:
+    """An option exposed twice is listed once in the generated script."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--duplicate", "--duplicate")
+
+    out = render_completion("bash", parser)
+
+    assert "local opts='--duplicate'" in out
+    assert "--duplicate --duplicate" not in out
 
 
 def test_cli_prints_completion(capsys: pytest.CaptureFixture[str]) -> None:
