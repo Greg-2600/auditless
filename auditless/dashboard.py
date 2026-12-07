@@ -55,6 +55,7 @@ from .store import Store
 MAX_JOBS = 50
 MAX_REPORT_PAGE = 200
 MAX_HOST_PAGE = 500
+MAX_AUDIT_PAGE = 1000
 SCAN_STATUSES = {"queued", "running", "done", "error"}
 REPORT_STATUSES = {"done", "error"}
 HEALTH_CACHE_TTL = 60.0
@@ -3353,8 +3354,15 @@ def api_delete_token(token_id: str, actor: str = Depends(require_token)) -> dict
     summary="Operator audit trail",
     dependencies=_guarded,
 )
-def api_list_audit(limit: int = 100) -> list[dict]:
-    """Recent audit records, newest first."""
+def api_list_audit(
+    limit: int = Query(default=100, ge=1, le=MAX_AUDIT_PAGE),
+) -> list[dict]:
+    """Recent audit records, newest first.
+
+    ``limit`` is bounded like every other paginated endpoint so one request
+    cannot pull an unbounded audit log into memory (SQLite treats a
+    negative LIMIT as "no limit").
+    """
     return get_store().list_audit(limit)
 
 
