@@ -69,6 +69,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 - [Usage](#usage)
 - [Security Check Reference](#security-check-reference)
 - [Report Formats](#report-formats)
+  - [Executive Summary](#executive-summary)
 - [Advanced Features](#advanced-features)
   - [Test ID System](#test-id-system)
   - [JSON Output Format](#json-output-format)
@@ -1263,6 +1264,33 @@ for check in failed:
 - **Ticketing Systems:** Auto-create issues in JIRA for failed checks
 - **Compliance Reporting:** Generate audit trails for PCI-DSS, SOC 2
 - **Fleet Management:** Aggregate results from hundreds of servers
+
+### Executive Summary
+
+Render a one-page executive summary from archived JSON reports (no SSH,
+store or API calls; the output is reproducible from the evidence files):
+
+```bash
+# Produce JSON evidence now and keep last week's copy
+auditless web-01 admin --ask-password --format json > current.json
+
+# Compare against an older report for delta and trend
+auditless summary current.json --previous last-week.json --format md
+
+# Pipeline form: pipe a scan straight into the summary
+auditless web-01 admin --ask-password --format json | auditless summary -
+```
+
+The page shows the hardening index and level, the delta and trend against
+the most recent `--previous` report (repeat the flag with older files in
+chronological order), the top five FAIL/WARN findings, and one next
+action per finding. Risks are ranked by **severity × exposure**: FAIL
+weighs 3 and WARN weighs 1, multiplied by the category's exposure
+(`(100 − category index) / 100`), so a failure in a broadly weak area
+outranks the same failure in an otherwise healthy one. All reports must
+describe the same hostname; mismatches exit with status 2 rather than
+comparing unrelated systems. Use `--format text` for plain text and
+`--output PATH` to write the page to a file.
 
 ### Scan Profiles & Configuration System
 

@@ -167,7 +167,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 111 — [P3] CI components pack: GitHub Action (`auditless-scan@v1`) + GitLab component + Jenkins shared library + Azure DevOps task. `integrations` (effort: L)
 - [ ] 112 — [P3] OPA/Rego policy gate example (fail pipeline on FAIL in category X). `integrations` (effort: S)
 - [ ] 113 — [P3] Report redaction mode (`--redact ips,users`) for sharing/pasting. `reports` (effort: S)
-- [ ] 114 — [P3] Executive-summary template (one-page: index, delta, top-5 risks ranked by severity × exposure, trend). `reports` (effort: S)
+- [x] 114 — [P3] Executive-summary template (one-page: index, delta, top-5 risks ranked by severity × exposure, trend). `reports` (effort: S) (done: `auditless summary REPORT.json [--previous OLD.json]` renders Markdown or text from archived JSON reports, ranks FAIL/WARN findings by severity × category exposure, and requires matching hostnames for delta/trend)
 - [ ] 115 — [P3] i18n scaffolding for UI strings (en first, community locales later). `ui` (effort: M)
 - [ ] 116 — [P3] CLI interactive TUI (`auditless interactive`: pick host → scan → browse results). `cli` (effort: L)
 - [x] 117 — [P3] Shell completions (bash/zsh/fish) for CLI flags + test IDs. `cli` (effort: S) (done: `auditless completions bash|zsh|fish` generates completions from the live parser and canonical test-ID registry, with comma-aware test-ID completion in bash and file completion for path options)
