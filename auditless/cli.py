@@ -48,8 +48,14 @@ from .checks_filesystem import run_all_filesystem_checks
 from .checks_packages import run_all_package_management_checks
 from .checks_tls import run_all_tls_checks, set_tls_cert_warn_days
 from .checks_webserver import run_all_webserver_checks
+from .ci_outputs import render_junit, render_sarif
 from .redaction import parse_redact_kinds, redact_report
-from .report import render_report, render_report_json, render_report_text
+from .report import (
+    build_report_json,
+    render_report,
+    render_report_json,
+    render_report_text,
+)
 from .scanner import COMMON_PORTS, scan_ports
 from .ssh_client import SSHSession, pooled_session
 
@@ -188,9 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=["md", "text", "json"],
+        choices=["md", "text", "json", "sarif", "junit"],
         default="text",
-        help="Report format (md, text, or json)",
+        help="Report format (md, text, json, sarif, or junit)",
     )
     parser.add_argument(
         "--redact",
@@ -565,6 +571,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.format == "json":
         report = render_report_json(
             system_info, check_results, port_results, detailed_security
+        )
+    elif args.format in ("sarif", "junit"):
+        payload = build_report_json(
+            system_info, check_results, port_results, detailed_security
+        )
+        report = (
+            render_sarif(payload) if args.format == "sarif" else render_junit(payload)
         )
     else:
         report = render_report(

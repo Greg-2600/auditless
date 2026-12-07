@@ -158,7 +158,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 - [ ] 103 — [P3] HTML standalone report (single-file, offline, print-ready). `reports` (effort: M)
 - [ ] 104 — [P3] PDF report export (via HTML → print pipeline, no new runtime dep if possible). `reports` (effort: M)
-- [ ] 105 — [P3] CI machine-readable outputs: SARIF (`--format sarif`) for code-scanning ingestion + JUnit XML for test-tab ingestion. `reports` (effort: M)
+- [x] 105 — [P3] CI machine-readable outputs: SARIF (`--format sarif`) for code-scanning ingestion + JUnit XML for test-tab ingestion. `reports` (effort: M) (done: `--format sarif` emits valid SARIF 2.1.0 with test IDs, severity levels, fingerprints and rules for all checks, while `--format junit` maps fail/warn/unknown to failure/pass-with-output/skipped; both stay offline and redaction-aware)
 - [ ] 106 — [P3] CycloneDX + SPDX report artifacts alongside existing SBOM attestation. `reports` (effort: S)
 - [x] 107 — [P3] Prometheus metrics endpoint (`/metrics`: scans, scores, durations). `api` (effort: S) (done: guarded Prometheus text exposition with report counts by status, hardening-index and scan-duration aggregates, and in-memory queue depth; only aggregate values are exposed, never hostnames or payloads)
 - [ ] 108 — [P3] Grafana dashboard JSON + ELK/Splunk field mapping docs. `integrations` (effort: M)

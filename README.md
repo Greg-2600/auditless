@@ -1135,7 +1135,7 @@ return _fail(
 
 ### JSON Output Format
 
-Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools.
+Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools. Use `--format sarif` or `--format junit` for code-scanning and test-tab ingestion; see [CI outputs](docs/CI_OUTPUTS.md).
 
 #### JSON Structure
 
