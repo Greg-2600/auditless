@@ -51,6 +51,42 @@ def test_catalog_conforms_to_authoring_guide():
         assert entry.script, entry.id
 
 
+def test_service_fixes_reload_only_declared_services():
+    """Service fixes declare every touched service and never restart."""
+    import re
+
+    service_fixes = [entry for entry in REMEDIATIONS if entry.risk == "service"]
+    assert service_fixes
+    for entry in service_fixes:
+        assert entry.services, entry.id
+        joined = "\n".join(entry.script)
+        assert "restart" not in joined.lower(), entry.id
+        systemctl = set(re.findall(r"\bsystemctl\s+reload\s+([\w@.-]+)", joined))
+        legacy = set(re.findall(r"\bservice\s+([\w@.-]+)\s+reload", joined))
+        assert systemctl | legacy, entry.id
+        assert systemctl | legacy <= set(entry.services), entry.id
+        assert set(entry.services) <= systemctl | legacy, entry.id
+        for line in entry.script:
+            if "systemctl reload" in line and "service " in line:
+                assert line.index("systemctl reload") < line.index("service "), entry.id
+
+    for entry in REMEDIATIONS:
+        if entry.risk == "safe":
+            assert not entry.services, entry.id
+
+
+def test_authoring_guide_documents_reload_discipline():
+    """The guide tells authors to declare services, reload, and never restart."""
+    from pathlib import Path
+
+    guide = (
+        Path(__file__).resolve().parent.parent / "docs" / "REMEDIATION_AUTHORING.md"
+    ).read_text(encoding="utf-8")
+    assert "services" in guide
+    assert "systemctl reload" in guide
+    assert "never restart" in guide
+
+
 def test_match_is_case_insensitive():
     entry = Remediation(
         id="x",
@@ -126,6 +162,7 @@ def test_propose_skips_passing_checks():
     ]
     assert proposals[0]["script"][0].startswith("sudo -S cp -n")
     assert proposals[0]["risk"] == "service"
+    assert proposals[0]["services"] == ["sshd", "ssh"]
 
 
 def test_propose_unknown_report_states(client):
@@ -141,6 +178,7 @@ def test_catalog_endpoint_lists_scripts(client):
     assert len(catalog) == 5
     by_id = {c["id"]: c for c in catalog}
     assert "sshd -t" in " ".join(by_id["ssh-password-auth"]["script"])
+    assert by_id["ssh-password-auth"]["services"] == ["sshd", "ssh"]
 
 
 def test_propose_and_apply_flow(client, monkeypatch):
