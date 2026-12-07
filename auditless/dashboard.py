@@ -2947,6 +2947,7 @@ def api_remediation_catalog() -> list[dict]:
             "risk": r.risk,
             "description": r.description,
             "preconditions": r.preconditions,
+            "services": list(r.services),
             "test_ids": r.test_ids,
             "script": list(r.script),
             "dangerous_patterns": r.dangerous_patterns,
