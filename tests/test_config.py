@@ -2,6 +2,7 @@
 
 import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -407,6 +408,43 @@ def test_lint_profile_file_empty_document(tmp_path: Path) -> None:
     empty = tmp_path / "empty.yaml"
     empty.write_text("", encoding="utf-8")
     assert lint_profile_file(empty) == ([], [])
+
+
+def test_config_import_without_pyyaml(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed optional import leaves profile support disabled, not broken."""
+    import builtins
+    import importlib.util
+    import sys
+
+    from auditless import config
+
+    real_import = builtins.__import__
+
+    def blocked_import(
+        name: str,
+        globals: Any = None,
+        locals: Any = None,
+        fromlist: Any = (),
+        level: int = 0,
+    ) -> Any:
+        if name == "yaml":
+            raise ImportError("simulated missing PyYAML")
+        return real_import(name, globals, locals, fromlist, level)
+
+    probe_name = "auditless._config_without_pyyaml_probe"
+    spec = importlib.util.spec_from_file_location(probe_name, Path(config.__file__))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[probe_name] = module
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(probe_name, None)
+
+    assert module.YAML_AVAILABLE is False
+    with pytest.raises(ImportError, match="PyYAML is required"):
+        module.load_profile("profile.yaml")
 
 
 def test_pyyaml_missing_behaviour(
