@@ -165,7 +165,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 109 — [P3] Slack/Teams/PagerDuty notifiers in addition to generic webhook. `integrations` (effort: M)
 - [ ] 110 — [P3] Jira/ServiceNow auto-ticketing for failed criticals (dedupe by test-ID + host). `integrations` (effort: M)
 - [ ] 111 — [P3] CI components pack: GitHub Action (`auditless-scan@v1`) + GitLab component + Jenkins shared library + Azure DevOps task. `integrations` (effort: L)
-- [ ] 112 — [P3] OPA/Rego policy gate example (fail pipeline on FAIL in category X). `integrations` (effort: S)
+- [x] 112 — [P3] OPA/Rego policy gate example (fail pipeline on FAIL in category X). `integrations` (effort: S) (done: `examples/opa/auditless.rego` plus a stdlib `scripts/policy_gate.py` fail pipelines on FAIL/WARN in selected categories or below a minimum hardening index, with docs and offline tests)
 - [ ] 113 — [P3] Report redaction mode (`--redact ips,users`) for sharing/pasting. `reports` (effort: S)
 - [x] 114 — [P3] Executive-summary template (one-page: index, delta, top-5 risks ranked by severity × exposure, trend). `reports` (effort: S) (done: `auditless summary REPORT.json [--previous OLD.json]` renders Markdown or text from archived JSON reports, ranks FAIL/WARN findings by severity × category exposure, and requires matching hostnames for delta/trend)
 - [ ] 115 — [P3] i18n scaffolding for UI strings (en first, community locales later). `ui` (effort: M)

@@ -1135,7 +1135,7 @@ return _fail(
 
 ### JSON Output Format
 
-Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools. Use `--format sarif` or `--format junit` for code-scanning and test-tab ingestion; see [CI outputs](docs/CI_OUTPUTS.md).
+Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools. Use `--format sarif` or `--format junit` for code-scanning and test-tab ingestion; see [CI outputs](docs/CI_OUTPUTS.md). To fail a pipeline on findings in selected categories, use the offline [policy gate](docs/POLICY_GATE.md) (`scripts/policy_gate.py`) or the equivalent [OPA/Rego example](examples/opa/auditless.rego).
 
 #### JSON Structure
 
