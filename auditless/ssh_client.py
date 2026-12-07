@@ -14,6 +14,7 @@ Example:
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -154,16 +155,35 @@ class SSHSession:
         ) from exc
 
     def _open_gateway_channel(self) -> paramiko.Channel:
-        """Open a direct-tcpip channel through the bastion host."""
+        """Open a direct-tcpip channel through the bastion host.
+
+        The bastion is a network peer just like the scan target: its TCP
+        connect and SSH handshake must be bounded by the same timeout.
+        Passing ``(host, port)`` straight to ``paramiko.Transport`` would
+        use a blocking ``socket.connect()`` with no timeout, letting an
+        unresponsive bastion pin a scan worker indefinitely.
+        """
         gw_host = self.gateway.get("hostname", "")
         gw_port = int(self.gateway.get("port", 22) or 22)
-        transport = paramiko.Transport((gw_host, gw_port))
-        transport.set_keepalive(30)
-        transport.connect(
-            username=self.gateway.get("username", ""),
-            password=self.gateway.get("password") or None,
-            pkey=self._load_gateway_key(),
-        )
+        sock = socket.create_connection((gw_host, gw_port), timeout=self.timeout)
+        transport = None
+        try:
+            transport = paramiko.Transport(sock)
+            transport.banner_timeout = self.timeout
+            transport.handshake_timeout = self.timeout
+            transport.auth_timeout = self.timeout
+            transport.set_keepalive(30)
+            transport.connect(
+                username=self.gateway.get("username", ""),
+                password=self.gateway.get("password") or None,
+                pkey=self._load_gateway_key(),
+            )
+        except BaseException:
+            if transport is not None:
+                transport.close()
+            else:
+                sock.close()
+            raise
         self._gateway_transport = transport
         return transport.open_channel(
             "direct-tcpip", (self.hostname, self.port), ("127.0.0.1", 0)
