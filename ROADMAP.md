@@ -213,7 +213,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 147 — [P4] Pylint custom checker for check-authoring rules (every check has test ID, category, remediation link). `quality` (effort: M)
 - [ ] 148 — [P4] Docs site (MkDocs + `docs/` as source, versioned per release, hosted on GH Pages). `docs` (effort: M)
 - [ ] 149 — [P4] Check-authoring cookbook (`docs/CHECK_AUTHORING.md` mirroring `REMEDIATION_AUTHORING.md`) + template generator (`auditless new-check`). `docs` (effort: M)
-- [ ] 150 — [P4] Architecture Decision Records (`docs/adr/`: naming, scheduler, store backend, auth model). `docs` (effort: S)
+- [x] 150 — [P4] Architecture Decision Records (`docs/adr/`: naming, scheduler, store backend, auth model). `docs` (effort: S) (done: `docs/adr/` records Accepted decisions for naming, scheduler split, SQLite persistence, and bearer-token auth, with an index and a conformance test)
 - [ ] 151 — [P4] `PROJECT_STRUCTURE.md` + `FEATURES_ADDED.md` refresh + README badge-freshness guard (static shields drifted once already: test or automation) + remaining `Auditless` stragglers in README body + fleet note that stock kernels report `authorized_default=-1` + `NAMING.md` upkeep. `docs` (effort: M)
 - [ ] 152 — [P4] Demo environment (`docker compose --profile demo`: scanner + vulnerable target + seeded data). `docs` (effort: M)
 - [ ] 153 — [P4] Video/GIF quickstart in README (60-second scan-to-report). `docs` (effort: S)
