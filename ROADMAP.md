@@ -135,7 +135,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 84 — [P2] Risk-badge taxonomy expansion (`safe`/`service` today → + `reboot`, `data-loss-risk`, `irreversible`) with per-badge approval policy. `remediation` (effort: M)
 - [ ] 85 — [P2] Dry-run diff preview (unified diff of files the fix would change, fetched first). `remediation` (effort: M)
 - [ ] 86 — [P2] Automatic rollback snapshot (backup touched files, one-click revert, revert verified by rescan). `remediation` (effort: M)
-- [ ] 87 — [P2] Least-privilege sudo scoping docs + scoped sudoers example (exact commands remediator needs, nothing more). `docs` (effort: S)
+- [x] 87 — [P2] Least-privilege sudo scoping docs + scoped sudoers example (exact commands remediator needs, nothing more). `docs` (effort: S) (done: `docs/SUDO_SCOPING.md` and `examples/sudoers/auditless` grant only root-owned per-fix wrappers, with no passwordless shells or blanket ALL)
 - [ ] 88 — [P2] Approval workflow: propose → second-operator approve → apply (4-eyes for `service`+ risk). `api` (effort: M)
 - [ ] 89 — [P2] Scheduled remediation windows (apply only in maintenance window, auto-verify after). `scheduler` (effort: M)
 - [ ] 90 — [P2] Remediation history per host (what ran, when, by whom, before/after index). `dashboard` (effort: M)
