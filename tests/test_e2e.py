@@ -23,7 +23,15 @@ from auditless.client import ApiClient, ApiError
 
 E2E_PASSWORD = "e2e-pw-SENTINEL-7k7k"
 E2E_KEY_COMMENT = "e2e-key-SENTINEL-9q9q"
-SSH_IMAGE = "lscr.io/linuxserver/openssh-server:latest"
+# Pin the target image instead of tracking :latest, and pull it straight
+# from GHCR (the registry behind the lscr.io proxy). The lscr.io hop has
+# stalled past the pull timeout and reddened main; GitHub-hosted runners
+# reach GHCR directly. Pinning also keeps the sshd fixture stable when
+# upstream publishes a new latest.
+SSH_IMAGE = "ghcr.io/linuxserver/openssh-server:version-10.3_p1-r2"
+PULL_ATTEMPTS = 3
+PULL_ATTEMPT_TIMEOUT = 180
+PULL_RETRY_DELAY = 5.0
 NETWORK = "auditless-e2e-net"
 SSH_NAME = "auditless-e2e-ssh"
 APP_NAME = "auditless-e2e-app"
@@ -53,11 +61,40 @@ pytestmark = pytest.mark.skipif(
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+def docker(
+    *args: str, check: bool = True, timeout: int = 300
+) -> subprocess.CompletedProcess:
     """Run the docker CLI (colima-backed on macOS, native on CI)."""
     return subprocess.run(
-        ["docker", *args], capture_output=True, text=True, check=check, timeout=300
+        ["docker", *args], capture_output=True, text=True, check=check, timeout=timeout
     )
+
+
+def docker_pull(
+    image: str,
+    attempts: int = PULL_ATTEMPTS,
+    timeout: int = PULL_ATTEMPT_TIMEOUT,
+) -> None:
+    """Pull an image, retrying transient registry stalls.
+
+    A single wedged registry connection used to consume the whole pull
+    timeout and fail every e2e test at fixture setup. Each attempt has a
+    bounded timeout, so a real outage still fails promptly after a few
+    tries instead of hanging the job.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            docker("pull", "--quiet", image, timeout=timeout)
+            return
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+            if attempt == attempts:
+                raise
+            print(
+                f"docker pull {image} failed on attempt {attempt}/{attempts} "
+                f"({exc.__class__.__name__}); retrying",
+                flush=True,
+            )
+            time.sleep(PULL_RETRY_DELAY * attempt)
 
 
 def docker_available() -> bool:
@@ -158,7 +195,7 @@ def stack(tmp_path_factory):
 
     docker("network", "create", NETWORK, check=False)
     try:
-        docker("pull", SSH_IMAGE)
+        docker_pull(SSH_IMAGE)
         docker(
             "run",
             "-d",
