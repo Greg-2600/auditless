@@ -224,6 +224,39 @@ def test_missing_config_import_disables_profile_support(
     assert "profile support requires PyYAML" in capsys.readouterr().err
 
 
+def test_main_writes_sarif_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--format sarif` writes a SARIF document with actionable results."""
+    import json
+
+    _stub_scan(monkeypatch)
+    check = CheckResult("C", "Item", "fail", "details", "fix it", test_id="T-1")
+    monkeypatch.setattr(cli, "run_all_checks_parallel", lambda ssh, pw, **kw: [check])
+    output = tmp_path / "report.sarif"
+    assert cli.main(["h", "u", "pw", "--format", "sarif", "--output", str(output)]) == 0
+    data = json.loads(output.read_text(encoding="utf-8"))
+    assert data["version"] == "2.1.0"
+    assert data["runs"][0]["results"][0]["ruleId"] == "T-1"
+
+
+def test_main_writes_junit_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--format junit` writes a testsuite with one failing testcase."""
+    import xml.etree.ElementTree as ET
+
+    _stub_scan(monkeypatch)
+    check = CheckResult("C", "Item", "fail", "details", "fix it", test_id="T-1")
+    monkeypatch.setattr(cli, "run_all_checks_parallel", lambda ssh, pw, **kw: [check])
+    output = tmp_path / "report.xml"
+    assert cli.main(["h", "u", "pw", "--format", "junit", "--output", str(output)]) == 0
+    suite = ET.fromstring(output.read_text(encoding="utf-8")).find("testsuite")
+    assert suite is not None
+    assert suite.attrib["tests"] == "1"
+    assert suite.attrib["failures"] == "1"
+
+
 def test_module_entrypoint_propagates_cli_exit_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
