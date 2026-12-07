@@ -2670,18 +2670,18 @@ python -m auditless host user password
 
 ### Permission Denied for Specific Checks
 
-Some checks require elevated privileges. Configure sudo access:
+Some checks need elevated privileges. Never grant a blanket
+`NOPASSWD: ALL` or passwordless shells. Scope sudo to the commands a
+run actually needs. See the [sudo scoping guide](docs/SUDO_SCOPING.md)
+and the [scoped sudoers example](examples/sudoers/auditless).
 
 ```bash
-# Edit sudoers (use visudo)
-sudo visudo
+# Inspect effective rights before and after any change.
+sudo -l
+sudo visudo -c
 
-# Add lines (adjust commands as needed):
-scanuser ALL=(ALL) NOPASSWD: /bin/ss
-scanuser ALL=(ALL) NOPASSWD: /sbin/iptables
-scanuser ALL=(ALL) NOPASSWD: /usr/bin/apt-get
-scanuser ALL=(ALL) NOPASSWD: /usr/bin/yum
-scanuser ALL=(ALL) NOPASSWD: /usr/sbin/rkhunter
+# Edit with visudo, validate, then re-check sudo -l.
+sudo visudo
 ```
 
 ### Docker Issues
