@@ -665,7 +665,7 @@ python -m auditless <hostname> <username> <password> [options]
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
 | `--format {text\|md\|json}` | text | Report output format (text, Markdown, or JSON) |
 | `--output PATH` | stdout | Report file destination |
-| `--scan-ports PORTS` | 22,80,443,3306,5432 | Comma-separated port list for scanning |
+| `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
 | `--ask-password` | — | Interactive password prompt |
 | `--enable-rootkit-scan` | — | Execute rkhunter if available on target |
@@ -822,6 +822,13 @@ python -m auditless server.example.com admin password \
 ```
 
 #### Custom Port Scanning
+
+With no `--scan-ports`, Auditless probes 24 common service ports
+concurrently: 21 (FTP), 22 (SSH), 23 (Telnet), 25 (SMTP), 53 (DNS),
+80 (HTTP), 110 (POP3), 111 (rpcbind), 139/445 (SMB), 143 (IMAP),
+443 (HTTPS), 993 (IMAPS), 995 (POP3S), 2049 (NFS), 3306 (MySQL),
+3389 (RDP), 5432 (PostgreSQL), 5900 (VNC), 6379 (Redis),
+8080/8443 (HTTP alternate), 9200 (Elasticsearch), 27017 (MongoDB).
 
 ```bash
 # Scan specific service ports
@@ -2869,7 +2876,7 @@ sudo ausearch -k scanner_activity  # If auditd configured
 | ------ | ------- | --------- | ----- |
 | **Single Host Scan** | 45-75s | 30-45s | Depends on system load, network latency |
 | **SSH Connection** | 2-5s | 1-2s | With key-based auth |
-| **Port Scan** | 5-10s | 2-5s | Default ports (5), concurrent execution |
+| **Port Scan** | 5-10s | 2-5s | 24 common ports, concurrent execution |
 | **Check Execution** | 30-60s | 20-40s | 36+ checks, sequential execution |
 | **Report Generation** | <1s | <1s | Negligible impact |
 
