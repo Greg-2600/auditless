@@ -727,10 +727,16 @@ class Store:
         return result
 
     def _refresh_next_run(self, schedule_id: str) -> None:
-        """Recompute next_run from the cron expression (now-based)."""
+        """Recompute next_run from the cron expression (now-based).
+
+        A stable per-schedule jitter is added so many identical crons do
+        not all fire on the same second; the overlap guard still prevents
+        two runs of the same schedule from stacking.
+        """
         import datetime
 
         from .cron import CronExpr
+        from .scheduler import schedule_jitter_seconds
 
         with _connect(self.db_path) as conn:
             row = conn.execute(
@@ -739,6 +745,7 @@ class Store:
             if row is None:
                 return
             nxt = CronExpr(row["cron"]).next_after(datetime.datetime.now())
+            nxt += datetime.timedelta(seconds=schedule_jitter_seconds(schedule_id))
             conn.execute(
                 "UPDATE schedules SET next_run = ?, updated_at = ? WHERE id = ?",
                 (nxt.timestamp(), time.time(), schedule_id),
