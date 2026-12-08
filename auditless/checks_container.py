@@ -1,13 +1,17 @@
 """Container security checks for Docker and container runtime environments.
 
 This module implements container security checks following Lynis test patterns
-(CONT-8100 to CONT-8106 range). Checks include Docker installation, daemon
-configuration, image security, runtime hardening, and network isolation.
+(CONT-8100 to CONT-8108 range). Checks include Docker installation, daemon
+configuration, image security, runtime hardening, network isolation, and
+Kubernetes kubelet node hardening.
 
 Author: Auditless Security Scanner
 """
 
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Any
+
+import yaml  # type: ignore[import-untyped]
 
 from auditless.checks import CheckResult, _fail, _pass, _unknown, _warn
 
@@ -26,7 +30,34 @@ _CONTAINER_SOCKET_PROBE = (
     "done"
 )
 
+# Kubelet settings can live in the config file, kubeadm env file, drop-ins,
+# or the packaged unit. Print every existing source with a path marker.
+_KUBELET_PROBE = (
+    "if ! command -v kubelet >/dev/null 2>&1 && "
+    "[ ! -d /var/lib/kubelet ] && "
+    "! (systemctl list-unit-files kubelet.service 2>/dev/null | "
+    "grep -q '^kubelet[.]service'); then "
+    "echo KUBELET_ABSENT; exit 0; fi; "
+    "for f in /var/lib/kubelet/config.yaml "
+    "/var/lib/kubelet/kubeadm-flags.env /etc/default/kubelet "
+    "/etc/systemd/system/kubelet.service.d/*.conf "
+    "/etc/systemd/system/kubelet.service "
+    "/usr/lib/systemd/system/kubelet.service; do "
+    '[ -f "$f" ] || continue; '
+    'printf "\\n### %s\\n" "$f"; cat "$f"; '
+    "done"
+)
+
 _ROOT_EQUIVALENT_GROUPS = frozenset({"root", "docker", "podman", "containerd"})
+
+_KUBELET_FLAGS = (
+    (
+        "anonymous",
+        re.compile(r"--anonymous-auth(?:\s*=\s*|\s+)(true|false)", re.IGNORECASE),
+    ),
+    ("read_only_port", re.compile(r"--read-only-port(?:\s*=\s*|\s+)(\d+)")),
+    ("event_qps", re.compile(r"--event-qps(?:\s*=\s*|\s+)(\d+)")),
+)
 
 
 def check_docker_installed(client: "SSHSession", timeout: int = 60) -> CheckResult:
@@ -762,6 +793,169 @@ def check_container_runtime_socket_exposure(
         )
 
 
+def _kubelet_sections(output: str) -> dict[str, str]:
+    """Split probe output into ``{path: body}`` sections."""
+    sections: dict[str, str] = {}
+    current: str | None = None
+    for line in output.splitlines():
+        if line.startswith("### "):
+            current = line[4:].strip()
+            sections[current] = ""
+        elif current is not None:
+            sections[current] += line + "\n"
+    return sections
+
+
+def _kubelet_number(value: Any) -> int | float | None:
+    """Return a numeric setting, ignoring booleans and non-numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _kubelet_settings(
+    sections: dict[str, str],
+) -> tuple[bool | None, int | float | None, int | float | None]:
+    """Extract anonymous-auth, read-only-port and event-qps settings.
+
+    Command-line flags override the config file values, matching kubelet's
+    effective precedence for these legacy flags.
+    """
+    anonymous: bool | None = None
+    read_only_port: int | float | None = None
+    event_qps: int | float | None = None
+
+    for path, body in sections.items():
+        if path.endswith((".yaml", ".yml")):
+            try:
+                data = yaml.safe_load(body)
+            except yaml.YAMLError:
+                data = None
+            if isinstance(data, dict):
+                auth = data.get("authentication")
+                if isinstance(auth, dict):
+                    anon = auth.get("anonymous")
+                    if isinstance(anon, dict) and "enabled" in anon:
+                        anonymous = bool(anon["enabled"])
+                    elif isinstance(anon, bool):
+                        anonymous = anon
+                if "readOnlyPort" in data:
+                    port = _kubelet_number(data["readOnlyPort"])
+                    if port is not None:
+                        read_only_port = port
+                for key in ("eventRecordQPS", "eventQPS"):
+                    if key in data:
+                        qps = _kubelet_number(data[key])
+                        if qps is not None:
+                            event_qps = qps
+
+        for field, pattern in _KUBELET_FLAGS:
+            for match in pattern.finditer(body):
+                if field == "anonymous":
+                    anonymous = match.group(1).lower() == "true"
+                elif field == "read_only_port":
+                    read_only_port = int(match.group(1))
+                else:
+                    event_qps = int(match.group(1))
+
+    return anonymous, read_only_port, event_qps
+
+
+def check_kubelet_cis_lite(client: "SSHSession", timeout: int = 60) -> CheckResult:
+    """Check Kubernetes kubelet node settings (CIS-lite).
+
+    Test ID: CONT-8108
+    Category: Containers
+    """
+    category = "Containers"
+    test_id = "CONT-8108"
+
+    try:
+        exit_code, stdout, stderr = client.run(_KUBELET_PROBE, timeout=timeout)
+        if exit_code != 0 and not stdout.strip():
+            return _unknown(
+                "Kubernetes Kubelet CIS-lite",
+                f"Unable to probe kubelet configuration: {stderr.strip()}",
+                "Verify SSH connectivity and permission to read kubelet config",
+                category,
+                test_id,
+            )
+        if "KUBELET_ABSENT" in stdout:
+            return _pass(
+                "Kubernetes Kubelet CIS-lite",
+                "kubelet not detected; Kubernetes node settings are not applicable",
+                "No action",
+                category,
+                test_id,
+            )
+
+        sections = _kubelet_sections(stdout)
+        anonymous, read_only_port, event_qps = _kubelet_settings(sections)
+        if anonymous is None and read_only_port is None and event_qps is None:
+            return _unknown(
+                "Kubernetes Kubelet CIS-lite",
+                "kubelet detected but no readable settings were found",
+                "Expose /var/lib/kubelet/config.yaml or kubelet service flags "
+                "to the scanning user",
+                category,
+                test_id,
+            )
+
+        sources = ", ".join(sorted(sections)) or "kubelet service"
+        values = (
+            f"anonymous-auth={'false' if anonymous is False else 'true' if anonymous else 'not set'}, "
+            f"read-only-port={'not set' if read_only_port is None else int(read_only_port)}, "
+            f"event-qps={'not set' if event_qps is None else int(event_qps)}"
+        )
+        recommendation = (
+            "Set authentication.anonymous.enabled=false, readOnlyPort=0 and "
+            "eventRecordQPS=0 in /var/lib/kubelet/config.yaml (or pass "
+            "--anonymous-auth=false --read-only-port=0 --event-qps=0), then "
+            "restart kubelet"
+        )
+
+        insecure: list[str] = []
+        if anonymous is not False:
+            insecure.append("anonymous authentication is not disabled")
+        if read_only_port not in (None, 0):
+            insecure.append(f"read-only port {int(read_only_port)} is exposed")
+        if insecure:
+            return _fail(
+                "Kubernetes Kubelet CIS-lite",
+                f"{values} ({sources}); " + "; ".join(insecure),
+                recommendation,
+                category,
+                test_id,
+            )
+
+        if event_qps != 0:
+            return _warn(
+                "Kubernetes Kubelet CIS-lite",
+                f"{values} ({sources}); event-qps should be 0 to avoid event "
+                "rate limiting",
+                recommendation,
+                category,
+                test_id,
+            )
+
+        return _pass(
+            "Kubernetes Kubelet CIS-lite",
+            f"{values} ({sources}); kubelet node settings are compliant",
+            "Maintain anonymous-auth=false, read-only-port=0 and event-qps=0",
+            category,
+            test_id,
+        )
+
+    except Exception as e:
+        return _fail(
+            "Kubernetes Kubelet CIS-lite",
+            f"Error checking kubelet configuration: {str(e)}",
+            "Verify SSH connectivity and permissions",
+            category,
+            test_id,
+        )
+
+
 def run_all_checks(client: "SSHSession", timeout: int = 60) -> list[CheckResult]:
     """Run all container security checks.
 
@@ -781,4 +975,5 @@ def run_all_checks(client: "SSHSession", timeout: int = 60) -> list[CheckResult]
         check_docker_network_isolation(client, timeout),
         check_docker_resource_limits(client, timeout),
         check_container_runtime_socket_exposure(client, timeout),
+        check_kubelet_cis_lite(client, timeout),
     ]

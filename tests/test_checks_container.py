@@ -12,6 +12,7 @@ from auditless.checks_container import (
     check_docker_network_isolation,
     check_docker_resource_limits,
     check_docker_socket_permissions,
+    check_kubelet_cis_lite,
     run_all_checks,
 )
 
@@ -887,6 +888,128 @@ class TestCheckDockerResourceLimits(unittest.TestCase):
         assert "Unable to list running containers" in result.details
 
 
+class TestCheckKubeletCisLite(unittest.TestCase):
+    """Tests for check_kubelet_cis_lite function."""
+
+    def test_kubelet_absent_is_not_applicable(self):
+        """Hosts without kubelet pass without inspecting node settings."""
+        client = mock_ssh_exec([(0, "KUBELET_ABSENT\n", "")])
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "pass"
+        assert "kubelet not detected" in result.details
+        assert result.test_id == "CONT-8108"
+
+    def test_secure_kubelet_config_passes(self):
+        """Config-file settings that disable the risky defaults pass."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/config.yaml\n"
+                    "authentication:\n"
+                    "  anonymous:\n"
+                    "    enabled: false\n"
+                    "readOnlyPort: 0\n"
+                    "eventRecordQPS: 0\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "pass"
+        assert "anonymous-auth=false" in result.details
+        assert "read-only-port=0" in result.details
+        assert "event-qps=0" in result.details
+
+    def test_insecure_flags_fail(self):
+        """Flag files that expose kubelet fail the check."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/kubeadm-flags.env\n"
+                    'KUBELET_KUBEADM_ARGS="--anonymous-auth=true '
+                    '--read-only-port=10255 --event-qps=0"\n',
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "fail"
+        assert "anonymous authentication is not disabled" in result.details
+        assert "read-only port 10255 is exposed" in result.details
+
+    def test_positive_event_qps_warns(self):
+        """A positive event-qps is a warning even when auth is locked down."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/config.yaml\n"
+                    "authentication:\n"
+                    "  anonymous:\n"
+                    "    enabled: false\n"
+                    "readOnlyPort: 0\n"
+                    "eventRecordQPS: 5\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "warn"
+        assert "event-qps=5" in result.details
+        assert "event-qps should be 0" in result.details
+
+    def test_unreadable_config_is_unknown(self):
+        """A detected kubelet with no parsable settings is unknown."""
+        client = mock_ssh_exec([(0, "### /etc/default/kubelet\n\n", "")])
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "unknown"
+        assert "no readable settings" in result.details
+
+    def test_malformed_yaml_is_unknown(self):
+        """Malformed kubelet YAML is treated as unreadable, not trusted."""
+        client = mock_ssh_exec(
+            [(0, "### /var/lib/kubelet/config.yaml\nauthentication: [\n", "")]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "unknown"
+
+    def test_boolean_auth_and_string_port_are_tolerated(self):
+        """Boolean auth shorthand is read; non-numeric ports are ignored."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/config.yaml\n"
+                    "authentication:\n"
+                    "  anonymous: false\n"
+                    "readOnlyPort: '0'\n"
+                    "eventRecordQPS: 0\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "pass"
+        assert "anonymous-auth=false" in result.details
+        assert "read-only-port=not set" in result.details
+
+    def test_probe_error_is_unknown(self):
+        """A failed probe reports unknown, not a false pass."""
+        client = mock_ssh_exec([(1, "", "permission denied")])
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "unknown"
+        assert "Unable to probe kubelet configuration" in result.details
+
+    def test_exception_fails(self):
+        """Transport exceptions are reported as failures."""
+        client = mock_ssh_exec([Exception("Connection timeout")])
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "fail"
+        assert "Error checking kubelet configuration" in result.details
+
+
 class TestRunAllChecks(unittest.TestCase):
     """Tests for run_all_checks function."""
 
@@ -897,7 +1020,7 @@ class TestRunAllChecks(unittest.TestCase):
 
         results = run_all_checks(client)
 
-        assert len(results) == 8
+        assert len(results) == 9
         # Check that all results are CheckResult objects with correct test_ids
         expected_test_ids = [
             "CONT-8100",
@@ -908,6 +1031,7 @@ class TestRunAllChecks(unittest.TestCase):
             "CONT-8105",
             "CONT-8106",
             "CONT-8107",
+            "CONT-8108",
         ]
         actual_test_ids = [result.test_id for result in results]
         assert actual_test_ids == expected_test_ids
@@ -929,7 +1053,7 @@ class TestRealSessionInterface(unittest.TestCase):
         client = MagicMock(spec=SSHSession)
         client.run.return_value = (0, "", "")
         results = run_all_checks(client)
-        assert len(results) == 8
+        assert len(results) == 9
         assert all(isinstance(r, CheckResult) for r in results)
 
     def test_docker_installed_uses_run_not_exec_command(self):
