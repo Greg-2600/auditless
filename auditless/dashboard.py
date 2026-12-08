@@ -1179,10 +1179,10 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <button style="margin:0" onclick="scanFleet()">Scan all (parallel)</button></div>
 <div id="fleet" class="hist">loading&hellip;</div>
 <div id="trend"></div>
-<div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select></div>
+<div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select></div>
 </div>
 <div class="card"><h3 style="margin-top:0">Compliance coverage <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; mapped vs extended checks</span></h3>
-<div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select>
+<div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select>
 <button style="margin:0" onclick="loadCoverage()">Refresh</button></div>
 <div id="covsum" class="hist">loading&hellip;</div>
 <div id="covunmapped" class="hist"></div>

@@ -257,6 +257,19 @@ def test_index_offers_debian13_compliance_framework(client):
     assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 2
 
 
+def test_index_offers_rocky_and_alma_compliance_frameworks(client):
+    """Both selectors expose the RHEL-family reuse benchmarks."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for option in (
+        '<option value="cis-rocky9">CIS Rocky 9</option>',
+        '<option value="cis-almalinux9">CIS AlmaLinux 9</option>',
+    ):
+        assert html.count(option) == 2
+
+
 def test_index_saved_report_views_are_shareable(client):
     """Saved-report filters sync to the URL so a view can be shared."""
     import urllib.request

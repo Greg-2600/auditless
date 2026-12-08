@@ -92,9 +92,10 @@ def test_detect_framework():
     assert detect_framework("Debian GNU/Linux 13.1") == "cis-debian13"
     assert detect_framework("Debian trixie/sid") == "cis-debian13"
     assert detect_framework("Red Hat Enterprise Linux 9.4") == "cis-rhel9"
-    assert detect_framework("Rocky Linux 9.3") == "cis-rhel9"
+    assert detect_framework("Rocky Linux 9.3") == "cis-rocky9"
     assert detect_framework("CentOS Stream 9") == "cis-rhel9"
-    assert detect_framework("AlmaLinux 9.4") == "cis-rhel9"
+    assert detect_framework("AlmaLinux 9.4") == "cis-almalinux9"
+    assert detect_framework("AlmaLinux OS 9.4") == "cis-almalinux9"
     assert detect_framework("Oracle Linux Server 9.4") == "cis-rhel9"
     assert detect_framework("") == "cis-ubuntu22"
     assert detect_framework("Something Else 1.0") == "cis-ubuntu22"
@@ -157,6 +158,8 @@ def test_frameworks_all_registered():
         "cis-debian12",
         "cis-debian13",
         "cis-rhel9",
+        "cis-rocky9",
+        "cis-almalinux9",
         "pci-dss4",
     }
     for fw in FRAMEWORKS.values():
@@ -171,6 +174,8 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     by_id = {entry["id"]: entry for entry in catalog}
     assert by_id["cis-ubuntu22"]["version"] == "v2.0.0"
     assert by_id["cis-ubuntu22"]["benchmark"].endswith("v2.0.0")
+    assert by_id["cis-rocky9"]["version"] == "v3.0.1"
+    assert by_id["cis-almalinux9"]["version"] == "v3.0.1"
     assert by_id["pci-dss4"]["version"] == "v4.0"
     for entry in catalog:
         assert entry["controls"] >= 1
@@ -218,6 +223,53 @@ def test_debian13_auto_detection_and_scoring():
     explicit = compliance_summary(report, "cis-debian13")
     assert explicit["framework"] == "cis-debian13"
     assert explicit["controls"] == summary["controls"]
+
+
+def test_rocky_and_alma_reuse_rhel_control_numbering():
+    """Rocky/Alma pin their own benchmark titles but reuse the RHEL 9 map."""
+    from auditless.compliance import FRAMEWORKS
+
+    rhel = FRAMEWORKS["cis-rhel9"]
+    for framework_id, title in (
+        ("cis-rocky9", "CIS Rocky Linux 9 Benchmark"),
+        ("cis-almalinux9", "CIS AlmaLinux OS 9 Benchmark"),
+    ):
+        framework = FRAMEWORKS[framework_id]
+        assert framework.title == title
+        assert framework.version == "v3.0.1"
+        assert framework.mapping == rhel.mapping
+        assert framework.sections == rhel.sections
+        assert framework.titles == rhel.titles
+        assert framework.unmapped == rhel.unmapped
+
+
+def test_rocky_and_alma_auto_detection_and_scoring():
+    for os_string, framework_id in (
+        ("Rocky Linux 9.3", "cis-rocky9"),
+        ("AlmaLinux OS 9.4", "cis-almalinux9"),
+    ):
+        report = {
+            "system": {"os": os_string},
+            "summary": {},
+            "checks": [
+                {
+                    "test_id": "SSH-7408",
+                    "item": "SSH",
+                    "status": "pass",
+                    "recommendation": "",
+                },
+            ],
+        }
+        summary = compliance_summary(report)
+        assert summary["framework"] == framework_id
+        assert summary["detection"]["matched"] is True
+        assert summary["detection"]["fallback"] is False
+        assert summary["coverage"]["mapped_checks"] == 1
+        ssh = next(c for c in summary["controls"] if c["control"] == "5")
+        assert ssh["status"] == "pass"
+        explicit = compliance_summary(report, framework_id)
+        assert explicit["framework"] == framework_id
+        assert explicit["controls"] == summary["controls"]
 
 
 def test_pci_scoring_and_auto_detection():

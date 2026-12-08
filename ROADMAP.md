@@ -106,7 +106,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 ## v3.0.0 — Compliance frameworks (63–82)
 
-- [ ] 63 — [P2] CIS Rocky Linux 9 + AlmaLinux 9 mappings (RHEL-family reuse audit). `compliance` (effort: M)
+- [x] 63 — [P2] CIS Rocky Linux 9 + AlmaLinux 9 mappings (RHEL-family reuse audit). `compliance` (effort: M) (done: `cis-rocky9` and `cis-almalinux9` pin their own benchmark titles/versions, reuse the RHEL 9 section mapping, auto-detect from Rocky/Alma OS strings, appear in both dashboard selectors, and are covered by offline catalog/detection/scoring tests)
 - [ ] 64 — [P2] CIS Ubuntu 24.04 LTS mapping (delta from 22.04). `compliance` (effort: M)
 - [x] 65 — [P2] CIS Debian 13 mapping (delta from 12). `compliance` (effort: S)
 - [ ] 66 — [P2] DISA STIG (RHEL 9) overlay, partial/best-effort with explicit gaps. `compliance` (effort: L)
