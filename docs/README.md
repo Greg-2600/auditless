@@ -47,3 +47,9 @@ Welcome to the comprehensive documentation for **Auditless**
 
 The generated check-to-fix matrix lives in
 [REMEDIATION_COVERAGE.md](REMEDIATION_COVERAGE.md).
+
+## Privilege scoping
+
+Fix application and privileged scan probes should use the least privilege
+that works. See [SUDO_SCOPING.md](SUDO_SCOPING.md) for the interactive
+default and the scoped example in `examples/sudoers/auditless`.

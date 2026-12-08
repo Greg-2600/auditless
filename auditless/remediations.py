@@ -75,6 +75,7 @@ class Remediation:
     description: str
     preconditions: str
     idempotence: str = ""  # how a re-apply stays a no-op
+    services: list[str] = field(default_factory=list)  # services the fix reloads
     test_ids: list[str] = field(default_factory=list)
     match_item: str = ""  # case-insensitive substring of the check item
     script: list[str] = field(default_factory=list)
@@ -112,6 +113,7 @@ REMEDIATIONS: list[Remediation] = [
             "cp -n keeps the first backup, sed replaces any existing directive, "
             "and grep -q prevents a duplicate append."
         ),
+        services=["sshd", "ssh"],
         test_ids=["SSH-7408"],
         match_item="PasswordAuthentication",
         script=[
@@ -119,7 +121,7 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sed -i -E 's/^#?\\s*PasswordAuthentication\\s+.*/PasswordAuthentication no/' /etc/ssh/sshd_config",
             "sudo -S sh -c \"grep -q '^PasswordAuthentication no' /etc/ssh/sshd_config || echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config\"",
             "sudo -S sh -c 'command -v sshd >/dev/null && sshd -t && echo VALIDATED || echo VALIDATION-SKIPPED'",
-            "sudo -S sh -c 'service ssh reload 2>/dev/null || systemctl reload sshd 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) 2>/dev/null || true'",
+            "sudo -S sh -c 'systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) 2>/dev/null || true'",
         ],
     ),
     Remediation(
@@ -135,6 +137,7 @@ REMEDIATIONS: list[Remediation] = [
             "cp -n keeps the first backup, sed replaces any existing directive, "
             "and grep -q prevents a duplicate append."
         ),
+        services=["sshd", "ssh"],
         test_ids=["SSH-7408"],
         match_item="PermitRootLogin",
         script=[
@@ -142,7 +145,7 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sed -i -E 's/^#?\\s*PermitRootLogin\\s+.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config",
             "sudo -S sh -c \"grep -q '^PermitRootLogin prohibit-password' /etc/ssh/sshd_config || echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config\"",
             "sudo -S sh -c 'command -v sshd >/dev/null && sshd -t && echo VALIDATED || echo VALIDATION-SKIPPED'",
-            "sudo -S sh -c 'service ssh reload 2>/dev/null || systemctl reload sshd 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) || true'",
+            "sudo -S sh -c 'systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) || true'",
         ],
     ),
     Remediation(
@@ -265,6 +268,7 @@ def propose_for_report(report: dict) -> list[dict]:
                         "risk": entry.risk,
                         "description": entry.description,
                         "preconditions": entry.preconditions,
+                        "services": list(entry.services),
                         "test_id": check.get("test_id", ""),
                         "item": check.get("item", ""),
                         "status": check.get("status", ""),

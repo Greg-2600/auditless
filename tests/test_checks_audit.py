@@ -223,6 +223,22 @@ class TestCheckAuditRulesConfigured:
         assert "limited" in result.details.lower()
         assert "2 rules" in result.details.lower()
 
+    def test_unparseable_audit_rules_output(self):
+        """Test when auditctl output yields no countable rules."""
+        ssh = mock_ssh_exec(
+            [
+                (0, "/sbin/auditctl", ""),  # which auditctl
+                (0, "Nothing configured\nNo rule data", ""),  # auditctl -l
+            ]
+        )
+
+        result = check_audit_rules_configured(ssh, password="test")
+
+        assert result.status == "fail"
+        assert "unclear" in result.details.lower()
+        assert "auditctl -l" in result.recommendation.lower()
+        assert result.test_id == "ACCT-5002"
+
 
 class TestCheckSyslogConfigured:
     """Test check_syslog_configured function (ACCT-5003)."""

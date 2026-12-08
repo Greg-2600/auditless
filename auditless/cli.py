@@ -48,8 +48,14 @@ from .checks_filesystem import run_all_filesystem_checks
 from .checks_packages import run_all_package_management_checks
 from .checks_tls import run_all_tls_checks, set_tls_cert_warn_days
 from .checks_webserver import run_all_webserver_checks
+from .ci_outputs import render_junit, render_sarif
 from .redaction import parse_redact_kinds, redact_report
-from .report import render_report, render_report_json, render_report_text
+from .report import (
+    build_report_json,
+    render_report,
+    render_report_json,
+    render_report_text,
+)
 from .scanner import COMMON_PORTS, scan_ports
 from .ssh_client import SSHSession, pooled_session
 
@@ -188,9 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=["md", "text", "json"],
+        choices=["md", "text", "json", "sarif", "junit"],
         default="text",
-        help="Report format (md, text, or json)",
+        help="Report format (md, text, json, sarif, or junit)",
     )
     parser.add_argument(
         "--redact",
@@ -359,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
         and (len(raw) == 1 or raw[1] in ("export", "-h", "--help"))
     ):
         return _fix_cli(list(raw[1:]))
+    if raw and raw[0] == "summary":
+        return _summary_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -564,6 +572,13 @@ def main(argv: list[str] | None = None) -> int:
         report = render_report_json(
             system_info, check_results, port_results, detailed_security
         )
+    elif args.format in ("sarif", "junit"):
+        payload = build_report_json(
+            system_info, check_results, port_results, detailed_security
+        )
+        report = (
+            render_sarif(payload) if args.format == "sarif" else render_junit(payload)
+        )
     else:
         report = render_report(
             system_info, check_results, port_results, detailed_security
@@ -669,6 +684,58 @@ def _fix_cli(args: list[str]) -> int:
         Path(opts.output).write_text(text, encoding="utf-8")
         count = len(selected) if selected is not None else len(REMEDIATIONS)
         print(f"Wrote {count} fix(es) to {opts.output}")
+    else:
+        print(text, end="")
+    return 0
+
+
+def _summary_cli(args: list[str]) -> int:
+    """Handle `auditless summary REPORT.json` (returns the exit code)."""
+    from .executive import load_report, render_executive_summary
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless summary REPORT.json [options]")
+        print()
+        print("Render a one-page executive summary from archived JSON reports.")
+        print()
+        print("  --previous PATH  Older report for delta/trend (repeatable;")
+        print("                   pass oldest first, same hostname required)")
+        print("  --format FORMAT  md (default) or text")
+        print("  --output PATH    Write the summary to PATH instead of stdout")
+        print()
+        print("REPORT.json may be '-' to read the current report from stdin.")
+        return 0
+
+    parser = argparse.ArgumentParser(
+        prog="auditless summary",
+        description="Render a one-page executive summary from JSON reports.",
+    )
+    parser.add_argument("report", help="current JSON report ('-' for stdin)")
+    parser.add_argument(
+        "--previous",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="older JSON report for delta/trend (repeatable, oldest first)",
+    )
+    parser.add_argument("--format", choices=["md", "text"], default="md")
+    parser.add_argument("--output", default=None, help="write to PATH")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    try:
+        report = load_report(opts.report)
+        previous = [load_report(path) for path in opts.previous]
+        text = render_executive_summary(report, previous=previous, fmt=opts.format)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if opts.output:
+        Path(opts.output).write_text(text, encoding="utf-8")
+        print(f"Executive summary written to {opts.output}")
     else:
         print(text, end="")
     return 0

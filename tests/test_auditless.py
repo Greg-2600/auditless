@@ -1700,11 +1700,14 @@ class TestSSHSession:
         with (
             patch("auditless.ssh_client.paramiko.SSHClient") as mock_client_class,
             patch("auditless.ssh_client.paramiko.Transport") as mock_transport_class,
+            patch("auditless.ssh_client.socket.create_connection") as mock_create,
         ):
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             mock_transport = MagicMock()
             mock_transport_class.return_value = mock_transport
+            mock_sock = MagicMock()
+            mock_create.return_value = mock_sock
             channel = MagicMock()
             mock_transport.open_channel.return_value = channel
 
@@ -1721,7 +1724,11 @@ class TestSSHSession:
             )
             session.connect()
 
-            mock_transport_class.assert_called_once_with(("bastion", 2222))
+            mock_create.assert_called_once_with(("bastion", 2222), timeout=5.0)
+            mock_transport_class.assert_called_once_with(mock_sock)
+            assert mock_transport.banner_timeout == 5.0
+            assert mock_transport.handshake_timeout == 5.0
+            assert mock_transport.auth_timeout == 5.0
             mock_transport.open_channel.assert_called_once_with(
                 "direct-tcpip", ("inner", 22), ("127.0.0.1", 0)
             )

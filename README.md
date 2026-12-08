@@ -69,6 +69,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 - [Usage](#usage)
 - [Security Check Reference](#security-check-reference)
 - [Report Formats](#report-formats)
+  - [Executive Summary](#executive-summary)
 - [Advanced Features](#advanced-features)
   - [Test ID System](#test-id-system)
   - [JSON Output Format](#json-output-format)
@@ -102,7 +103,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 | **File Integrity** | 3 | SUID binary monitoring, world-writable files, critical binary modification tracking |
 | **Process Security** | 3 | Network listener analysis, suspicious process locations, abnormal network behavior |
 | **Privilege Escalation** | 3 | Sudo misconfiguration, dangerous capabilities, known exploit vectors |
-| **Container/Kernel** | 3 | Container escape detection, runtime socket exposure (Docker/Podman/containerd), kernel module integrity validation |
+| **Container/Kernel** | 4 | Container escape detection, runtime socket exposure (Docker/Podman/containerd), kubelet node CIS-lite settings (anonymous-auth, read-only-port, event-qps), kernel module integrity validation |
 | **Log Security** | 2 | Log tampering detection, unexpected privilege usage monitoring |
 | **Scheduled Tasks** | 2 | Cron job analysis, at job scanning, systemd timer review, allow/deny access control, world-writable job detection |
 | **Boot/Kernel Hardening** | 5 | GRUB password protection, kernel security parameters (sysctl), Secure Boot + module signature enforcement, livepatch status (report-only), extended sysctl pass (BPF, userns, forwarding) |
@@ -379,16 +380,37 @@ open http://127.0.0.1:8080/   # UI, Swagger at /docs
 
 Bind address and port are env-driven (flags win over env, env over
 defaults). Bare `--serve` stays on loopback; compose binds all interfaces
-*inside* the container while publishing to host loopback only:
+*inside* the container while publishing to host loopback only by default.
+`AUDITLESS_BIND` sets the host address the port is published on (default
+`127.0.0.1`); it is not `AUDITLESS_HOST`, which controls the bind inside
+the container:
 
 ```bash
 # Local: defaults 127.0.0.1:8080, or override per run
 AUDITLESS_HOST=0.0.0.0 AUDITLESS_PORT=9000 python -m auditless --serve
 python -m auditless --serve --serve-host 127.0.0.1 --serve-port 9000
 
-# Compose: published to host loopback regardless of container bind
+# Compose: published to host loopback by default
 AUDITLESS_PORT=9000 docker compose up -d   # -> http://127.0.0.1:9000/
 ```
+
+For LAN access, publish on all host interfaces with `AUDITLESS_BIND`:
+
+```bash
+AUDITLESS_BIND=0.0.0.0 AUDITLESS_PORT=8188 docker compose up -d
+# -> http://<lan-ip>:8188/
+```
+
+Or put the same two lines in a `.env` file next to `docker-compose.yml`:
+
+```bash
+AUDITLESS_BIND=0.0.0.0
+AUDITLESS_PORT=8188
+```
+
+`0.0.0.0` exposes the service to every network the host is on (the LAN),
+so set `AUDITLESS_TOKEN` and keep the host firewall limited to trusted
+networks. The default remains `127.0.0.1` (loopback only).
 
 Binding anywhere off loopback prints a warning: set `AUDITLESS_TOKEN`
 (bearer auth on every `/api/*` route) and put TLS in front before
@@ -417,18 +439,23 @@ exposing it.
 
 Every check carries its Lynis-style test ID at runtime (`CHECK_TEST_IDS`
 registry in `auditless/test_ids.py` — attached by decorator, no manual
-patching), and each ID maps to controls across five frameworks
+patching), and each ID maps to controls across seven frameworks
 (`auditless/compliance.py`, best effort with direct/partial levels;
 out-of-scope checks are explicitly listed, never silent):
 
 - CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0
 - CIS Debian Linux 12 / 13 Benchmarks v1.0.0
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
+- CIS Rocky Linux 9 / AlmaLinux OS 9 Benchmarks v3.0.1
 - PCI-DSS v4.0 (focused overlay: firewall, auth, logging, integrity)
 
+Rocky Linux 9 and AlmaLinux OS 9 reuse the RHEL 9 control numbering,
+so their scores match the RHEL map while the catalog pins each
+benchmark's own title and version.
+
 Auto-detection reads the report's OS string: Debian 13 (`trixie` or
-13), then Debian 12, the RHEL family (`rhel`, `red hat`, `centos`,
-`rocky`, `alma`, `oracle`), then Ubuntu; unknown OS strings score
+13), then Debian 12, Rocky Linux 9, AlmaLinux OS 9, the RHEL family
+(`rhel`, `red hat`, `centos`, `oracle`), then Ubuntu; unknown OS strings score
 against Ubuntu 22.04, but the response marks the fallback explicitly
 (`detection.matched=false`, `detection.fallback=true`, with a reason)
 so an unrecognised distro is never silently presented as a match. Pass
@@ -669,7 +696,7 @@ python -m auditless <hostname> <username> <password> [options]
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
 | `--format {text\|md\|json}` | text | Report output format (text, Markdown, or JSON) |
 | `--output PATH` | stdout | Report file destination |
-| `--scan-ports PORTS` | 22,80,443,3306,5432 | Comma-separated port list for scanning |
+| `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
 | `--ask-password` | — | Interactive password prompt |
 | `--enable-rootkit-scan` | — | Execute rkhunter if available on target |
@@ -826,6 +853,13 @@ python -m auditless server.example.com admin password \
 ```
 
 #### Custom Port Scanning
+
+With no `--scan-ports`, Auditless probes 24 common service ports
+concurrently: 21 (FTP), 22 (SSH), 23 (Telnet), 25 (SMTP), 53 (DNS),
+80 (HTTP), 110 (POP3), 111 (rpcbind), 139/445 (SMB), 143 (IMAP),
+443 (HTTPS), 993 (IMAPS), 995 (POP3S), 2049 (NFS), 3306 (MySQL),
+3389 (RDP), 5432 (PostgreSQL), 5900 (VNC), 6379 (Redis),
+8080/8443 (HTTP alternate), 9200 (Elasticsearch), 27017 (MongoDB).
 
 ```bash
 # Scan specific service ports
@@ -1131,7 +1165,7 @@ return _fail(
 
 ### JSON Output Format
 
-Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools.
+Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools. Use `--format sarif` or `--format junit` for code-scanning and test-tab ingestion; see [CI outputs](docs/CI_OUTPUTS.md). To fail a pipeline on findings in selected categories, use the offline [policy gate](docs/POLICY_GATE.md) (`scripts/policy_gate.py`) or the equivalent [OPA/Rego example](examples/opa/auditless.rego).
 
 #### JSON Structure
 
@@ -1260,6 +1294,33 @@ for check in failed:
 - **Ticketing Systems:** Auto-create issues in JIRA for failed checks
 - **Compliance Reporting:** Generate audit trails for PCI-DSS, SOC 2
 - **Fleet Management:** Aggregate results from hundreds of servers
+
+### Executive Summary
+
+Render a one-page executive summary from archived JSON reports (no SSH,
+store or API calls; the output is reproducible from the evidence files):
+
+```bash
+# Produce JSON evidence now and keep last week's copy
+auditless web-01 admin --ask-password --format json > current.json
+
+# Compare against an older report for delta and trend
+auditless summary current.json --previous last-week.json --format md
+
+# Pipeline form: pipe a scan straight into the summary
+auditless web-01 admin --ask-password --format json | auditless summary -
+```
+
+The page shows the hardening index and level, the delta and trend against
+the most recent `--previous` report (repeat the flag with older files in
+chronological order), the top five FAIL/WARN findings, and one next
+action per finding. Risks are ranked by **severity × exposure**: FAIL
+weighs 3 and WARN weighs 1, multiplied by the category's exposure
+(`(100 − category index) / 100`), so a failure in a broadly weak area
+outranks the same failure in an otherwise healthy one. All reports must
+describe the same hostname; mismatches exit with status 2 rather than
+comparing unrelated systems. Use `--format text` for plain text and
+`--output PATH` to write the page to a file.
 
 ### Scan Profiles & Configuration System
 
@@ -2639,18 +2700,18 @@ python -m auditless host user password
 
 ### Permission Denied for Specific Checks
 
-Some checks require elevated privileges. Configure sudo access:
+Some checks need elevated privileges. Never grant a blanket
+`NOPASSWD: ALL` or passwordless shells. Scope sudo to the commands a
+run actually needs. See the [sudo scoping guide](docs/SUDO_SCOPING.md)
+and the [scoped sudoers example](examples/sudoers/auditless).
 
 ```bash
-# Edit sudoers (use visudo)
-sudo visudo
+# Inspect effective rights before and after any change.
+sudo -l
+sudo visudo -c
 
-# Add lines (adjust commands as needed):
-scanuser ALL=(ALL) NOPASSWD: /bin/ss
-scanuser ALL=(ALL) NOPASSWD: /sbin/iptables
-scanuser ALL=(ALL) NOPASSWD: /usr/bin/apt-get
-scanuser ALL=(ALL) NOPASSWD: /usr/bin/yum
-scanuser ALL=(ALL) NOPASSWD: /usr/sbin/rkhunter
+# Edit with visudo, validate, then re-check sudo -l.
+sudo visudo
 ```
 
 ### Docker Issues
@@ -2873,7 +2934,7 @@ sudo ausearch -k scanner_activity  # If auditd configured
 | ------ | ------- | --------- | ----- |
 | **Single Host Scan** | 45-75s | 30-45s | Depends on system load, network latency |
 | **SSH Connection** | 2-5s | 1-2s | With key-based auth |
-| **Port Scan** | 5-10s | 2-5s | Default ports (5), concurrent execution |
+| **Port Scan** | 5-10s | 2-5s | 24 common ports, concurrent execution |
 | **Check Execution** | 30-60s | 20-40s | 36+ checks, sequential execution |
 | **Report Generation** | <1s | <1s | Negligible impact |
 

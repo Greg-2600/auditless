@@ -1,0 +1,16 @@
+# Auditless least-privilege sudoers fragment.
+# Install as /etc/sudoers.d/auditless (root:root, mode 0440) and validate
+# with: sudo visudo -cf /etc/sudoers.d/auditless
+#
+# Replace "auditless" with the SSH account used for scans.
+#
+# Each command is a root-owned wrapper created from
+# `auditless fix export --id <id>`. No shell, wildcard, or ALL grant.
+Cmnd_Alias AUDITLESS_FIXES = \
+    /usr/local/sbin/auditless-fix-ssh-password-auth, \
+    /usr/local/sbin/auditless-fix-ssh-root-login, \
+    /usr/local/sbin/auditless-fix-shell-timeout, \
+    /usr/local/sbin/auditless-fix-kernel-sysctl, \
+    /usr/local/sbin/auditless-fix-usb-storage
+
+auditless ALL=(root) NOPASSWD: AUDITLESS_FIXES
