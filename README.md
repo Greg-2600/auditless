@@ -380,16 +380,37 @@ open http://127.0.0.1:8080/   # UI, Swagger at /docs
 
 Bind address and port are env-driven (flags win over env, env over
 defaults). Bare `--serve` stays on loopback; compose binds all interfaces
-*inside* the container while publishing to host loopback only:
+*inside* the container while publishing to host loopback only by default.
+`AUDITLESS_BIND` sets the host address the port is published on (default
+`127.0.0.1`); it is not `AUDITLESS_HOST`, which controls the bind inside
+the container:
 
 ```bash
 # Local: defaults 127.0.0.1:8080, or override per run
 AUDITLESS_HOST=0.0.0.0 AUDITLESS_PORT=9000 python -m auditless --serve
 python -m auditless --serve --serve-host 127.0.0.1 --serve-port 9000
 
-# Compose: published to host loopback regardless of container bind
+# Compose: published to host loopback by default
 AUDITLESS_PORT=9000 docker compose up -d   # -> http://127.0.0.1:9000/
 ```
+
+For LAN access, publish on all host interfaces with `AUDITLESS_BIND`:
+
+```bash
+AUDITLESS_BIND=0.0.0.0 AUDITLESS_PORT=8188 docker compose up -d
+# -> http://<lan-ip>:8188/
+```
+
+Or put the same two lines in a `.env` file next to `docker-compose.yml`:
+
+```bash
+AUDITLESS_BIND=0.0.0.0
+AUDITLESS_PORT=8188
+```
+
+`0.0.0.0` exposes the service to every network the host is on (the LAN),
+so set `AUDITLESS_TOKEN` and keep the host firewall limited to trusted
+networks. The default remains `127.0.0.1` (loopback only).
 
 Binding anywhere off loopback prints a warning: set `AUDITLESS_TOKEN`
 (bearer auth on every `/api/*` route) and put TLS in front before
