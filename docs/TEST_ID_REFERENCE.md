@@ -202,6 +202,7 @@ Examples:
 | CONT-8105 | Escape Prevention | CONT-8050 | Planned |
 | CONT-8106 | Container Logging | CONT-8060 | Planned |
 | CONT-8107 | Runtime Socket Exposure | CONT-8070 | Implemented |
+| CONT-8108 | Kubernetes Kubelet CIS-lite | CONT-8080 | Implemented |
 
 ### Web Server Hardening (HTTP)
 | Test ID | Check Name | Lynis Equivalent | Status |

@@ -36,6 +36,7 @@ UNMAPPED_REASONS: dict[str, str] = {
     "PROC-3602": "deleted-handle review has no CIS control",
     "CONT-8104": "containers are outside the CIS OS benchmark",
     "CONT-8107": "container runtime sockets are outside the CIS OS benchmark",
+    "CONT-8108": "Kubernetes kubelet settings are outside the CIS OS benchmark",
     "TLS-4500": "local service certificate expiry is outside the CIS OS benchmark",
     "NETW-3035": "resolver monitoring has no CIS control",
     "NETW-3200": "anomaly detection has no CIS control",
