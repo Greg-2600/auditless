@@ -1,12 +1,13 @@
 """Compliance mapping and scoring across frameworks (best effort).
 
-Ships CIS mappings for Ubuntu 22.04, Debian 12/13 and RHEL 9 plus a
-PCI-DSS 4.0 overlay. Mappings carry a level (direct = the check validates
-the control, partial = adjacent coverage); checks with no corresponding
-control land in the "extended" bucket and neither help nor hurt the
-score. Coverage is always reported alongside the score so the number
-cannot mislead. Control numbers come from working knowledge of the
-benchmarks — validate critical findings against CIS-CAT or an assessor.
+Ships CIS mappings for Ubuntu 22.04, Debian 12/13, RHEL 9, Rocky Linux 9
+and AlmaLinux OS 9 plus a PCI-DSS 4.0 overlay. Mappings carry a level
+(direct = the check validates the control, partial = adjacent coverage);
+checks with no corresponding control land in the "extended" bucket and
+neither help nor hurt the score. Coverage is always reported alongside
+the score so the number cannot mislead. Control numbers come from
+working knowledge of the benchmarks — validate critical findings
+against CIS-CAT or an assessor.
 """
 
 from __future__ import annotations
@@ -229,6 +230,14 @@ def _to_sections(
 
 RHEL_MAPPING = _to_sections(TEST_CIS)
 
+# Rocky Linux 9 and AlmaLinux OS 9 inherit the RHEL 9 control numbering, so
+# they reuse the section-level mapping. Keep separate aliases so a future
+# distro-specific delta has a stable place to land without touching RHEL.
+ROCKY9_SECTION_NAMES = dict(RHEL_SECTION_NAMES)
+ROCKY9_CONTROL_TITLES = dict(RHEL_CONTROL_TITLES)
+ALMALINUX9_SECTION_NAMES = dict(RHEL_SECTION_NAMES)
+ALMALINUX9_CONTROL_TITLES = dict(RHEL_CONTROL_TITLES)
+
 PCI_SECTION_NAMES = {
     "1": "Install and Maintain Network Security Controls",
     "2": "Apply Secure Configurations",
@@ -331,6 +340,24 @@ FRAMEWORKS: dict[str, Framework] = {
         mapping=RHEL_MAPPING,
         unmapped=UNMAPPED_REASONS,
     ),
+    "cis-rocky9": Framework(
+        id="cis-rocky9",
+        title="CIS Rocky Linux 9 Benchmark",
+        version="v3.0.1",
+        sections=ROCKY9_SECTION_NAMES,
+        titles=ROCKY9_CONTROL_TITLES,
+        mapping=RHEL_MAPPING,
+        unmapped=UNMAPPED_REASONS,
+    ),
+    "cis-almalinux9": Framework(
+        id="cis-almalinux9",
+        title="CIS AlmaLinux OS 9 Benchmark",
+        version="v3.0.1",
+        sections=ALMALINUX9_SECTION_NAMES,
+        titles=ALMALINUX9_CONTROL_TITLES,
+        mapping=RHEL_MAPPING,
+        unmapped=UNMAPPED_REASONS,
+    ),
     "pci-dss4": Framework(
         id="pci-dss4",
         title="PCI-DSS",
@@ -378,7 +405,11 @@ def _detect_framework(os_string: str) -> tuple[str, bool]:
         if "trixie" in text or re.search(r"(?<!\d)13(?!\d)", text):
             return "cis-debian13", True
         return "cis-debian12", True
-    for marker in ("rhel", "red hat", "centos", "rocky", "alma", "oracle"):
+    if "rocky" in text:
+        return "cis-rocky9", True
+    if "alma" in text:
+        return "cis-almalinux9", True
+    for marker in ("rhel", "red hat", "centos", "oracle"):
         if marker in text:
             return "cis-rhel9", True
     if "ubuntu" in text:

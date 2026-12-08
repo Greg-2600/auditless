@@ -439,18 +439,23 @@ exposing it.
 
 Every check carries its Lynis-style test ID at runtime (`CHECK_TEST_IDS`
 registry in `auditless/test_ids.py` — attached by decorator, no manual
-patching), and each ID maps to controls across five frameworks
+patching), and each ID maps to controls across seven frameworks
 (`auditless/compliance.py`, best effort with direct/partial levels;
 out-of-scope checks are explicitly listed, never silent):
 
 - CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0
 - CIS Debian Linux 12 / 13 Benchmarks v1.0.0
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
+- CIS Rocky Linux 9 / AlmaLinux OS 9 Benchmarks v3.0.1
 - PCI-DSS v4.0 (focused overlay: firewall, auth, logging, integrity)
 
+Rocky Linux 9 and AlmaLinux OS 9 reuse the RHEL 9 control numbering,
+so their scores match the RHEL map while the catalog pins each
+benchmark's own title and version.
+
 Auto-detection reads the report's OS string: Debian 13 (`trixie` or
-13), then Debian 12, the RHEL family (`rhel`, `red hat`, `centos`,
-`rocky`, `alma`, `oracle`), then Ubuntu; unknown OS strings score
+13), then Debian 12, Rocky Linux 9, AlmaLinux OS 9, the RHEL family
+(`rhel`, `red hat`, `centos`, `oracle`), then Ubuntu; unknown OS strings score
 against Ubuntu 22.04, but the response marks the fallback explicitly
 (`detection.matched=false`, `detection.fallback=true`, with a reason)
 so an unrecognised distro is never silently presented as a match. Pass
