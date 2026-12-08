@@ -1,0 +1,16 @@
+# Compromised-host triage profile for Auditless (roadmap item 136).
+#
+# Conservative full scan: no checks are skipped. Rootkit and package
+# hygiene checks are enabled, and command timeouts are raised for busy
+# or degraded hosts. Lint before use:
+#   auditless profile lint examples/profiles/incident-response.yaml
+# See docs/IR_RUNBOOK.md for the evidence-capture workflow.
+
+name: incident-response
+description: Full compromised-host triage scan with deep checks enabled.
+enable_rootkit_scan: true
+enable_package_hygiene: true
+timeout: 15
+command_timeout: 120
+fim_max_age_days: 30
+tls_cert_warn_days: 30

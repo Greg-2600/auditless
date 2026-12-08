@@ -194,7 +194,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 133 — [P3] Helm chart + Kubernetes CronJob example for fleet scans. `ops` (effort: M)
 - [ ] 134 — [P3] Systemd unit + logrotate example for `--serve` on bare metal. `ops` (effort: S)
 - [ ] 135 — [P3] Backup/restore runbook tested quarterly in CI (restore into scratch volume, verify). `ops` (effort: M)
-- [ ] 136 — [P3] Incident-response runbook (`docs/IR_RUNBOOK.md`: compromised-host scan profile + evidence capture). `docs` (effort: M)
+- [x] 136 — [P3] Incident-response runbook (`docs/IR_RUNBOOK.md`: compromised-host scan profile + evidence capture). `docs` (effort: M) (done: `docs/IR_RUNBOOK.md` sequences volatile-evidence capture, the shipped `examples/profiles/incident-response.yaml` triage profile, provenance/hash recording, triage and handoff; a conformance test keeps the profile lint-clean and the workflow documented)
 - [ ] 137 — [P3] Scorecard remediation inbox-zero (keep score high; track deltas per release). `security` (effort: S)
 - [ ] 138 — [P3] Fuzz `verify-release` failure paths (bad digest, expired cert) with negative tests. `tests` (effort: M)
 - [ ] 139 — [P3] Release smoke matrix (amd64+arm64 boot test already — add `--serve` boot + one API call). `release` (effort: S)
