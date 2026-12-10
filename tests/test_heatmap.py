@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from auditless.heatmap import build_heatmap, build_host_tiles, build_issue_tiles
+from auditless.heatmap import (
+    _groups,
+    build_heatmap,
+    build_host_tiles,
+    build_issue_tiles,
+)
 
 
 def _report(index: int, checks: list[dict], failed: int = 0, warned: int = 0) -> dict:
@@ -111,6 +116,40 @@ def test_issue_tiles_aggregate_across_hosts_and_drop_passes():
     assert "STOR-6310" not in {t["id"] for g in groups for t in g["tiles"]}
 
 
+def test_issue_tiles_escalate_worst_status_and_recommendation():
+    latest = {
+        "a1": _report(50, [_check("FIRE-4512", "Network", "warn", "Firewall", "warn")]),
+        "a2": _report(50, [_check("FIRE-4512", "Network", "fail", "Firewall", "fail")]),
+    }
+    tile = build_issue_tiles(HOSTS, latest)[0]["tiles"][0]
+    # Fail outranks warn, so its guidance replaces the earlier warning text.
+    assert tile["meta"]["worst"] == "fail"
+    assert tile["meta"]["recommendation"] == "fail"
+    assert tile["color"] == "#c9372c"
+
+    latest["a2"] = _report(50, [_check("FIRE-4512", "Network", "fail", "Firewall")])
+    tile = build_issue_tiles(HOSTS, latest)[0]["tiles"][0]
+    # A worse status without guidance keeps the recommendation already set.
+    assert tile["meta"]["worst"] == "fail"
+    assert tile["meta"]["recommendation"] == "warn"
+
+
+def test_groups_skip_empty_groups_and_tiles_without_integer_values():
+    groups = _groups(
+        {
+            "empty": [],
+            "invalid": [{"value": "3", "label": "bad"}],
+            "valid": [
+                {"value": 1, "label": "small"},
+                {"value": 5, "label": "large"},
+            ],
+        }
+    )
+    assert [group["name"] for group in groups] == ["valid"]
+    assert groups[0]["value"] == 6
+    assert [tile["label"] for tile in groups[0]["tiles"]] == ["large", "small"]
+
+
 def test_issue_tiles_never_expose_raw_check_details():
     groups = build_issue_tiles(
         HOSTS, {"a1": _report(50, [_check("T-1", "Network", "fail")])}
@@ -133,6 +172,17 @@ def test_build_heatmap_response_shape_and_mode_validation():
     assert payload["generated_at"] > 0
     with pytest.raises(ValueError, match="mode must be"):
         build_heatmap(HOSTS, latest, "bogus")
+
+
+def test_build_heatmap_host_mode_uses_host_tiles():
+    payload = build_heatmap(HOSTS, {}, "host")
+    assert payload["mode"] == "host"
+    assert payload["total_hosts"] == 3
+    assert payload["total_tiles"] == 3
+    assert {group["name"] for group in payload["groups"]} == {
+        "192.168.1.0/24",
+        "10.0.0.0/24",
+    }
 
 
 def test_labels_are_bounded():

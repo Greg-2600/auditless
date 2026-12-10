@@ -1,0 +1,7 @@
+{
+  "auditless": {
+    "categories": ["Authentication"],
+    "fail_on_warn": false,
+    "min_index": 70
+  }
+}

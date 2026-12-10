@@ -559,13 +559,13 @@ def render_report(
     return "\n".join(lines)
 
 
-def render_report_json(
+def build_report_json(
     system: SystemInfo,
     checks: Iterable[CheckResult],
     ports: Iterable[PortStatus],
     detailed: DetailedSecurityInfo | None = None,
-) -> str:
-    """Render report as JSON for machine-readable output."""
+) -> dict[str, Any]:
+    """Build the machine-readable report payload as a dictionary."""
     checks_list = list(checks)
     ports_list = list(ports)
     ts = datetime.now(timezone.utc).isoformat()
@@ -666,4 +666,15 @@ def render_report_json(
         if detailed.unused_packages:
             report["detailed_findings"]["unused_packages"] = detailed.unused_packages
 
+    return report
+
+
+def render_report_json(
+    system: SystemInfo,
+    checks: Iterable[CheckResult],
+    ports: Iterable[PortStatus],
+    detailed: DetailedSecurityInfo | None = None,
+) -> str:
+    """Render report as JSON for machine-readable output."""
+    report = build_report_json(system, checks, ports, detailed)
     return json.dumps(report, indent=2, ensure_ascii=False)

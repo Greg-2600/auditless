@@ -81,8 +81,13 @@ class ApiClient:
             raise ApiError(exc.code, body) from exc
 
     def health(self) -> dict[str, Any]:
-        """Liveness probe (GET /healthz)."""
+        """Liveness and status probe (GET /healthz)."""
         result: dict[str, Any] = self._request("GET", "/healthz")
+        return result
+
+    def metrics(self) -> str:
+        """Prometheus text exposition of aggregate metrics (GET /metrics)."""
+        result: str = self._request("GET", "/metrics")
         return result
 
     def version(self) -> dict[str, Any]:
@@ -95,9 +100,35 @@ class ApiClient:
         result: dict[str, Any] = self._request("GET", "/openapi.json")
         return result
 
-    def list_scans(self) -> list[dict[str, Any]]:
-        """Recent scan jobs, newest first (GET /api/scans)."""
-        result: list[dict[str, Any]] = self._request("GET", "/api/scans")
+    def list_scans(
+        self,
+        host: str | None = None,
+        status: str | None = None,
+        since: str | float | None = None,
+        until: str | float | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Recent scan jobs, newest first (GET /api/scans).
+
+        Optional host substring, status, created-at range and paging.
+        """
+        params: dict[str, str] = {}
+        if host:
+            params["host"] = host
+        if status:
+            params["status"] = status
+        if since is not None:
+            params["since"] = str(since)
+        if until is not None:
+            params["until"] = str(until)
+        if limit is not None:
+            params["limit"] = str(limit)
+        if offset:
+            params["offset"] = str(offset)
+        result: list[dict[str, Any]] = self._request(
+            "GET", "/api/scans", params=params or None
+        )
         return result
 
     def start_scan(
@@ -195,9 +226,32 @@ class ApiClient:
         )
         return result
 
-    def list_hosts(self) -> list[dict[str, Any]]:
-        """Saved hosts, metadata only (GET /api/hosts)."""
-        result: list[dict[str, Any]] = self._request("GET", "/api/hosts")
+    def list_hosts(
+        self,
+        host: str | None = None,
+        since: str | float | None = None,
+        until: str | float | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Saved hosts, metadata only (GET /api/hosts).
+
+        Optional host substring, created-at range and paging.
+        """
+        params: dict[str, str] = {}
+        if host:
+            params["host"] = host
+        if since is not None:
+            params["since"] = str(since)
+        if until is not None:
+            params["until"] = str(until)
+        if limit is not None:
+            params["limit"] = str(limit)
+        if offset:
+            params["offset"] = str(offset)
+        result: list[dict[str, Any]] = self._request(
+            "GET", "/api/hosts", params=params or None
+        )
         return result
 
     def get_host(self, host_id: str) -> dict[str, Any]:
@@ -242,12 +296,32 @@ class ApiClient:
         return result
 
     def list_reports(
-        self, host_id: str | None = None, limit: int = 50
+        self,
+        host_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+        host: str | None = None,
+        since: str | float | None = None,
+        until: str | float | None = None,
     ) -> list[dict[str, Any]]:
-        """Persisted reports, newest first (GET /api/reports)."""
-        params = {"limit": str(limit)}
+        """Persisted reports, newest first (GET /api/reports).
+
+        Optional host_id/host, status, created-at range and paging.
+        """
+        params: dict[str, str] = {"limit": str(limit)}
+        if offset:
+            params["offset"] = str(offset)
         if host_id:
             params["host_id"] = host_id
+        if host:
+            params["host"] = host
+        if status:
+            params["status"] = status
+        if since is not None:
+            params["since"] = str(since)
+        if until is not None:
+            params["until"] = str(until)
         result: list[dict[str, Any]] = self._request(
             "GET", "/api/reports", params=params
         )
@@ -257,6 +331,18 @@ class ApiClient:
         """Full persisted report (GET /api/reports/{id})."""
         result: dict[str, Any] = self._request("GET", f"/api/reports/{report_id}")
         return result
+
+    def get_stored_report_rendered(
+        self,
+        report_id: str,
+        format: str = "json",  # pylint: disable=redefined-builtin
+    ) -> Any:
+        """Persisted report re-rendered as json, md or text (GET .../report)."""
+        return self._request(
+            "GET",
+            f"/api/reports/{report_id}/report",
+            params={"format": format},
+        )
 
     def delete_stored_report(self, report_id: str) -> dict[str, Any]:
         """Forget a persisted report (DELETE /api/reports/{id})."""
@@ -326,6 +412,14 @@ class ApiClient:
         result: list[dict[str, Any]] = self._request("GET", "/api/fleet")
         return result
 
+    def fleet_health(self, refresh: bool = False) -> list[dict[str, Any]]:
+        """SSH reachability and last seen per host (GET /api/fleet/health)."""
+        params = {"refresh": "true"} if refresh else None
+        result: list[dict[str, Any]] = self._request(
+            "GET", "/api/fleet/health", params=params
+        )
+        return result
+
     def heatmap(self, mode: str = "host") -> dict[str, Any]:
         """Treemap data for hosts or fleet-wide issues (GET /api/fleet/heatmap)."""
         result: dict[str, Any] = self._request(
@@ -380,6 +474,11 @@ class ApiClient:
         result: dict[str, Any] = self._request("GET", "/api/audit/verify")
         return result
 
+    def scheduler_status(self) -> dict[str, Any]:
+        """Scheduler queue health (GET /api/scheduler/status)."""
+        result: dict[str, Any] = self._request("GET", "/api/scheduler/status")
+        return result
+
     def migrate_secrets(self) -> dict[str, Any]:
         """Encrypt plaintext secrets in place (POST .../migrate-secrets)."""
         result: dict[str, Any] = self._request(
@@ -409,12 +508,22 @@ class ApiClient:
         return result
 
     def apply_remediation(
-        self, proposal_id: str, host_id: str, password: str = ""
+        self,
+        proposal_id: str,
+        host_id: str,
+        password: str = "",
+        confirmation: str = "",
     ) -> dict[str, Any]:
-        """Approve + execute a fix, then verify (POST .../apply)."""
+        """Approve + execute a fix, then verify (POST .../apply).
+
+        Dangerous fixes additionally require ``confirmation`` set to the
+        exact remediation id returned by the proposal.
+        """
         payload: dict[str, Any] = {"host_id": host_id}
         if password:
             payload["password"] = password
+        if confirmation:
+            payload["confirmation"] = confirmation
         result: dict[str, Any] = self._request(
             "POST", f"/api/remediations/{proposal_id}/apply", payload
         )
@@ -431,6 +540,30 @@ class ApiClient:
         """Control catalog (GET /api/compliance/controls)."""
         result: dict[str, Any] = self._request(
             "GET", "/api/compliance/controls", params={"framework": framework}
+        )
+        return result
+
+    def compliance_v1_frameworks(self) -> list[dict[str, Any]]:
+        """Pinned benchmark catalog (GET /api/compliance/v1/frameworks)."""
+        result: dict[str, Any] = self._request("GET", "/api/compliance/v1/frameworks")
+        frameworks: list[dict[str, Any]] = result["frameworks"]
+        return frameworks
+
+    def compliance_v1_controls(self, framework: str = "cis-ubuntu22") -> dict[str, Any]:
+        """Versioned control catalog (GET /api/compliance/v1/controls)."""
+        result: dict[str, Any] = self._request(
+            "GET", "/api/compliance/v1/controls", params={"framework": framework}
+        )
+        return result
+
+    def compliance_v1_host(
+        self, host_id: str, framework: str = "auto"
+    ) -> dict[str, Any]:
+        """Versioned host compliance score (GET /api/compliance/v1/hosts/{id})."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}",
+            params={"framework": framework},
         )
         return result
 

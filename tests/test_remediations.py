@@ -32,6 +32,61 @@ def test_catalog_has_five_safe_starting_fixes():
     assert all(r.id and r.title for r in REMEDIATIONS)
 
 
+def test_catalog_conforms_to_authoring_guide():
+    """Every fix documents risk, idempotence proof and its verify mapping."""
+    from auditless.test_ids import CHECK_TEST_IDS
+
+    known_ids = set(CHECK_TEST_IDS.values())
+    catalog_ids = [entry.id for entry in REMEDIATIONS]
+    assert len(catalog_ids) == len(set(catalog_ids))
+    for entry in REMEDIATIONS:
+        assert entry.risk in {"safe", "service"}, entry.id
+        assert entry.title.strip(), entry.id
+        assert entry.description.strip(), entry.id
+        assert entry.preconditions.strip(), entry.id
+        assert entry.idempotence.strip(), entry.id
+        assert entry.test_ids, entry.id
+        assert set(entry.test_ids) <= known_ids, entry.id
+        assert entry.match_item.strip(), entry.id
+        assert entry.script, entry.id
+
+
+def test_service_fixes_reload_only_declared_services():
+    """Service fixes declare every touched service and never restart."""
+    import re
+
+    service_fixes = [entry for entry in REMEDIATIONS if entry.risk == "service"]
+    assert service_fixes
+    for entry in service_fixes:
+        assert entry.services, entry.id
+        joined = "\n".join(entry.script)
+        assert "restart" not in joined.lower(), entry.id
+        systemctl = set(re.findall(r"\bsystemctl\s+reload\s+([\w@.-]+)", joined))
+        legacy = set(re.findall(r"\bservice\s+([\w@.-]+)\s+reload", joined))
+        assert systemctl | legacy, entry.id
+        assert systemctl | legacy <= set(entry.services), entry.id
+        assert set(entry.services) <= systemctl | legacy, entry.id
+        for line in entry.script:
+            if "systemctl reload" in line and "service " in line:
+                assert line.index("systemctl reload") < line.index("service "), entry.id
+
+    for entry in REMEDIATIONS:
+        if entry.risk == "safe":
+            assert not entry.services, entry.id
+
+
+def test_authoring_guide_documents_reload_discipline():
+    """The guide tells authors to declare services, reload, and never restart."""
+    from pathlib import Path
+
+    guide = (
+        Path(__file__).resolve().parent.parent / "docs" / "REMEDIATION_AUTHORING.md"
+    ).read_text(encoding="utf-8")
+    assert "services" in guide
+    assert "systemctl reload" in guide
+    assert "never restart" in guide
+
+
 def test_match_is_case_insensitive():
     entry = Remediation(
         id="x",
@@ -48,6 +103,52 @@ def test_match_is_case_insensitive():
     assert entry.matches("OTHER-1", "PasswordAuthentication") is False
 
 
+def test_propose_flags_dangerous_fix(monkeypatch):
+    """Dangerous scripts carry a typed-confirmation requirement."""
+    dangerous = Remediation(
+        id="danger-wipe",
+        title="Dangerous test fix",
+        risk="service",
+        description="Exercises the guardrail only.",
+        preconditions="None.",
+        test_ids=["TEST-0001"],
+        match_item="Dangerous",
+        script=["sudo rm -rf /var/tmp/auditless-test"],
+    )
+    monkeypatch.setattr("auditless.remediations.REMEDIATIONS", [dangerous])
+    proposals = propose_for_report(_report(("TEST-0001", "Dangerous", "fail")))
+    assert proposals[0]["requires_confirmation"] is True
+    assert proposals[0]["dangerous_patterns"] == ["recursive delete"]
+
+
+def test_apply_rejects_unconfirmed_dangerous_proposal(client):
+    """The API refuses to run a dangerous fix without the exact typed id."""
+    from auditless import dashboard as dash
+
+    proposal_id = "danger-proposal-1"
+    dash._proposals[proposal_id] = {
+        "script": ["true"],
+        "remediation_id": "danger-wipe",
+        "requires_confirmation": True,
+    }
+    try:
+        with pytest.raises(ApiError) as exc_info:
+            client.apply_remediation(proposal_id, "missing")
+        assert exc_info.value.status == 400
+        assert "requires typed confirmation: danger-wipe" in exc_info.value.body
+
+        with pytest.raises(ApiError) as exc_info:
+            client.apply_remediation(proposal_id, "missing", confirmation="wrong")
+        assert exc_info.value.status == 400
+
+        # The correct id clears the guard, then the unknown host is reported.
+        with pytest.raises(ApiError) as exc_info:
+            client.apply_remediation(proposal_id, "missing", confirmation="danger-wipe")
+        assert exc_info.value.status == 404
+    finally:
+        dash._proposals.pop(proposal_id, None)
+
+
 def test_propose_skips_passing_checks():
     proposals = propose_for_report(
         _report(
@@ -61,6 +162,7 @@ def test_propose_skips_passing_checks():
     ]
     assert proposals[0]["script"][0].startswith("sudo -S cp -n")
     assert proposals[0]["risk"] == "service"
+    assert proposals[0]["services"] == ["sshd", "ssh"]
 
 
 def test_propose_unknown_report_states(client):
@@ -76,6 +178,7 @@ def test_catalog_endpoint_lists_scripts(client):
     assert len(catalog) == 5
     by_id = {c["id"]: c for c in catalog}
     assert "sshd -t" in " ".join(by_id["ssh-password-auth"]["script"])
+    assert by_id["ssh-password-auth"]["services"] == ["sshd", "ssh"]
 
 
 def test_propose_and_apply_flow(client, monkeypatch):
@@ -98,6 +201,17 @@ def test_propose_and_apply_flow(client, monkeypatch):
     usb = next(p for p in proposals if p["remediation_id"] == "usb-storage")
     assert "sudo -S sh -c" in usb["script"][0]
     assert "install usb-storage /bin/true" in usb["script"][0]
+
+    propose_events = [
+        (row["action"], row["target_id"], row["detail"])
+        for row in dash.get_store().list_audit(limit=50)
+    ]
+    for proposal in proposals:
+        assert (
+            "remediation.propose",
+            proposal["proposal_id"],
+            proposal["remediation_id"],
+        ) in propose_events
 
     host = client.create_host("apply-target", "10.9.9.9", "root", auth="password")
     commands = []
@@ -129,6 +243,28 @@ def test_propose_and_apply_flow(client, monkeypatch):
     assert commands == usb["script"]
     assert result["results"][0]["exit_code"] == 0
     assert result["verification_job_id"]
+    client.wait_for(result["verification_job_id"])
+
+    events = [
+        (row["action"], row["target_id"], row["detail"])
+        for row in dash.get_store().list_audit(limit=50)
+    ]
+    assert (
+        "remediation.approve",
+        usb["proposal_id"],
+        usb["remediation_id"],
+    ) in events
+    assert (
+        "remediation.apply",
+        usb["proposal_id"],
+        usb["remediation_id"],
+    ) in events
+    assert (
+        "remediation.verify",
+        usb["proposal_id"],
+        result["verification_job_id"],
+    ) in events
+    assert dash.get_store().verify_audit()["ok"] is True
 
     with pytest.raises(ApiError) as exc_info:
         client.apply_remediation("missing", host["id"], password="x")

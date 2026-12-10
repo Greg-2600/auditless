@@ -19,6 +19,7 @@ CHECK_TEST_IDS: dict[str, str] = {
     "check_ssh_config": "SSH-7408",
     "check_firewall": "FIRE-4512",
     "check_time_sync": "TIME-3104",
+    "check_time_sync_extended": "TIME-3105",
     "check_accounts": "AUTH-9234",
     "check_auth_failures": "AUTH-9252",
     "check_root_logins": "AUTH-9262",
@@ -69,6 +70,11 @@ CHECK_TEST_IDS: dict[str, str] = {
     "check_dns_configuration": "NAME-4016",
     "check_sudoers_d_auditing": "AUTH-9341",
     "check_pam_faillock": "AUTH-9350",
+    # Container module (checks_container.py)
+    "check_container_runtime_socket_exposure": "CONT-8107",
+    "check_kubelet_cis_lite": "CONT-8108",
+    # Local TLS certificate module (checks_tls.py)
+    "check_tls_certificate_expiry": "TLS-4500",
     # Accounting & audit module (checks_audit.py)
     "check_process_accounting": "ACCT-5000",
     "check_auditd_service": "ACCT-5001",
@@ -85,6 +91,7 @@ CHECK_TEST_IDS: dict[str, str] = {
     "check_home_nosuid": "FS-3012",
     "check_var_permissions": "FS-3013",
     "check_filesystem_integrity_tools": "FS-3014",
+    "check_privileged_writable_triage": "FILE-7525",
     # Database module (checks_database.py)
     "check_mysql_presence": "DBS-1000",
     "check_mysql_root_password": "DBS-1001",
@@ -92,6 +99,7 @@ CHECK_TEST_IDS: dict[str, str] = {
     "check_mysql_remote_root": "DBS-1003",
     "check_postgresql_security": "DBS-1004",
     "check_mongodb_authentication": "DBS-1005",
+    "check_datastore_auth": "DBS-1008",
     "check_database_service_hardening": "DBS-1006",
     "check_database_backup_configuration": "DBS-1007",
     # Package module (checks_packages.py)

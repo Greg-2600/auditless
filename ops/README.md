@@ -74,3 +74,24 @@ Check results via the API:
 curl -s http://127.0.0.1:8080/api/fleet | python3 -m json.tool
 curl -s 'http://127.0.0.1:8080/api/fleet/heatmap?mode=issue' | python3 -m json.tool
 ```
+
+## Bare-metal systemd service
+
+`ops/auditless.service` is a hardened example unit for running
+`python -m auditless --serve` as the unprivileged `auditless` user. It
+keeps data in `/var/lib/auditless` and logs in `/var/log/auditless`;
+systemd creates both directories. Optional settings such as
+`AUDITLESS_TOKEN`, `AUDITLESS_MASTER_KEY` and `AUDITLESS_WEBHOOK_SECRET`
+belong in `/etc/auditless/auditless.env` (mode 0600, never committed).
+
+```bash
+sudo useradd --system --home /opt/auditless \
+  --shell /usr/sbin/nologin auditless
+sudo cp ops/auditless.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now auditless
+```
+
+`ops/auditless.logrotate` rotates the service log and can be installed as
+`/etc/logrotate.d/auditless`. Uvicorn keeps the log file open, so the
+example uses `copytruncate` rather than a reopen signal.

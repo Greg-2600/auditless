@@ -2,15 +2,22 @@
 
 import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from auditless.config import (
+    DEFAULT_FIM_MAX_AGE_DAYS,
+    DEFAULT_TLS_CERT_WARN_DAYS,
+    MAX_FIM_MAX_AGE_DAYS,
+    MAX_TLS_CERT_WARN_DAYS,
     ScanProfile,
     get_config_dirs,
     get_default_profile_paths,
     load_profile_auto,
     merge_cli_test_filters,
+    normalize_fim_max_age_days,
+    normalize_tls_cert_warn_days,
     parse_test_id_list,
 )
 
@@ -91,6 +98,103 @@ def test_list_profiles_uses_shared_dirs(
     assert found["old"]["source"] == "profiles-dir"
 
 
+def test_default_fim_max_age_days() -> None:
+    """Profiles keep the historical 90-day FIM threshold by default."""
+    assert ScanProfile().fim_max_age_days == DEFAULT_FIM_MAX_AGE_DAYS == 90
+
+
+def test_load_profile_custom_fim_max_age_days(tmp_path: Path) -> None:
+    """A profile can tune the FIM database-age threshold."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "fim.yaml"
+    profile.write_text("name: fim\nfim_max_age_days: 30\n", encoding="utf-8")
+    assert load_profile(profile).fim_max_age_days == 30
+
+
+def test_load_profile_bad_fim_max_age_days_falls_back(tmp_path: Path) -> None:
+    """Invalid YAML values never crash profile loading."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "fim.yaml"
+    profile.write_text("name: fim\nfim_max_age_days: soon\n", encoding="utf-8")
+    assert load_profile(profile).fim_max_age_days == 90
+
+
+@pytest.mark.parametrize(
+    "bad", [0, -1, MAX_FIM_MAX_AGE_DAYS + 1, 30.0, "30", True, None]
+)
+def test_normalize_fim_max_age_days_rejects_bad_input(bad: object) -> None:
+    """Only positive ints within the sane bound are accepted."""
+    assert normalize_fim_max_age_days(bad) == 90
+    assert normalize_fim_max_age_days(MAX_FIM_MAX_AGE_DAYS) == MAX_FIM_MAX_AGE_DAYS
+
+
+def test_lint_fim_max_age_days_range() -> None:
+    """Profile linting flags out-of-range thresholds, not valid ones."""
+    from auditless.config import lint_profile
+
+    assert lint_profile({"fim_max_age_days": 30}) == ([], [])
+    for bad in (0, -1, MAX_FIM_MAX_AGE_DAYS + 1, "soon"):
+        errors, _ = lint_profile({"fim_max_age_days": bad})
+        assert any("fim_max_age_days" in error for error in errors)
+
+
+def test_default_tls_cert_warn_days() -> None:
+    """Profiles keep a 30-day TLS certificate warning window by default."""
+    assert ScanProfile().tls_cert_warn_days == DEFAULT_TLS_CERT_WARN_DAYS == 30
+
+
+def test_load_profile_custom_tls_cert_warn_days(tmp_path: Path) -> None:
+    """A profile can tune the TLS certificate expiry warning threshold."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "tls.yaml"
+    profile.write_text("name: tls\ntls_cert_warn_days: 45\n", encoding="utf-8")
+    assert load_profile(profile).tls_cert_warn_days == 45
+
+
+def test_load_profile_bad_tls_cert_warn_days_falls_back(tmp_path: Path) -> None:
+    """Invalid YAML values never crash profile loading."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "tls.yaml"
+    profile.write_text("name: tls\ntls_cert_warn_days: soon\n", encoding="utf-8")
+    assert load_profile(profile).tls_cert_warn_days == 30
+
+
+@pytest.mark.parametrize(
+    "bad", [0, -1, MAX_TLS_CERT_WARN_DAYS + 1, 30.0, "30", True, None]
+)
+def test_normalize_tls_cert_warn_days_rejects_bad_input(bad: object) -> None:
+    """Only positive ints within the sane bound are accepted."""
+    assert normalize_tls_cert_warn_days(bad) == 30
+    assert (
+        normalize_tls_cert_warn_days(MAX_TLS_CERT_WARN_DAYS) == MAX_TLS_CERT_WARN_DAYS
+    )
+
+
+def test_lint_tls_cert_warn_days_range() -> None:
+    """Profile linting flags out-of-range TLS thresholds, not valid ones."""
+    from auditless.config import lint_profile
+
+    assert lint_profile({"tls_cert_warn_days": 30}) == ([], [])
+    for bad in (0, -1, MAX_TLS_CERT_WARN_DAYS + 1, "soon"):
+        errors, _ = lint_profile({"tls_cert_warn_days": bad})
+        assert any("tls_cert_warn_days" in error for error in errors)
+
+
+def test_lint_accepts_tls_cert_expiry_id() -> None:
+    """The local service certificate check is usable in profiles."""
+    from auditless.config import lint_profile
+
+    errors, warnings = lint_profile(
+        {"skip_tests": ["TLS-4500"], "only_tests": ["TLS-4500"]}
+    )
+    assert not any("TLS-4500" in e and "unknown" in e for e in errors)
+    assert any("skip wins" in w for w in warnings)
+
+
 def test_parse_test_id_list() -> None:
     """Comma-separated IDs parse with whitespace tolerance."""
     assert parse_test_id_list(None) == set()
@@ -167,6 +271,39 @@ def test_lint_unknown_ids_suggest(tmp_path: Path) -> None:
     assert any("'NOPE-0'" in e and "did you mean" not in e for e in errors)
 
 
+def test_lint_accepts_time_sync_extended_id() -> None:
+    """The extended time sync check is usable in profiles."""
+    from auditless.config import lint_profile
+
+    errors, warnings = lint_profile(
+        {"skip_tests": ["TIME-3105"], "only_tests": ["TIME-3105"]}
+    )
+    assert not any("TIME-3105" in e and "unknown" in e for e in errors)
+    assert any("skip wins" in w for w in warnings)
+
+
+def test_lint_accepts_container_runtime_socket_id() -> None:
+    """The new runtime socket check is usable in profiles."""
+    from auditless.config import lint_profile
+
+    errors, warnings = lint_profile(
+        {"skip_tests": ["CONT-8107"], "only_tests": ["CONT-8107"]}
+    )
+    assert not any("CONT-8107" in e and "unknown" in e for e in errors)
+    assert any("skip wins" in w for w in warnings)
+
+
+def test_lint_accepts_datastore_auth_id() -> None:
+    """The datastore bind/auth check is usable in profiles."""
+    from auditless.config import lint_profile
+
+    errors, warnings = lint_profile(
+        {"skip_tests": ["DBS-1008"], "only_tests": ["DBS-1008"]}
+    )
+    assert not any("DBS-1008" in e and "unknown" in e for e in errors)
+    assert any("skip wins" in w for w in warnings)
+
+
 def _warnings_for_overlap() -> list:
     """Overlap warning helper sharing the overlap fixture profile."""
     from auditless.config import lint_profile
@@ -208,3 +345,123 @@ def test_profile_lint_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["profile", "bogus"])
     assert exc_info.value.code == 2
+
+
+def test_load_profile_empty_file_uses_defaults(tmp_path: Path) -> None:
+    """An empty YAML document loads as the default profile."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "empty.yaml"
+    profile.write_text("", encoding="utf-8")
+    assert load_profile(profile) == ScanProfile()
+
+
+def test_load_profile_auto_skips_invalid_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken candidate is skipped so a later valid profile can load."""
+    _isolate(tmp_path, monkeypatch)
+    (tmp_path / "auditless.yaml").write_text("name: [broken\n", encoding="utf-8")
+    _write(tmp_path / ".auditless.yaml", "fallback")
+    profile = load_profile_auto()
+    assert profile is not None
+    assert profile.name == "fallback"
+
+
+def test_should_skip_test_without_profile() -> None:
+    """No profile means nothing is filtered out."""
+    from auditless.config import should_skip_test
+
+    assert should_skip_test("AUTH-9328", "Authentication", None) is False
+
+
+def test_lint_profile_requires_mapping() -> None:
+    """Non-mapping YAML documents are rejected with a clear error."""
+    from auditless.config import lint_profile
+
+    assert lint_profile(["not", "a", "mapping"]) == (
+        ["profile must be a mapping of settings"],
+        [],
+    )
+
+
+def test_lint_rejects_non_string_list_entries() -> None:
+    """List fields must contain strings, including skip_categories."""
+    from auditless.config import lint_profile
+
+    errors, _ = lint_profile(
+        {
+            "skip_tests": [123],
+            "only_tests": [None],
+            "skip_categories": [42],
+        }
+    )
+    assert "'skip_tests' entries must be strings" in errors
+    assert "'only_tests' entries must be strings" in errors
+    assert "'skip_categories' entries must be strings" in errors
+
+
+def test_lint_profile_file_empty_document(tmp_path: Path) -> None:
+    """An empty profile file is valid and produces no findings."""
+    from auditless.config import lint_profile_file
+
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("", encoding="utf-8")
+    assert lint_profile_file(empty) == ([], [])
+
+
+def test_config_import_without_pyyaml(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed optional import leaves profile support disabled, not broken."""
+    import builtins
+    import importlib.util
+    import sys
+
+    from auditless import config
+
+    real_import = builtins.__import__
+
+    def blocked_import(
+        name: str,
+        globals: Any = None,
+        locals: Any = None,
+        fromlist: Any = (),
+        level: int = 0,
+    ) -> Any:
+        if name == "yaml":
+            raise ImportError("simulated missing PyYAML")
+        return real_import(name, globals, locals, fromlist, level)
+
+    probe_name = "auditless._config_without_pyyaml_probe"
+    spec = importlib.util.spec_from_file_location(probe_name, Path(config.__file__))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[probe_name] = module
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(probe_name, None)
+
+    assert module.YAML_AVAILABLE is False
+    with pytest.raises(ImportError, match="PyYAML is required"):
+        module.load_profile("profile.yaml")
+
+
+def test_pyyaml_missing_behaviour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without PyYAML, loaders fail clearly and lint reports a requirement."""
+    import auditless.config as config
+
+    monkeypatch.setattr(config, "YAML_AVAILABLE", False)
+    with pytest.raises(ImportError, match="PyYAML is required"):
+        config.load_profile(tmp_path / "profile.yaml")
+    with pytest.raises(ImportError, match="PyYAML is required"):
+        config.create_default_profile(tmp_path / "profile.yaml")
+    assert config.load_profile_auto() is None
+    existing = tmp_path / "profile.yaml"
+    existing.write_text("name: x\n", encoding="utf-8")
+    assert config.lint_profile_file(existing) == (
+        ["PyYAML is required for profile support"],
+        [],
+    )

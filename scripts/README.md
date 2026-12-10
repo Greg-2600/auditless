@@ -86,3 +86,20 @@ For contribution guidelines, see [../.github/CONTRIBUTING.md](../.github/CONTRIB
 
 **Note:** These scripts are development tools and are not required for normal operation of Auditless.
 
+## Policy gate
+
+`policy_gate.py` fails a pipeline on findings in an archived JSON report.
+It is stdlib only; the OPA/Rego equivalent is in `examples/opa/`.
+
+```bash
+# Gate every category
+python scripts/policy_gate.py report.json
+
+# Gate one category and require a minimum hardening index
+python scripts/policy_gate.py report.json \
+  --fail-on-category Authentication --min-index 70
+```
+
+Exit codes are `0` (passed), `1` (violations), and `2` (bad input).
+See [policy gates](../docs/POLICY_GATE.md) for the OPA example and
+pipeline wiring.

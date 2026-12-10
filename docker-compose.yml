@@ -12,8 +12,12 @@ services:
     # Bind explicitly: the packaged image ignores AUDITLESS_HOST and binds
     # 127.0.0.1 by default, which breaks Docker Desktop's port forwarder.
     command: ["--serve", "--serve-host", "0.0.0.0", "--serve-port", "8080"]
+    # AUDITLESS_BIND is the *host* address the port is published on
+    # (default 127.0.0.1, host loopback only). Set AUDITLESS_BIND=0.0.0.0
+    # to publish on all host interfaces for LAN access. Not to be confused
+    # with AUDITLESS_HOST, which controls the bind *inside* the container.
     ports:
-      - "127.0.0.1:${AUDITLESS_PORT:-8080}:8080"
+      - "${AUDITLESS_BIND:-127.0.0.1}:${AUDITLESS_PORT:-8080}:8080"
     environment:
       - PYTHONUNBUFFERED=1
       - AUDITLESS_DATA_DIR=/app/data
@@ -40,9 +44,9 @@ services:
       timeout: 10s
       retries: 3
 
-  # One-shot CLI scans (no persistence needed):
-  #   docker compose run --rm --no-deps auditless \
-  #     192.168.1.100 admin password --format md --output /reports/scan.md
+# One-shot CLI scans (no persistence needed):
+#   docker compose run --rm --no-deps auditless \
+#     192.168.1.100 admin password --format md --output /reports/scan.md
 
 volumes:
   auditless-data:

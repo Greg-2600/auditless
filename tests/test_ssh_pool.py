@@ -4,6 +4,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -90,6 +91,20 @@ def _acquire(pool: SessionPool, key: PoolKey) -> FakeSession:
     return cast("FakeSession", pool.acquire(key, lambda: _connect(pool)))
 
 
+def test_is_healthy_requires_connected_active_transport() -> None:
+    """Unconnected, transport-less, and inactive sessions are unhealthy."""
+    session = SSHSession("h", "u", "")
+    assert session.is_healthy() is False
+
+    client = Mock()
+    client.get_transport.return_value = None
+    session._client = client
+    assert session.is_healthy() is False
+
+    client.get_transport.return_value = FakeTransport(alive=False)
+    assert session.is_healthy() is False
+
+
 def test_reuses_healthy_session(pool: SessionPool) -> None:
     """Release + re-acquire returns the same object without redialing."""
     key = _key(pool)
@@ -112,6 +127,47 @@ def test_discards_unhealthy_session(pool: SessionPool) -> None:
     second = _acquire(pool, key)
     assert second is not first
     assert FakeSession.connects == 2
+
+
+def test_take_closes_session_that_died_while_idle(pool: SessionPool) -> None:
+    """A parked session that dies later is closed at take time."""
+    key = _key(pool)
+    first = _acquire(pool, key)
+    pool.release(key, first)
+    assert pool.idle_count() == 1
+    first.dead = True
+    second = _acquire(pool, key)
+    assert first.closed
+    assert second is not first
+    assert FakeSession.connects == 2
+
+
+def test_drain_suppresses_close_errors(pool: SessionPool) -> None:
+    """Shutdown keeps draining even when one close raises."""
+    key = _key(pool)
+    first = _acquire(pool, key)
+    pool.release(key, first)
+
+    def explode() -> None:
+        raise RuntimeError("close failed (test)")
+
+    first.close = explode  # type: ignore[method-assign]
+    pool.drain()
+    assert pool.idle_count() == 0
+
+
+def test_invalidate_suppresses_close_errors(pool: SessionPool) -> None:
+    """Invalidation closes others and suppresses individual close errors."""
+    key = _key(pool)
+    first = _acquire(pool, key)
+    pool.release(key, first)
+
+    def explode() -> None:
+        raise RuntimeError("close failed (test)")
+
+    first.close = explode  # type: ignore[method-assign]
+    assert pool.invalidate("host-1") == 1
+    assert pool.idle_count() == 0
 
 
 def test_expired_session_reconnects() -> None:
@@ -138,6 +194,40 @@ def test_exception_closes_without_parking(
         with pooled_session("h", "u", "pw", pool=pool) as session:
             assert isinstance(session, FakeSession)
             held.append(session)
+            raise RuntimeError("boom")
+    assert held and held[0].closed
+    assert pool.idle_count() == 0
+
+
+def test_pooled_session_parks_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clean block returns the session to the pool for reuse."""
+    monkeypatch.setattr(ssh_client, "SSHSession", FakeSession)
+    pool = SessionPool()
+    held: list[FakeSession] = []
+    with pooled_session("h", "u", "pw", pool=pool) as session:
+        assert isinstance(session, FakeSession)
+        held.append(session)
+    assert held and not held[0].closed
+    assert pool.idle_count() == 1
+
+
+def test_pooled_session_suppresses_close_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing close never masks the original block exception."""
+    monkeypatch.setattr(ssh_client, "SSHSession", FakeSession)
+    pool = SessionPool()
+    held: list[FakeSession] = []
+
+    def explode() -> None:
+        held[0].closed = True
+        raise RuntimeError("close failed (test)")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with pooled_session("h", "u", "pw", pool=pool) as session:
+            assert isinstance(session, FakeSession)
+            held.append(session)
+            session.close = explode  # type: ignore[method-assign]
             raise RuntimeError("boom")
     assert held and held[0].closed
     assert pool.idle_count() == 0
