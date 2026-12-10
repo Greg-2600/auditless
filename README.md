@@ -316,6 +316,9 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   uptime, and in-memory scan queue depth (queued + running jobs)
 - `GET /metrics` returns Prometheus text gauges: stored report counts
   (total and by status), hardening index, scan durations, and queue depth
+- `docs/OBSERVABILITY.md` includes a ready-to-import Grafana dashboard
+  (`examples/grafana/auditless-dashboard.json`) plus ELK/ECS and Splunk
+  field mappings for audit records and scan reports
 - The SSH password is write-only: in server memory for the run only —
   never stored, logged, or returned by the API. The dashboard binds to
   localhost; do not expose it to untrusted networks without authentication
