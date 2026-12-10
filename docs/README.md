@@ -53,3 +53,9 @@ The generated check-to-fix matrix lives in
 Fix application and privileged scan probes should use the least privilege
 that works. See [SUDO_SCOPING.md](SUDO_SCOPING.md) for the interactive
 default and the scoped example in `examples/sudoers/auditless`.
+
+## Incident response
+
+Compromised-host triage and evidence capture live in
+[IR_RUNBOOK.md](IR_RUNBOOK.md); the matching scan profile is
+`examples/profiles/incident-response.yaml`.
