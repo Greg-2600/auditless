@@ -161,7 +161,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 105 — [P3] CI machine-readable outputs: SARIF (`--format sarif`) for code-scanning ingestion + JUnit XML for test-tab ingestion. `reports` (effort: M) (done: `--format sarif` emits valid SARIF 2.1.0 with test IDs, severity levels, fingerprints and rules for all checks, while `--format junit` maps fail/warn/unknown to failure/pass-with-output/skipped; both stay offline and redaction-aware)
 - [ ] 106 — [P3] CycloneDX + SPDX report artifacts alongside existing SBOM attestation. `reports` (effort: S)
 - [x] 107 — [P3] Prometheus metrics endpoint (`/metrics`: scans, scores, durations). `api` (effort: S) (done: guarded Prometheus text exposition with report counts by status, hardening-index and scan-duration aggregates, and in-memory queue depth; only aggregate values are exposed, never hostnames or payloads)
-- [ ] 108 — [P3] Grafana dashboard JSON + ELK/Splunk field mapping docs. `integrations` (effort: M)
+- [x] 108 — [P3] Grafana dashboard JSON + ELK/Splunk field mapping docs. `integrations` (effort: M) (done: `examples/grafana/auditless-dashboard.json` imports as a five-panel Grafana 10 dashboard over the aggregate `/metrics` gauges, and `docs/OBSERVABILITY.md` maps audit records and scan reports to Elastic ECS and Splunk CIM fields with guarded-scrape guidance)
 - [ ] 109 — [P3] Slack/Teams/PagerDuty notifiers in addition to generic webhook. `integrations` (effort: M)
 - [ ] 110 — [P3] Jira/ServiceNow auto-ticketing for failed criticals (dedupe by test-ID + host). `integrations` (effort: M)
 - [ ] 111 — [P3] CI components pack: GitHub Action (`auditless-scan@v1`) + GitLab component + Jenkins shared library + Azure DevOps task. `integrations` (effort: L)
