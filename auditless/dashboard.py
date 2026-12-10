@@ -34,20 +34,84 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi import Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, SecretStr
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .discovery import parse_network, probe_hosts
+from .fastapi_app import build_fastapi
 from .heatmap import build_heatmap
 from .store import Store
 
 MAX_JOBS = 50
+MAX_REPORT_PAGE = 200
+MAX_HOST_PAGE = 500
+MAX_AUDIT_PAGE = 1000
+SCAN_STATUSES = {"queued", "running", "done", "error"}
+REPORT_STATUSES = {"done", "error"}
+HEALTH_CACHE_TTL = 60.0
+HEALTH_PROBE_TIMEOUT = 1.0
+HEALTH_PROBE_CONCURRENCY = 16
 
 _auth_scheme = HTTPBearer(auto_error=False)
+
+
+def _parse_time_param(value: str | None, name: str) -> float | None:
+    """Parse an epoch-seconds or ISO-8601 query timestamp (UTC if naive)."""
+    if value is None or value == "":
+        return None
+    import math
+    from datetime import datetime, timezone
+
+    try:
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError(value)
+        return parsed
+    except ValueError:
+        pass
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{name} must be epoch seconds or ISO-8601",
+        ) from exc
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def _time_range(
+    since: str | None, until: str | None
+) -> tuple[float | None, float | None]:
+    """Parse a since/until pair and reject inverted ranges."""
+    start = _parse_time_param(since, "since")
+    end = _parse_time_param(until, "until")
+    if start is not None and end is not None and start > end:
+        raise HTTPException(status_code=400, detail="since must not be after until")
+    return start, end
+
+
+def _status_filter(status: str | None, allowed: set[str]) -> str | None:
+    """Validate a status filter (empty means no filter)."""
+    if status is None or status == "":
+        return None
+    if status not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"status must be one of: {', '.join(sorted(allowed))}",
+        )
+    return status
 
 
 def require_token(
@@ -132,6 +196,11 @@ _rate_guarded = [Depends(require_token), Depends(enforce_rate_limit)]
 _jobs: dict[str, "ScanJob"] = {}
 _jobs_order: list[str] = []
 _jobs_lock = threading.Lock()
+_STARTED_AT = time.time()
+
+# Process-local SSH reachability cache: (hostname, port) -> (checked_at, online).
+_health_cache: dict[tuple[str, int], tuple[float, bool]] = {}
+_health_lock = threading.Lock()
 
 _proposals: dict[str, dict] = {}
 _proposals_lock = threading.Lock()
@@ -148,10 +217,12 @@ def get_store() -> Store:
 
 
 def reset_store() -> None:
-    """Drop the cached store (tests point at isolated dirs)."""
+    """Drop the cached store and health cache (tests isolate them)."""
     global _STORE
     _STORE = None
     clear_rate_limit()
+    with _health_lock:
+        _health_cache.clear()
 
 
 MAX_JOB_LOG_CHARS = 65536
@@ -366,7 +437,7 @@ class ScheduleCreate(BaseModel):
     )
     notify_on: str = Field(
         default="regression",
-        description="One of regression, threshold, always, never.",
+        description="One of regression, threshold, always, never, digest.",
     )
     min_index: int | None = Field(
         default=None, description="Breach threshold for threshold policy."
@@ -881,6 +952,27 @@ def delete_job(job_id: str) -> bool:
         return True
 
 
+def _queue_depth() -> int:
+    """Count scan jobs waiting or running (in-memory queue depth)."""
+    with _jobs_lock:
+        return sum(
+            1
+            for job_id in _jobs_order
+            if job_id in _jobs and _jobs[job_id].status in {"queued", "running"}
+        )
+
+
+def _prom_number(value: float) -> str:
+    """Render a finite number in Prometheus text format without noise."""
+    rendered = f"{float(value):.6f}".rstrip("0").rstrip(".")
+    return rendered or "0"
+
+
+def _prom_label(value: str) -> str:
+    """Escape a Prometheus label value (backslash, quote, newline)."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
 def get_version_info() -> dict:
     """Scanner + API version metadata."""
     import platform
@@ -1018,7 +1110,11 @@ INDEX_HTML = """<!DOCTYPE html>
 <link rel="icon" href="data:,">
 <style>
 :root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--txt:#e6edf3;--dim:#8b949e;
---grn:#3fb950;--yel:#d29922;--red:#f85149;--acc:#58a6ff}
+--grn:#3fb950;--yel:#d29922;--red:#f85149;--acc:#58a6ff;
+--surface:#0d1117;--heat:#11161d}
+:root[data-theme="light"]{--bg:#f6f8fa;--panel:#fff;--line:#d0d7de;--txt:#1f2328;
+--dim:#57606a;--grn:#1a7f37;--yel:#9a6700;--red:#cf222e;--acc:#0969da;
+--surface:#fff;--heat:#f6f8fa}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--txt);
 font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;padding:24px}
 .wrap{max-width:1080px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}
@@ -1026,7 +1122,7 @@ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;padd
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;
 padding:16px;margin-bottom:16px}
 label{font-size:12px;color:var(--dim);display:block;margin:8px 0 4px}
-input,select{background:#0d1117;border:1px solid var(--line);color:var(--txt);
+input,select{background:var(--surface);border:1px solid var(--line);color:var(--txt);
 border-radius:6px;padding:8px;width:100%}
 .row{display:grid;grid-template-columns:1fr 1fr 1fr 120px;gap:12px}
 .opts{display:flex;gap:16px;margin-top:10px;font-size:13px;color:var(--dim)}
@@ -1045,15 +1141,15 @@ th{color:var(--dim);font-weight:600}.pass{color:var(--grn)}.warn{color:var(--yel
 .err{color:var(--red)}.note{font-size:12px;color:var(--dim);margin-top:8px}
 .logbox{margin-top:8px}
 .logbox summary{cursor:pointer;color:var(--dim);font-size:12px}
-.logbox pre{margin:6px 0 0;background:#0d1117;border:1px solid var(--line);border-radius:6px;padding:8px;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--txt)}
-.heatmap{position:relative;height:420px;background:#0d1117;border:1px solid var(--line);
+.logbox pre{margin:6px 0 0;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:8px;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--txt)}
+.heatmap{position:relative;height:420px;background:var(--surface);border:1px solid var(--line);
 border-radius:6px;overflow:hidden}
 .hmgroup{position:absolute;border:1px solid var(--line);border-radius:4px;
-background:#11161d;overflow:hidden}
+background:var(--heat);overflow:hidden}
 .hmname{position:absolute;top:0;left:0;right:0;height:18px;font-size:11px;
-color:var(--dim);padding:2px 6px;background:#161b22;white-space:nowrap;
+color:var(--dim);padding:2px 6px;background:var(--panel);white-space:nowrap;
 overflow:hidden;text-overflow:ellipsis}
-.hmtile{position:absolute;border:1px solid #0d1117;border-radius:3px;cursor:pointer;
+.hmtile{position:absolute;border:1px solid var(--surface);border-radius:3px;cursor:pointer;
 overflow:hidden;padding:3px;color:#fff;font-size:11px;line-height:1.15}
 .hmtile:hover{filter:brightness(1.3);z-index:2}
 .hmlabel{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1061,12 +1157,23 @@ overflow:hidden;padding:3px;color:#fff;font-size:11px;line-height:1.15}
 overflow:hidden;text-overflow:ellipsis}
 .hmempty{position:absolute;inset:0;display:flex;align-items:center;
 justify-content:center;color:var(--dim)}
+@media print{
+ body{background:#fff;color:#000;padding:0}
+ body>.wrap>*:not(#result){display:none!important}
+ .wrap{max-width:none;margin:0}
+ #result .card{background:#fff;border-color:#bbb;break-inside:avoid}
+ #result button,#result .toolbar,#result input,#result select{display:none!important}
+ th,td{color:#000;border-bottom:1px solid #bbb}
+ thead{display:table-header-group}tr{break-inside:avoid}
+ a{color:#000;text-decoration:none}
+}
 </style>
 </head>
 <body>
 <div class="wrap">
 <h1>Auditless</h1>
-<div class="sub">Agentless Linux security scanner &mdash; hardening index, checks &amp; remediation &mdash; <a style="color:var(--acc)" href="/docs">API reference (Swagger)</a></div>
+<div class="sub">Agentless Linux security scanner &mdash; hardening index, checks &amp; remediation &mdash; <a style="color:var(--acc)" href="/docs">API reference (Swagger)</a>
+<button id="themeBtn" style="margin:0;padding:4px 10px;font-size:12px" onclick="toggleTheme()" aria-label="Switch to light theme">Light mode</button></div>
 <div class="card" id="tokbar" style="display:none;border-color:var(--yel)">
 <h3 style="margin-top:0">API token required</h3>
 <div class="toolbar"><input id="tokinput" type="password" placeholder="paste bearer token"></div>
@@ -1109,10 +1216,17 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="audstat" class="hist"></div><div id="audit" class="hist">loading&hellip;</div></div>
 <div class="card"><h3 style="margin-top:0">Fleet overview</h3>
 <div class="toolbar"><button style="margin:0" onclick="loadFleet()">Refresh</button>
+<button style="margin:0" onclick="loadFleet(true)">Check health</button>
 <button style="margin:0" onclick="scanFleet()">Scan all (parallel)</button></div>
 <div id="fleet" class="hist">loading&hellip;</div>
 <div id="trend"></div>
-<div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-rhel9">CIS RHEL 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select></div>
+<div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select></div>
+</div>
+<div class="card"><h3 style="margin-top:0">Compliance coverage <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; mapped vs extended checks</span></h3>
+<div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select>
+<button style="margin:0" onclick="loadCoverage()">Refresh</button></div>
+<div id="covsum" class="hist">loading&hellip;</div>
+<div id="covunmapped" class="hist"></div>
 </div>
 <div class="card"><h3 style="margin-top:0">Heatmap <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts / issues at a glance</span></h3>
 <div class="toolbar">
@@ -1128,7 +1242,7 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div><label>Host</label><select id="schedhost"></select></div>
 <div><label>Name</label><input id="schedname" placeholder="nightly"></div>
 <div><label>Cron</label><input id="schedcron" value="0 3 * * *"></div>
-<div><label>Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option></select></div>
+<div><label>Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option><option value="digest">digest (daily summary)</option></select></div>
 </div>
 <div class="row" style="grid-template-columns:1fr 120px">
 <div><label>Webhook URL (optional, stored server-side, never shown)</label><input id="schedhook" placeholder="https://hooks.example.com/..."></div>
@@ -1137,9 +1251,25 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <button onclick="addSched()">Add schedule</button>
 <div id="scheds" class="hist" style="margin-top:10px">loading&hellip;</div>
 </div>
+<div class="card"><h3 style="margin-top:0">Compare reports <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; pick any two runs for a host</span></h3>
+<div class="row" style="grid-template-columns:1fr 1fr 1fr 130px">
+<div><label>Host</label><select id="cmpHost" onchange="loadCompareReports()"><option value="">all saved reports</option></select></div>
+<div><label>Baseline (A)</label><select id="cmpA"></select></div>
+<div><label>Current (B)</label><select id="cmpB"></select></div>
+<div><label>&nbsp;</label><button id="cmpGo" style="margin:0" onclick="runDiff()" disabled>Compare</button></div>
+</div>
+<div class="note">Checks are matched by test ID; the newest 200 reports for the selected host are listed. The A/B shortcuts in Saved reports prefill these selectors.</div>
+<div class="toolbar"><button style="margin:0" onclick="loadCompareHosts()">Refresh list</button></div>
+<div id="cmpstat" class="hist"></div><div id="cmpout"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved reports (persisted)</h3>
-<div class="toolbar"><button style="margin:0" onclick="loadReports()">Refresh</button>
-<button style="margin:0" onclick="runDiff()">Compare A &rarr; B</button></div>
+<div class="row" style="grid-template-columns:1fr 150px 150px 150px 140px">
+<div><label>Host contains</label><input id="repq" placeholder="web-01" onchange="loadReports()"></div>
+<div><label>Status</label><select id="repstatus" onchange="loadReports()"><option value="">any</option><option value="done">done</option><option value="error">error</option></select></div>
+<div><label>Since (UTC date)</label><input id="repsince" type="date" onchange="loadReports()"></div>
+<div><label>Until (UTC date)</label><input id="repuntil" type="date" onchange="loadReports()"></div>
+<div><label>&nbsp;</label><button style="margin:0" onclick="copyReportView()">Copy view link</button></div>
+</div>
+<div class="toolbar"><button style="margin:0" onclick="loadReports()">Refresh</button><span class="note">Filters sync to the URL; copy it to share this view.</span></div>
 <div id="reps" class="hist">loading&hellip;</div><div id="diff"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved hosts</h3>
 <div class="row" style="grid-template-columns:1fr 1fr 1fr 100px 110px">
@@ -1162,6 +1292,17 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <script>
 let cur=null,timer=null,rangeTimer=null,rangeJobs=[],rangeReports={},rangeSummary="";
 let TOK=sessionStorage.getItem("auditless_tok")||"";
+const THEME_KEY="auditless_theme";
+function applyTheme(mode){document.documentElement.dataset.theme=mode;
+ const b=document.getElementById("themeBtn");const light=mode==="light";
+ if(b){b.textContent=light?"Dark mode":"Light mode";
+ b.setAttribute("aria-label",light?"Switch to dark theme":"Switch to light theme")}}
+function toggleTheme(){const next=document.documentElement.dataset.theme==="light"?"dark":"light";
+ applyTheme(next);try{localStorage.setItem(THEME_KEY,next)}catch(e){}}
+function initTheme(){let saved=null;try{saved=localStorage.getItem(THEME_KEY)}catch(e){}
+ const pref=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";
+ applyTheme(saved==="light"||saved==="dark"?saved:pref)}
+function printReport(){if(!window._rep)return;window.print()}
 async function api(p,o){o=o||{};o.headers=Object.assign({},o.headers||{});
  if(TOK)o.headers["Authorization"]="Bearer "+TOK;
  const r=await fetch(p,o);let j=null;
@@ -1288,7 +1429,46 @@ async function show(id){cur=id;const j=await api("/api/scans/"+id);
  if(j.status==="done"){status("done", j.log||"", false);render(j.report);}
  else if(j.status==="error"){status('<span class="err">'+esc(j.error||"failed")+"</span>", j.log||"", true)}
  else status(esc(j.progress||j.status)+"&hellip;", j.log||"", true)}
-let diffA=null,diffB=null;
+let cmpData=[];
+function cmpLabel(x){const when=x.finished_at||x.created_at;
+ const ts=when?new Date(when*1000).toLocaleString():"unknown time";
+ return (x.hostname||"?")+" \u2014 "+ts+" \u2014 "+(x.hardening_index??"?")+"/100"}
+async function loadCompareHosts(){
+ try{const h=await api("/api/hosts");
+  const sel=document.getElementById("cmpHost");
+  const cur=sel.value;
+  sel.innerHTML='<option value="">all saved reports</option>'+
+   h.map(x=>`<option value="${esc(x.id)}">${esc(x.name)} (${esc(x.hostname)})</option>`).join("");
+  if([...sel.options].some(o=>o.value===cur))sel.value=cur;
+ }catch(e){document.getElementById("cmpstat").textContent="hosts unavailable"}
+ await loadCompareReports()}
+async function loadCompareReports(){
+ const host=document.getElementById("cmpHost").value;
+ const a=document.getElementById("cmpA"),b=document.getElementById("cmpB");
+ const prevA=a.value,prevB=b.value;
+ try{
+  const q=host?"&host_id="+encodeURIComponent(host):"";
+  cmpData=await api("/api/reports?limit=200"+q);
+ }catch(e){cmpData=[]}
+ const opts=cmpData.map(x=>`<option value="${esc(x.id)}">${esc(cmpLabel(x))}</option>`).join("");
+ a.innerHTML=opts;b.innerHTML=opts;
+ const ids=cmpData.map(x=>x.id);
+ a.value=ids.includes(prevA)?prevA:(ids.length>1?ids[1]:(ids[0]||""));
+ b.value=ids.includes(prevB)?prevB:(ids[0]||"");
+ document.getElementById("cmpGo").disabled=cmpData.length<2;
+ const stat=document.getElementById("cmpstat");
+ if(!cmpData.length){stat.textContent="no saved reports for this selection";
+  document.getElementById("cmpout").innerHTML=""}
+ else if(cmpData.length===1){stat.textContent="one report \u2014 scan again to compare";
+  document.getElementById("cmpout").innerHTML=""}
+ else stat.textContent=cmpData.length+" reports available"}
+async function addCmpOption(sel,id){
+ if([...sel.options].some(o=>o.value===id))return true;
+ try{
+  const r=await api("/api/reports/"+encodeURIComponent(id));
+  const o=document.createElement("option");
+  o.value=id;o.textContent=cmpLabel(r);sel.appendChild(o);return true;
+ }catch(e){return false}}
 async function loadHosts(){
  try{const h=await api("/api/hosts");
   hostsel.innerHTML='<option value="">manual entry</option>'+h.map(x=>
@@ -1346,16 +1526,34 @@ async function verifyAudit(){
  document.getElementById("audstat").innerHTML=v.ok?
   `<span class="pass">chain valid (${v.checked} records)</span>`:
   `<span class="err">BROKEN at record ${v.broken_at} (${v.checked} verified)</span>`}
-async function loadFleet(){
+async function loadFleet(force){
  try{const f=await api("/api/fleet");
+  let h=[];try{h=await api("/api/fleet/health"+(force?"?refresh=1":""))}catch(e){}
+  const health={};h.forEach(x=>health[x.host_id]=x);
   document.getElementById("fleet").innerHTML=f.length?("<table><tr><th>Host</th>"+
-   "<th>Latest</th><th>Reports</th><th></th></tr>"+f.map(x=>
-   `<tr><td>${esc(x.name)}<br><span style="color:var(--dim)">${esc(x.hostname)}</span></td>`+
-   `<td class="${lvl(x.latest_index||0)}"><b>${x.latest_index??"&ndash;"}</b></td>`+
-   `<td>${x.total_reports}</td>`+
-   `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`).join("")+
+   "<th>Latest</th><th>Reports</th><th>Last seen</th><th>SSH</th><th></th></tr>"+f.map(x=>{
+   const hh=health[x.host_id];
+   const seen=hh&&hh.last_seen?new Date(hh.last_seen*1000).toLocaleString():"&ndash;";
+   const state=!hh?'<span style="color:var(--dim)">unknown</span>':
+    (`<span class="${hh.status==="online"?"pass":"err"}">${esc(hh.status)}</span>`+
+     (hh.cached?' <span style="color:var(--dim)">(cached)</span>':""));
+   return `<tr><td>${esc(x.name)}<br><span style="color:var(--dim)">${esc(x.hostname)}</span></td>`+
+    `<td class="${lvl(x.latest_index||0)}"><b>${x.latest_index??"&ndash;"}</b></td>`+
+    `<td>${x.total_reports}</td><td>${seen}</td><td>${state}</td>`+
+    `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`}).join("")+
    "</table>"):"no saved hosts yet";}
  catch(e){document.getElementById("fleet").textContent="unavailable"}}
+async function loadCoverage(){
+ const fw=(document.getElementById("covfw")||{}).value||"cis-ubuntu22";
+ const sum=document.getElementById("covsum"),un=document.getElementById("covunmapped");
+ try{const c=await api("/api/compliance/controls?framework="+encodeURIComponent(fw));
+  const mapped=Object.keys(c.mapping||{}).length;
+  const unmapped=Object.entries(c.unmapped||{}).sort((a,b)=>a[0].localeCompare(b[0]));
+  sum.innerHTML=`<b>${esc(c.benchmark)}</b> &mdash; ${mapped} mapped test IDs, ${unmapped.length} extended (non-CIS) checks`;
+  un.innerHTML=unmapped.length?("<table><tr><th>Test ID</th><th>Why it is unmapped</th></tr>"+
+   unmapped.map(([tid,why])=>`<tr><td><code>${esc(tid)}</code></td><td>${esc(why)}</td></tr>`).join("")+
+   "</table>"):"<p class='hist'>no unmapped checks for this framework</p>";}
+ catch(e){sum.textContent="unavailable";un.textContent=""}}
 async function showTrend(id,name){
  const t=await api("/api/hosts/"+id+"/trend?limit=100");
  const el=document.getElementById("trend");
@@ -1467,8 +1665,34 @@ async function toggleSched(id,en){await api("/api/schedules/"+id,{method:"PATCH"
  headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!!en})});loadScheds()}
 async function runSched(id){const j=await api("/api/schedules/"+id+"/run",{method:"POST"});
  status("manual run started: "+j.id);cur=j.id;poll();loadHist()}
+function reportFilterQuery(){
+ const p=new URLSearchParams();
+ const host=((document.getElementById("repq")||{}).value||"").trim();
+ const status=(document.getElementById("repstatus")||{}).value||"";
+ const since=(document.getElementById("repsince")||{}).value||"";
+ const until=(document.getElementById("repuntil")||{}).value||"";
+ if(host)p.set("host",host);
+ if(status)p.set("status",status);
+ if(since)p.set("since",since);
+ if(until)p.set("until",until);
+ return p.toString()}
+function restoreReportFilters(){
+ const p=new URLSearchParams(location.search);
+ const ids={repq:"host",repstatus:"status",repsince:"since",repuntil:"until"};
+ for(const [id,key] of Object.entries(ids)){
+  const el=document.getElementById(id),v=p.get(key);
+  if(el&&v)el.value=v}}
+function copyReportView(){
+ const q=reportFilterQuery();
+ const url=location.origin+location.pathname+(q?"?"+q:"");
+ if(navigator.clipboard&&navigator.clipboard.writeText){
+  navigator.clipboard.writeText(url).then(()=>status("report view link copied"),
+   ()=>prompt("Copy this view link:",url))}
+ else prompt("Copy this view link:",url)}
 async function loadReports(){
- try{const r=await api("/api/reports?limit=30");
+ const q=reportFilterQuery();
+ try{const r=await api("/api/reports?limit=30"+(q?"&"+q:""));
+  history.replaceState(null,"",location.pathname+(q?"?"+q:""));
   document.getElementById("reps").innerHTML=r.length?r.map(x=>
    `<div><a onclick="viewReport('${x.id}')">${esc(x.hostname)}</a> &mdash; ${x.status}`+
    (x.hardening_index!=null?` &mdash; <b>${x.hardening_index}/100</b>`:"")+
@@ -1483,19 +1707,28 @@ async function viewReport(id){const r=await api("/api/reports/"+id);
 async function proposeFixes(id){
  const ps=await api("/api/reports/"+id+"/remediations",{method:"POST"});
  if(!ps.length){status("no safe fixes proposed for this report");return}
+ window._props=Object.fromEntries(ps.map(p=>[p.proposal_id,p]));
  document.getElementById("diff").innerHTML="<h3>Proposed fixes (dry-run — nothing executed)</h3>"+
   ps.map(p=>`<div class="card"><b>${esc(p.title)}</b> `+
    `<span class="chip">${p.risk}</span> <span class="chip">${esc(p.test_id)} ${esc(p.item)}</span>`+
+   (p.requires_confirmation?`<span class="chip">typed confirmation</span>`:"")+
    `<p class="hist">${esc(p.description)}<br>Preconditions: ${esc(p.preconditions)}</p>`+
    `<pre>${esc(p.script.join("\\n"))}</pre>`+
    `<button onclick="approveFix('${p.proposal_id}')">Approve &amp; apply</button></div>`).join("");}
 async function approveFix(pid){
+ const prop=(window._props||{})[pid]||{};
+ let confirmation="";
+ if(prop.requires_confirmation){
+  confirmation=prompt("Dangerous fix. Type "+prop.remediation_id+" to confirm:","")||"";
+  if(confirmation!==prop.remediation_id){
+   status('<span class="err">dangerous fix not confirmed</span>');return}
+ }
  const pw=prompt("SSH/sudo password (empty for key-auth hosts):","")||"";
  const hid=window._repHost||(hostsel.value||prompt("Host id to fix:","")||"");
  if(!hid){status('<span class="err">no host selected</span>');return}
  const r=await api("/api/remediations/"+pid+"/apply",{method:"POST",
   headers:{"Content-Type":"application/json"},
-  body:JSON.stringify({host_id:hid,password:pw})});
+  body:JSON.stringify({host_id:hid,password:pw,confirmation:confirmation})});
  const rows=r.results.map(x=>`<tr><td><code>${esc(x.command.slice(0,60))}</code></td>`+
   `<td class="${x.exit_code===0?"pass":"fail"}"><b>${x.exit_code}</b></td>`+
   `<td>${esc((x.stdout||x.stderr||"").slice(0,200))}</td></tr>`).join("");
@@ -1504,8 +1737,15 @@ async function approveFix(pid){
   `<p class="hist">Verification scan: <a onclick="show('${r.verification_job_id}')">${r.verification_job_id}</a> (polls automatically)</p>`;
  cur=r.verification_job_id;poll();loadHist();}
 async function delReport(id){await api("/api/reports/"+id,{method:"DELETE"});loadReports()}
-function setDiff(which,id){if(which==="A")diffA=id;else diffB=id;
- status("diff: A="+(diffA||"?")+" B="+(diffB||"?"))}
+async function setDiff(which,id){
+ const sel=document.getElementById(which==="A"?"cmpA":"cmpB");
+ if(!(await addCmpOption(sel,id))){
+  status('<span class="err">could not load report for compare</span>');return}
+ sel.value=id;
+ const picked=sel.options[sel.selectedIndex];
+ document.getElementById("cmpstat").textContent=
+  (which==="A"?"baseline A":"current B")+": "+(picked?picked.text:"");
+ document.getElementById("cmpout").scrollIntoView({behavior:"smooth",block:"nearest"})}
 async function showComp(hostId){
  const fw=(document.getElementById("compfw")||{}).value||"auto";
  const c=await api("/api/hosts/"+hostId+"/compliance?framework="+fw);
@@ -1520,16 +1760,29 @@ async function showComp(hostId){
   `<h4>By section</h4><table><tr><th>Section</th><th>Score</th><th>Controls</th></tr>${secs}</table>`+
   `<h4>Controls</h4><table><tr><th>Control</th><th>Level</th><th>Status</th><th>Score</th><th>Tests</th></tr>${rows}</table>`}
 async function runDiff(){
- if(!diffA||!diffB){status('<span class="err">pick A and B reports first</span>');return}
- const d=await api("/api/diff?from_id="+diffA+"&to_id="+diffB);
- const row=x=>`<tr><td>${esc(x.test_id||"")}</td><td>${esc(x.item||"")}</td>`+
-  `<td>${esc(x.from||"")}&rarr;<b>${esc(x.to||"")}</b></td></tr>`;
- document.getElementById("diff").innerHTML=
-  `<h4>Hardening ${d.hardening_before} &rarr; <b>${d.hardening_after}</b>`+
-  ` (delta ${d.hardening_delta>=0?"+":""}${d.hardening_delta})</h4>`+
-  `<h4 class="pass">Fixed (${d.fixed.length})</h4><table>${d.fixed.map(row).join("")}</table>`+
-  `<h4 class="fail">Regressed (${d.regressed.length})</h4><table>${d.regressed.map(row).join("")}</table>`+
-  (d.new.length?`<h4>New (${d.new.length})</h4><table>${d.new.map(row).join("")}</table>`:"");}
+ const a=document.getElementById("cmpA").value;
+ const b=document.getElementById("cmpB").value;
+ const out=document.getElementById("cmpout");
+ if(!a||!b){out.innerHTML='<p class="err">pick two reports first</p>';return}
+ if(a===b){out.innerHTML='<p class="err">pick two different reports</p>';return}
+ try{
+  const d=await api("/api/diff?from_id="+encodeURIComponent(a)+"&to_id="+encodeURIComponent(b));
+  const row=x=>`<tr><td>${esc(x.test_id||"")}</td><td>${esc(x.item||"")}</td>`+
+   `<td>${esc(x.category||"")}</td><td>${esc(x.from||"")}&rarr;<b>${esc(x.to||"")}</b></td></tr>`;
+  const table=items=>items.length?`<table><tr><th>Test</th><th>Item</th><th>Category</th><th>Status</th></tr>`+
+   items.map(row).join("")+"</table>":'<p class="hist">none</p>';
+  const from=d.from||{},to=d.to||{};
+  out.innerHTML=
+   `<h4>${esc(from.hostname||"")} <span style="color:var(--dim)">${esc(a)}</span> &rarr; `+
+   `${esc(to.hostname||"")} <span style="color:var(--dim)">${esc(b)}</span></h4>`+
+   `<h4>Hardening ${d.hardening_before??"?"} &rarr; <b>${d.hardening_after??"?"}</b>`+
+   ` (delta ${d.hardening_delta>=0?"+":""}${d.hardening_delta})</h4>`+
+   `<h4 class="pass">Fixed (${d.fixed.length})</h4>${table(d.fixed)}`+
+   `<h4 class="fail">Regressed (${d.regressed.length})</h4>${table(d.regressed)}`+
+   `<h4>Changed (${(d.changed||[]).length})</h4>${table(d.changed||[])}`+
+   (d.new.length?`<h4>New (${d.new.length})</h4>${table(d.new)}`:"")+
+   (d.gone.length?`<h4>Gone (${d.gone.length})</h4>${table(d.gone)}`:"");
+ }catch(e){out.innerHTML='<p class="err">'+esc(e.message)+"</p>"}}
 function render(r){
  const s=r.summary||{};const cats=r.hardening_by_category||{};
  const el=document.getElementById("result");
@@ -1549,8 +1802,10 @@ function render(r){
    `<tr><td>${esc(k)}</td><td class="${lvl(v.index)}"><b>${v.index}</b></td>
    <td>${v.passed}</td><td>${v.warned}</td><td>${v.failed}</td></tr>`).join("")}</table></div>
   <div class="card"><h3 style="margin-top:0">Checks
-  <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
-   onclick="dl()">Download JSON</button></h3>
+   <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
+    onclick="dl()">Download JSON</button>
+   <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
+    onclick="printReport()">Print report</button></h3>
   <div class="toolbar"><select id="f" onchange="flt()"><option value="">all</option>
   <option value="fail">fail</option><option value="warn">warn</option>
   <option value="pass">pass</option><option value="unknown">unknown</option></select>
@@ -1570,10 +1825,14 @@ function flt(){const f=(document.getElementById("f")||{}).value||"";
 function dl(){const b=new Blob([JSON.stringify(window._rep,null,2)],
  {type:"application/json"});const a=document.createElement("a");
  a.href=URL.createObjectURL(b);a.download="auditless-report.json";a.click()}
+initTheme();
 loadHist();
 loadHosts();
+loadCompareHosts();
+restoreReportFilters();
 loadReports();
 loadFleet();
+loadCoverage();
 loadHeatmap();
 loadScheds();
 loadTokens();
@@ -1605,7 +1864,9 @@ def _public_job(job: ScanJob, include_report: bool = False) -> ScanJobPublic:
     return ScanJobPublic(**data)
 
 
-app = FastAPI(
+# build_fastapi turns native telemetry off when this FastAPI/OpenTelemetry
+# pair would raise TypeError from get_logger on the first request.
+app = build_fastapi(
     title="Auditless API",
     description=(
         "Local web API for the Auditless Linux security scanner. "
@@ -1615,6 +1876,187 @@ app = FastAPI(
     version="1.0",
 )
 
+PROBLEM_CONTENT = {
+    "application/problem+json": {
+        "schema": {"$ref": "#/components/schemas/Problem"},
+        "example": {
+            "type": "about:blank",
+            "title": "Not Found",
+            "status": 404,
+            "detail": "unknown report",
+            "instance": "/api/reports/unknown",
+        },
+    }
+}
+
+PROBLEM_SERVER_CONTENT = {
+    "application/problem+json": {
+        "schema": {"$ref": "#/components/schemas/Problem"},
+        "example": {
+            "type": "about:blank",
+            "title": "Internal Server Error",
+            "status": 500,
+            "detail": "Internal server error",
+            "instance": "/api/scans",
+        },
+    }
+}
+
+PROBLEM_SCHEMA = {
+    "type": "object",
+    "required": ["type", "title", "status", "detail"],
+    "properties": {
+        "type": {"type": "string", "format": "uri-reference"},
+        "title": {"type": "string"},
+        "status": {"type": "integer"},
+        "detail": {"type": "string"},
+        "instance": {"type": "string", "format": "uri-reference"},
+    },
+    "example": PROBLEM_CONTENT["application/problem+json"]["example"],
+}
+
+
+def _problem_response(
+    request: Request,
+    status: int,
+    title: str,
+    detail: str,
+    headers: dict[str, str] | None = None,
+    **extra: object,
+) -> JSONResponse:
+    """Render an RFC 7807 problem document for an API error."""
+    body: dict[str, object] = {
+        "type": "about:blank",
+        "title": title,
+        "status": status,
+        "detail": detail,
+        "instance": request.url.path,
+    }
+    body.update(extra)
+    return JSONResponse(
+        status_code=status,
+        content=body,
+        media_type="application/problem+json",
+        headers=headers,
+    )
+
+
+def _status_title(status: int) -> str:
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return "HTTP error"
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_exception_problem(
+    request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    detail = exc.detail if isinstance(exc.detail, str) else json.dumps(exc.detail)
+    return _problem_response(
+        request,
+        exc.status_code,
+        _status_title(exc.status_code),
+        detail,
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_problem(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    return _problem_response(
+        request,
+        422,
+        _status_title(422),
+        "Request validation failed",
+        errors=jsonable_encoder(exc.errors()),
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_problem(
+    request: Request, _exc: Exception
+) -> JSONResponse:
+    return _problem_response(request, 500, _status_title(500), "Internal server error")
+
+
+def _problem_openapi() -> dict:
+    """Add the shared problem schema and 4xx/5xx responses to the OpenAPI spec."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+    )
+    schemas = schema.setdefault("components", {}).setdefault("schemas", {})
+    schemas["Problem"] = PROBLEM_SCHEMA
+    methods = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+    for path_item in schema.get("paths", {}).values():
+        for method, operation in path_item.items():
+            if method not in methods:
+                continue
+            responses = operation.setdefault("responses", {})
+            for code in list(responses):
+                if code[:1] in {"4", "5"}:
+                    content = (
+                        PROBLEM_CONTENT if code[:1] == "4" else PROBLEM_SERVER_CONTENT
+                    )
+                    responses[code] = {
+                        "description": responses[code].get("description", "Error"),
+                        "content": content,
+                    }
+            responses.setdefault(
+                "4XX",
+                {"description": "Client error", "content": PROBLEM_CONTENT},
+            )
+            responses.setdefault(
+                "5XX",
+                {"description": "Server error", "content": PROBLEM_SERVER_CONTENT},
+            )
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _problem_openapi  # type: ignore[method-assign]
+
+# Dashboard HTML uses one inline <script>, one <style>, and onclick handlers.
+# Swagger UI at /docs and /redoc loads assets from cdn.jsdelivr.net.
+_SECURITY_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https://fastapi.tiangolo.com https://cdn.jsdelivr.net; "
+    "font-src 'self' https://cdn.jsdelivr.net; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+@app.middleware("http")
+async def security_headers(
+    request: Request, call_next: RequestResponseEndpoint
+) -> Response:
+    """Attach browser isolation headers to every response.
+
+    HSTS is omitted because the default bind is loopback HTTP. Operators
+    who terminate TLS at a reverse proxy should set HSTS there.
+    """
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+    )
+    response.headers.setdefault("Content-Security-Policy", _SECURITY_CSP)
+    return response
+
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def index() -> str:
@@ -1622,10 +2064,82 @@ def index() -> str:
     return INDEX_HTML
 
 
-@app.get("/healthz", summary="Liveness probe")
+@app.get("/healthz", summary="Liveness and service status probe")
 def healthz() -> dict:
-    """Confirm the server is up."""
-    return {"status": "ok"}
+    """Report liveness plus version, uptime, and scan queue depth."""
+    from . import __version__
+
+    return {
+        "status": "ok",
+        "version": __version__,
+        "uptime_seconds": round(max(0.0, time.time() - _STARTED_AT), 3),
+        "queue_depth": _queue_depth(),
+    }
+
+
+@app.get(
+    "/metrics",
+    summary="Prometheus metrics for scans, scores, and durations",
+    dependencies=_guarded,
+)
+def metrics() -> Response:
+    """Prometheus text exposition of aggregate scan metrics.
+
+    Aggregate only: report counts by status, hardening-index aggregates,
+    scan durations, and the in-memory queue depth. Hostnames, usernames,
+    and report payloads never appear. Every series is a gauge because
+    deleting a report can legitimately lower the value.
+    """
+    snapshot = get_store().report_metrics()
+    lines = [
+        "# HELP auditless_reports_total Stored scan reports (gauge).",
+        "# TYPE auditless_reports_total gauge",
+        f"auditless_reports_total {snapshot['total']}",
+        "# HELP auditless_reports_by_status Stored scan reports by status.",
+        "# TYPE auditless_reports_by_status gauge",
+    ]
+    for status in sorted(snapshot["by_status"]):
+        lines.append(
+            f'auditless_reports_by_status{{status="{_prom_label(status)}"}} '
+            f"{snapshot['by_status'][status]}"
+        )
+    lines += [
+        "# HELP auditless_hardening_index Hardening index across scored reports.",
+        "# TYPE auditless_hardening_index gauge",
+    ]
+    for aggregation, value in (
+        ("average", snapshot["score_avg"]),
+        ("min", snapshot["score_min"]),
+        ("max", snapshot["score_max"]),
+    ):
+        if value is not None:
+            lines.append(
+                f'auditless_hardening_index{{aggregation="{aggregation}"}} '
+                f"{_prom_number(value)}"
+            )
+    lines += [
+        "# HELP auditless_scan_duration_seconds Completed scan duration.",
+        "# TYPE auditless_scan_duration_seconds gauge",
+    ]
+    for aggregation, value in (
+        ("average", snapshot["duration_avg"]),
+        ("max", snapshot["duration_max"]),
+        ("total", snapshot["duration_total"]),
+    ):
+        if snapshot["durations"]:
+            lines.append(
+                f'auditless_scan_duration_seconds{{aggregation="{aggregation}"}} '
+                f"{_prom_number(value)}"
+            )
+    lines += [
+        "# HELP auditless_scan_queue_depth Queued plus running in-memory jobs.",
+        "# TYPE auditless_scan_queue_depth gauge",
+        f"auditless_scan_queue_depth {_queue_depth()}",
+    ]
+    return Response(
+        content="\n".join(lines) + "\n",
+        media_type="text/plain; version=0.0.4",
+    )
 
 
 @app.get(
@@ -1642,10 +2156,36 @@ def api_version() -> dict:
     response_model=list[ScanJobPublic],
     summary="List recent scan jobs (newest first, no credentials)",
 )
-def api_list_scans() -> list[ScanJobPublic]:
-    """Summaries of recent jobs; full reports only via per-job GET."""
+def api_list_scans(
+    host: str | None = None,
+    status: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=MAX_JOBS),
+    offset: int = Query(default=0, ge=0),
+) -> list[ScanJobPublic]:
+    """Summaries of recent jobs; full reports only via per-job GET.
+
+    Supports host substring, status, and created-at range filters plus
+    limit/offset paging. Omitting every parameter preserves the historical
+    newest-first, all-jobs response.
+    """
+    status = _status_filter(status, SCAN_STATUSES)
+    start, end = _time_range(since, until)
     with _jobs_lock:
         jobs = [_jobs[jid] for jid in reversed(_jobs_order) if jid in _jobs]
+    if host:
+        needle = host.lower()
+        jobs = [job for job in jobs if needle in job.hostname.lower()]
+    if status is not None:
+        jobs = [job for job in jobs if job.status == status]
+    if start is not None:
+        jobs = [job for job in jobs if job.created_at >= start]
+    if end is not None:
+        jobs = [job for job in jobs if job.created_at <= end]
+    jobs = jobs[offset:]
+    if limit is not None:
+        jobs = jobs[:limit]
     return [_public_job(job) for job in jobs]
 
 
@@ -1874,13 +2414,8 @@ def _schedule_public(row: dict) -> SchedulePublic:
     )
 
 
-@app.get(
-    "/api/compliance/controls",
-    summary="Compliance control catalogs",
-    dependencies=_guarded,
-)
-def api_compliance_controls(framework: str = "cis-ubuntu22") -> dict:
-    """Test-ID mappings per framework (best effort, unmapped listed)."""
+def _compliance_controls_payload(framework: str) -> dict:
+    """Shared control-catalog payload for legacy and v1 compliance routes."""
     from .compliance import FRAMEWORKS
 
     if framework not in FRAMEWORKS:
@@ -1899,13 +2434,8 @@ def api_compliance_controls(framework: str = "cis-ubuntu22") -> dict:
     }
 
 
-@app.get(
-    "/api/hosts/{host_id}/compliance",
-    summary="Compliance score for a host's latest report",
-    dependencies=_guarded,
-)
-def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
-    """Score the host's latest completed report (auto-detects distro)."""
+def _host_compliance_payload(host_id: str, framework: str) -> dict:
+    """Shared host-score payload for legacy and v1 compliance routes."""
     import json as _json
 
     from .compliance import FRAMEWORKS, compliance_summary
@@ -1929,6 +2459,58 @@ def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
     return result
+
+
+@app.get(
+    "/api/compliance/controls",
+    summary="Compliance control catalogs (legacy alias)",
+    dependencies=_guarded,
+)
+def api_compliance_controls(framework: str = "cis-ubuntu22") -> dict:
+    """Test-ID mappings per framework (best effort, unmapped listed)."""
+    return _compliance_controls_payload(framework)
+
+
+@app.get(
+    "/api/compliance/v1/frameworks",
+    summary="Versioned compliance framework catalog",
+    dependencies=_guarded,
+)
+def api_compliance_v1_frameworks() -> dict:
+    """Pinned benchmark ids, versions, and mapping counts (API v1)."""
+    from .compliance import framework_catalog
+
+    return {"api_version": "v1", "frameworks": framework_catalog()}
+
+
+@app.get(
+    "/api/compliance/v1/controls",
+    summary="Versioned compliance control catalog",
+    dependencies=_guarded,
+)
+def api_compliance_v1_controls(framework: str = "cis-ubuntu22") -> dict:
+    """Test-ID mappings per framework under the stable v1 namespace."""
+    return {"api_version": "v1", **_compliance_controls_payload(framework)}
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}",
+    summary="Versioned compliance score for a host's latest report",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host(host_id: str, framework: str = "auto") -> dict:
+    """Score the host's latest completed report under the v1 namespace."""
+    return {"api_version": "v1", **_host_compliance_payload(host_id, framework)}
+
+
+@app.get(
+    "/api/hosts/{host_id}/compliance",
+    summary="Compliance score for a host's latest report (legacy alias)",
+    dependencies=_guarded,
+)
+def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
+    """Score the host's latest completed report (auto-detects distro)."""
+    return _host_compliance_payload(host_id, framework)
 
 
 def _host_public(row: dict) -> HostPublic:
@@ -1956,9 +2538,23 @@ def _host_public(row: dict) -> HostPublic:
     summary="List saved hosts",
     dependencies=_guarded,
 )
-def api_list_hosts() -> list[HostPublic]:
-    """Saved hosts (metadata only; key bytes never exposed)."""
-    return [_host_public(row) for row in get_store().list_hosts()]
+def api_list_hosts(
+    host: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=MAX_HOST_PAGE),
+    offset: int = Query(default=0, ge=0),
+) -> list[HostPublic]:
+    """Saved hosts (metadata only; key bytes never exposed).
+
+    Filters match host name/hostname substrings and created-at range; the
+    default response still includes every saved host.
+    """
+    start, end = _time_range(since, until)
+    rows = get_store().list_hosts(
+        host=host, since=start, until=end, limit=limit, offset=offset
+    )
+    return [_host_public(row) for row in rows]
 
 
 @app.post(
@@ -2126,9 +2722,31 @@ def api_delete_host_key(
     summary="Persisted scan reports, newest first",
     dependencies=_guarded,
 )
-def api_list_reports(host_id: str | None = None, limit: int = 50) -> list[dict]:
-    """Stored report summaries, optionally filtered by host."""
-    return get_store().list_reports(host_id, max(1, min(limit, 200)))
+def api_list_reports(
+    host_id: str | None = None,
+    host: str | None = None,
+    status: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = Query(default=50, ge=1, le=MAX_REPORT_PAGE),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict]:
+    """Stored report summaries, optionally filtered by host, status or time.
+
+    ``host_id`` matches a saved host exactly; ``host`` matches a hostname
+    substring. Defaults keep the historical newest-first 50-row response.
+    """
+    status = _status_filter(status, REPORT_STATUSES)
+    start, end = _time_range(since, until)
+    return get_store().list_reports(
+        host_id,
+        limit=limit,
+        offset=offset,
+        status=status,
+        host=host,
+        since=start,
+        until=end,
+    )
 
 
 @app.get(
@@ -2371,8 +2989,11 @@ def api_remediation_catalog() -> list[dict]:
             "risk": r.risk,
             "description": r.description,
             "preconditions": r.preconditions,
+            "services": list(r.services),
             "test_ids": r.test_ids,
             "script": list(r.script),
+            "dangerous_patterns": r.dangerous_patterns,
+            "requires_confirmation": r.requires_confirmation,
         }
         for r in REMEDIATIONS
     ]
@@ -2386,6 +3007,10 @@ class RemediationApply(BaseModel):
         default=None,
         description="SSH/sudo password (memory-only; key hosts may omit).",
     )
+    confirmation: str | None = Field(
+        default=None,
+        description="Exact remediation id typed by the approver for dangerous fixes.",
+    )
 
 
 @app.post(
@@ -2393,7 +3018,9 @@ class RemediationApply(BaseModel):
     summary="Propose fixes for a report (dry-run)",
     dependencies=_guarded,
 )
-def api_propose_remediations(report_id: str) -> list[dict]:
+def api_propose_remediations(
+    report_id: str, actor: str = Depends(require_token)
+) -> list[dict]:
     """Match failed checks to catalog entries; returns scripts, runs nothing."""
     import json as _json
     import uuid as _uuid
@@ -2412,6 +3039,13 @@ def api_propose_remediations(report_id: str) -> list[dict]:
         proposal["report_id"] = report_id
         with _proposals_lock:
             _proposals[proposal["proposal_id"]] = proposal
+        _audit(
+            actor,
+            "remediation.propose",
+            "remediation",
+            proposal["proposal_id"],
+            proposal["remediation_id"],
+        )
         proposals.append(proposal)
     return proposals
 
@@ -2436,6 +3070,13 @@ def api_apply_remediation(
         proposal = _proposals.get(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="unknown proposal")
+    if proposal.get("requires_confirmation"):
+        expected = proposal["remediation_id"]
+        if (data.confirmation or "").strip() != expected:
+            raise HTTPException(
+                status_code=400,
+                detail=f"dangerous fix requires typed confirmation: {expected}",
+            )
     try:
         base, run_params = resolve_host_scan(
             data.host_id,
@@ -2446,6 +3087,13 @@ def api_apply_remediation(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    _audit(
+        actor,
+        "remediation.approve",
+        "remediation",
+        proposal_id,
+        proposal["remediation_id"],
+    )
     password = run_params.get("password", "")
     results = []
     try:
@@ -2474,13 +3122,6 @@ def api_apply_remediation(
     # The fix may restart services (sshd); drop pooled sessions so the
     # verification rescan redials instead of racing a dying connection.
     invalidate_sessions(base["hostname"], base["port"], base["username"])
-
-    job = start_scan({**base, "password": password})
-    worker = threading.Thread(
-        target=_run_job, args=(job, {**run_params}, data.host_id, actor)
-    )
-    worker.daemon = True
-    worker.start()
     _audit(
         actor,
         "remediation.apply",
@@ -2488,6 +3129,20 @@ def api_apply_remediation(
         proposal_id,
         proposal["remediation_id"],
     )
+
+    job = start_scan({**base, "password": password})
+    _audit(
+        actor,
+        "remediation.verify",
+        "remediation",
+        proposal_id,
+        job.id,
+    )
+    worker = threading.Thread(
+        target=_run_job, args=(job, {**run_params}, data.host_id, actor)
+    )
+    worker.daemon = True
+    worker.start()
     return {"results": results, "verification_job_id": job.id}
 
 
@@ -2545,6 +3200,90 @@ def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) 
         launched.append({"host_id": host["id"], "job_id": job.id})
     _audit(actor, "fleet.scan", "fleet", "", f"hosts={len(launched)}")
     return {"jobs": launched}
+
+
+def _health_payload(sample: tuple[float, bool], *, cached: bool, port: int) -> dict:
+    """Shape one cached or freshly probed reachability result."""
+    checked_at, online = sample
+    return {
+        "status": "online" if online else "offline",
+        "checked_at": checked_at,
+        "cached": cached,
+        "port": port,
+    }
+
+
+def _host_health(hosts: list[dict], refresh: bool = False) -> dict[str, dict]:
+    """Return SSH reachability for saved hosts, reusing unexpired results.
+
+    Online/offline is a plain TCP probe on each host's SSH port (no
+    credentials). Results are cached per (hostname, port) for
+    ``HEALTH_CACHE_TTL`` seconds; ``refresh`` bypasses the cache.
+    """
+    now = time.time()
+    statuses: dict[str, dict] = {}
+    pending: dict[int, list[dict]] = {}
+    with _health_lock:
+        for host in hosts:
+            port = int(host["port"])
+            key = (str(host["hostname"]), port)
+            cached = _health_cache.get(key)
+            if (
+                cached is not None
+                and not refresh
+                and now - cached[0] < HEALTH_CACHE_TTL
+            ):
+                statuses[host["id"]] = _health_payload(cached, cached=True, port=port)
+            else:
+                pending.setdefault(port, []).append(host)
+    for port, batch in pending.items():
+        targets = sorted({str(host["hostname"]) for host in batch})
+        reachable = set(
+            probe_hosts(
+                targets,
+                port=port,
+                timeout=HEALTH_PROBE_TIMEOUT,
+                max_concurrent=HEALTH_PROBE_CONCURRENCY,
+            )
+        )
+        checked_at = time.time()
+        with _health_lock:
+            for host in batch:
+                name = str(host["hostname"])
+                online = name in reachable
+                _health_cache[(name, port)] = (checked_at, online)
+                statuses[host["id"]] = _health_payload(
+                    (checked_at, online), cached=False, port=port
+                )
+    return statuses
+
+
+@app.get(
+    "/api/fleet/health",
+    summary="SSH reachability for saved hosts (cached)",
+    dependencies=_guarded,
+)
+def api_fleet_health(refresh: bool = False) -> list[dict]:
+    """Reachability plus last successful scan time for every saved host."""
+    store = get_store()
+    hosts = store.list_hosts()
+    health = _host_health(hosts, refresh=refresh)
+    rows = []
+    for host in hosts:
+        latest = store.list_reports(host["id"], limit=1)
+        last = latest[0] if latest else None
+        rows.append(
+            {
+                "host_id": host["id"],
+                "name": host["name"],
+                "hostname": host["hostname"],
+                "port": int(host["port"]),
+                **health[host["id"]],
+                "last_seen": last["created_at"] if last else None,
+                "latest_report_id": last["id"] if last else None,
+            }
+        )
+    return rows
 
 
 @app.get(
@@ -2656,8 +3395,15 @@ def api_delete_token(token_id: str, actor: str = Depends(require_token)) -> dict
     summary="Operator audit trail",
     dependencies=_guarded,
 )
-def api_list_audit(limit: int = 100) -> list[dict]:
-    """Recent audit records, newest first."""
+def api_list_audit(
+    limit: int = Query(default=100, ge=1, le=MAX_AUDIT_PAGE),
+) -> list[dict]:
+    """Recent audit records, newest first.
+
+    ``limit`` is bounded like every other paginated endpoint so one request
+    cannot pull an unbounded audit log into memory (SQLite treats a
+    negative LIMIT as "no limit").
+    """
     return get_store().list_audit(limit)
 
 
@@ -2669,6 +3415,18 @@ def api_list_audit(limit: int = 100) -> list[dict]:
 def api_verify_audit() -> dict:
     """Recompute the chain; reports the first break, if any."""
     return get_store().verify_audit()
+
+
+@app.get(
+    "/api/scheduler/status",
+    summary="Scheduler queue health",
+    dependencies=_guarded,
+)
+def api_scheduler_status() -> dict:
+    """Next runs, lag, recent failures, and worker state (read-only)."""
+    from .scheduler import scheduler_status
+
+    return scheduler_status(get_store())
 
 
 @app.post(

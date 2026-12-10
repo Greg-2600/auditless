@@ -9,11 +9,60 @@ Risk levels:
     safe     file writes with no service impact (verified by rescan).
     service  touches a running service config (sshd reload); preconditions
              in the entry must hold before approving.
+
+Guardrails: scripts are scanned against a blocklist of destructive
+operations (recursive deletes, raw device writes, firewall flushes, and
+similar). A matching fix stays visible for review, but the API requires
+the approver to type its exact id and the shell export prompts for the
+same confirmation before running any line.
 """
 
 from __future__ import annotations
 
+import re
+import shlex
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+
+# Non-exhaustive blocklist for operations that can destroy data or access.
+# A fix that matches any of these is still reviewable but never runs without
+# the approver typing its id, both in the API and in the shell export.
+DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("recursive delete", re.compile(r"\brm\s+(?:-[^\s]*r[^\s]*|--recursive)\b", re.I)),
+    ("filesystem format", re.compile(r"\bmkfs(?:\.[a-z0-9]+)?\b", re.I)),
+    ("raw device write", re.compile(r"\bdd\b[^;\n]*\bof=/dev/", re.I)),
+    (
+        "raw device redirect",
+        re.compile(r">\s*/dev/(?:sd|hd|vd|nvme|xvd)[a-z0-9]*", re.I),
+    ),
+    ("device wipe", re.compile(r"\b(?:wipefs|shred)\b", re.I)),
+    ("world-writable chmod", re.compile(r"\bchmod\s+(?:-[^\s]+\s+)*0?777\b", re.I)),
+    (
+        "pipe to shell",
+        re.compile(r"\b(?:curl|wget)\b[^;\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b", re.I),
+    ),
+    (
+        "host power change",
+        re.compile(r"\b(?:shutdown|reboot|poweroff|halt|init\s+[06])\b", re.I),
+    ),
+    ("account deletion", re.compile(r"\b(?:userdel|groupdel)\b", re.I)),
+    (
+        "firewall flush",
+        re.compile(r"\b(?:iptables|ip6tables|nft)\b[^;\n]*\s(?:-F|flush)\b", re.I),
+    ),
+    ("firewall disable", re.compile(r"\bufw\s+disable\b", re.I)),
+    ("fork bomb", re.compile(r":\(\)\s*\{\s*:\|:&\s*\};:", re.I)),
+)
+
+
+def dangerous_commands(script: Iterable[str]) -> list[str]:
+    """Return the blocklist labels matched by a remediation script."""
+    found: set[str] = set()
+    for line in script:
+        for label, pattern in DANGEROUS_PATTERNS:
+            if pattern.search(line):
+                found.add(label)
+    return sorted(found)
 
 
 @dataclass(frozen=True)
@@ -25,6 +74,8 @@ class Remediation:
     risk: str  # safe | service
     description: str
     preconditions: str
+    idempotence: str = ""  # how a re-apply stays a no-op
+    services: list[str] = field(default_factory=list)  # services the fix reloads
     test_ids: list[str] = field(default_factory=list)
     match_item: str = ""  # case-insensitive substring of the check item
     script: list[str] = field(default_factory=list)
@@ -37,6 +88,16 @@ class Remediation:
         """Dry-run text: the exact commands approval would execute."""
         return "\n".join(self.script)
 
+    @property
+    def dangerous_patterns(self) -> list[str]:
+        """Blocklist labels matched by this fix's script."""
+        return dangerous_commands(self.script)
+
+    @property
+    def requires_confirmation(self) -> bool:
+        """Dangerous fixes require the approver to type the exact id."""
+        return bool(self.dangerous_patterns)
+
 
 REMEDIATIONS: list[Remediation] = [
     Remediation(
@@ -48,6 +109,11 @@ REMEDIATIONS: list[Remediation] = [
             "sshd -t, and reloads sshd. Findings flip on the next scan."
         ),
         preconditions="Key-based auth already works for at least one account.",
+        idempotence=(
+            "cp -n keeps the first backup, sed replaces any existing directive, "
+            "and grep -q prevents a duplicate append."
+        ),
+        services=["sshd", "ssh"],
         test_ids=["SSH-7408"],
         match_item="PasswordAuthentication",
         script=[
@@ -55,7 +121,7 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sed -i -E 's/^#?\\s*PasswordAuthentication\\s+.*/PasswordAuthentication no/' /etc/ssh/sshd_config",
             "sudo -S sh -c \"grep -q '^PasswordAuthentication no' /etc/ssh/sshd_config || echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config\"",
             "sudo -S sh -c 'command -v sshd >/dev/null && sshd -t && echo VALIDATED || echo VALIDATION-SKIPPED'",
-            "sudo -S sh -c 'service ssh reload 2>/dev/null || systemctl reload sshd 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) 2>/dev/null || true'",
+            "sudo -S sh -c 'systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) 2>/dev/null || true'",
         ],
     ),
     Remediation(
@@ -67,6 +133,11 @@ REMEDIATIONS: list[Remediation] = [
             "Root keeps key-only access; use sudo from user accounts."
         ),
         preconditions="A non-root sudo-capable account exists.",
+        idempotence=(
+            "cp -n keeps the first backup, sed replaces any existing directive, "
+            "and grep -q prevents a duplicate append."
+        ),
+        services=["sshd", "ssh"],
         test_ids=["SSH-7408"],
         match_item="PermitRootLogin",
         script=[
@@ -74,7 +145,7 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sed -i -E 's/^#?\\s*PermitRootLogin\\s+.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config",
             "sudo -S sh -c \"grep -q '^PermitRootLogin prohibit-password' /etc/ssh/sshd_config || echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config\"",
             "sudo -S sh -c 'command -v sshd >/dev/null && sshd -t && echo VALIDATED || echo VALIDATION-SKIPPED'",
-            "sudo -S sh -c 'service ssh reload 2>/dev/null || systemctl reload sshd 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) || true'",
+            "sudo -S sh -c 'systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) || true'",
         ],
     ),
     Remediation(
@@ -86,6 +157,7 @@ REMEDIATIONS: list[Remediation] = [
             "(idempotent: skipped when already present)."
         ),
         preconditions="None.",
+        idempotence="grep -q guards both appends, so each setting is written once.",
         test_ids=["SHLL-6202"],
         match_item="Shell security",
         script=[
@@ -104,6 +176,10 @@ REMEDIATIONS: list[Remediation] = [
             "not fatal."
         ),
         preconditions="None. Some keys are read-only under container runtimes.",
+        idempotence=(
+            "sysctl -w reapplies the same values and the persistent file is "
+            "overwritten, not appended."
+        ),
         test_ids=["KERN-5820"],
         match_item="Kernel hardening",
         script=[
@@ -120,6 +196,7 @@ REMEDIATIONS: list[Remediation] = [
             "Takes effect for future module loads; no reboot, no services."
         ),
         preconditions="None.",
+        idempotence="the modprobe file is overwritten with the same line each run.",
         test_ids=["USB-1000"],
         match_item="USB storage",
         script=[
@@ -127,6 +204,49 @@ REMEDIATIONS: list[Remediation] = [
         ],
     ),
 ]
+
+
+def _comment(text: str) -> str:
+    """Collapse newlines so catalog text cannot break the exported script."""
+    return " ".join(text.split())
+
+
+def render_shell_export(entries: Iterable[Remediation] | None = None) -> str:
+    """Render remediations as one reviewable POSIX shell script.
+
+    The output is exactly what an approval would execute, grouped per fix
+    with risk and preconditions in comments. Nothing runs at export time.
+    Run the script as root on the air-gapped host (for example
+    ``sudo sh auditless-fixes.sh``); individual lines keep their own
+    ``sudo -S`` prefix so behaviour matches an approved apply.
+    """
+    selected = list(REMEDIATIONS if entries is None else entries)
+    lines = [
+        "#!/bin/sh",
+        "# Auditless remediation export (offline; nothing has run yet).",
+        "# Review each section, then run as root: sudo sh <this-file>",
+        "",
+    ]
+    for entry in selected:
+        lines.append(f"# --- {entry.id}: {_comment(entry.title)} ---")
+        lines.append(f"# risk: {entry.risk}")
+        lines.append(f"# test IDs: {', '.join(entry.test_ids) or 'none'}")
+        lines.append(f"# preconditions: {_comment(entry.preconditions)}")
+        hazards = entry.dangerous_patterns
+        if hazards:
+            lines.append(f"# DANGER: {', '.join(hazards)}; typed confirmation required")
+            prompt = f"Type {entry.id} to run this dangerous fix: "
+            lines.append(f"printf '%s' {shlex.quote(prompt)}")
+            lines.append("read -r _auditless_confirm")
+            lines.append(
+                f'if [ "$_auditless_confirm" != {shlex.quote(entry.id)} ]; then'
+            )
+            lines.append('  echo "auditless: dangerous fix not confirmed; aborted" >&2')
+            lines.append("  exit 1")
+            lines.append("fi")
+        lines.extend(entry.script)
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def propose_for_report(report: dict) -> list[dict]:
@@ -140,6 +260,7 @@ def propose_for_report(report: dict) -> list[dict]:
             continue
         for entry in REMEDIATIONS:
             if entry.matches(check.get("test_id", ""), check.get("item", "")):
+                hazards = entry.dangerous_patterns
                 proposals.append(
                     {
                         "remediation_id": entry.id,
@@ -147,10 +268,13 @@ def propose_for_report(report: dict) -> list[dict]:
                         "risk": entry.risk,
                         "description": entry.description,
                         "preconditions": entry.preconditions,
+                        "services": list(entry.services),
                         "test_id": check.get("test_id", ""),
                         "item": check.get("item", ""),
                         "status": check.get("status", ""),
                         "script": list(entry.script),
+                        "dangerous_patterns": hazards,
+                        "requires_confirmation": bool(hazards),
                     }
                 )
     return proposals

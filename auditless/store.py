@@ -217,12 +217,46 @@ class Store:
             ).fetchone()
         return dict(row) if row else None
 
-    def list_hosts(self) -> list[dict]:
-        """All hosts, newest first."""
+    def list_hosts(
+        self,
+        limit: int | None = None,
+        offset: int = 0,
+        host: str | None = None,
+        since: float | None = None,
+        until: float | None = None,
+    ) -> list[dict]:
+        """Hosts newest first, optionally filtered and paginated.
+
+        ``host`` matches a name or hostname substring. Omitting every
+        argument keeps the historical "all hosts" response.
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if host:
+            clauses.append("(name LIKE ? OR hostname LIKE ?)")
+            pattern = f"%{host}%"
+            params.extend([pattern, pattern])
+        if since is not None:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if until is not None:
+            clauses.append("created_at <= ?")
+            params.append(until)
+        query = "SELECT * FROM hosts"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC"
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+            if offset:
+                query += " OFFSET ?"
+                params.append(offset)
+        elif offset:
+            query += " LIMIT -1 OFFSET ?"
+            params.append(offset)
         with _connect(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT * FROM hosts ORDER BY created_at DESC"
-            ).fetchall()
+            rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
     def delete_host(self, host_id: str) -> bool:
@@ -553,24 +587,52 @@ class Store:
             ).fetchone()
         return dict(row) if row else None
 
-    def list_reports(self, host_id: str | None = None, limit: int = 50) -> list[dict]:
-        """Stored reports, newest first, optionally filtered by host."""
+    def list_reports(
+        self,
+        host_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+        host: str | None = None,
+        since: float | None = None,
+        until: float | None = None,
+    ) -> list[dict]:
+        """Stored reports newest first, with optional filters and paging.
+
+        ``host_id`` matches a saved host exactly; ``host`` matches a
+        hostname substring. ``status`` and the created-at range narrow the
+        result further.
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if host_id:
+            clauses.append("host_id = ?")
+            params.append(host_id)
+        if host:
+            clauses.append("hostname LIKE ?")
+            params.append(f"%{host}%")
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if since is not None:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if until is not None:
+            clauses.append("created_at <= ?")
+            params.append(until)
+        query = (
+            "SELECT id, host_id, hostname, username, status,"
+            " hardening_index, error, created_at, finished_at FROM reports"
+        )
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        if offset:
+            query += " OFFSET ?"
+            params.append(offset)
         with _connect(self.db_path) as conn:
-            if host_id:
-                rows = conn.execute(
-                    "SELECT id, host_id, hostname, username, status,"
-                    " hardening_index, error, created_at, finished_at"
-                    " FROM reports WHERE host_id = ? ORDER BY created_at DESC"
-                    " LIMIT ?",
-                    (host_id, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT id, host_id, hostname, username, status,"
-                    " hardening_index, error, created_at, finished_at"
-                    " FROM reports ORDER BY created_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
     def delete_report(self, report_id: str) -> bool:
@@ -578,6 +640,43 @@ class Store:
         with _connect(self.db_path) as conn:
             cursor = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
         return cursor.rowcount > 0
+
+    def report_metrics(self) -> dict[str, Any]:
+        """Aggregate stored-report counters for the Prometheus endpoint.
+
+        Returns totals grouped by status plus score and duration aggregates.
+        Only reports with a score or a usable duration contribute to those
+        aggregates. These are gauges, not counters: deleting a report can
+        legitimately lower them.
+        """
+        with _connect(self.db_path) as conn:
+            total = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+            status_rows = conn.execute(
+                "SELECT status, COUNT(*) FROM reports GROUP BY status"
+            ).fetchall()
+            score = conn.execute(
+                "SELECT COUNT(*), AVG(hardening_index), MIN(hardening_index),"
+                " MAX(hardening_index) FROM reports"
+                " WHERE hardening_index IS NOT NULL"
+            ).fetchone()
+            duration = conn.execute(
+                "SELECT COUNT(*), SUM(finished_at - created_at),"
+                " AVG(finished_at - created_at), MAX(finished_at - created_at)"
+                " FROM reports WHERE created_at IS NOT NULL"
+                " AND finished_at IS NOT NULL AND finished_at >= created_at"
+            ).fetchone()
+        return {
+            "total": int(total or 0),
+            "by_status": {str(row[0]): int(row[1]) for row in status_rows},
+            "scored": int(score[0] or 0),
+            "score_avg": score[1],
+            "score_min": score[2],
+            "score_max": score[3],
+            "durations": int(duration[0] or 0),
+            "duration_total": duration[1] or 0.0,
+            "duration_avg": duration[2] or 0.0,
+            "duration_max": duration[3] or 0.0,
+        }
 
     # -- schedules ----------------------------------------------------
 
@@ -597,7 +696,7 @@ class Store:
 
         if not self.get_host(host_id):
             raise KeyError(f"unknown host {host_id}")
-        if notify_on not in ("regression", "threshold", "always", "never"):
+        if notify_on not in ("regression", "threshold", "always", "never", "digest"):
             raise ValueError(f"bad notify_on: {notify_on!r}")
         CronExpr(cron)  # raises ValueError when invalid
         now = time.time()
@@ -628,10 +727,16 @@ class Store:
         return result
 
     def _refresh_next_run(self, schedule_id: str) -> None:
-        """Recompute next_run from the cron expression (now-based)."""
+        """Recompute next_run from the cron expression (now-based).
+
+        A stable per-schedule jitter is added so many identical crons do
+        not all fire on the same second; the overlap guard still prevents
+        two runs of the same schedule from stacking.
+        """
         import datetime
 
         from .cron import CronExpr
+        from .scheduler import schedule_jitter_seconds
 
         with _connect(self.db_path) as conn:
             row = conn.execute(
@@ -640,6 +745,7 @@ class Store:
             if row is None:
                 return
             nxt = CronExpr(row["cron"]).next_after(datetime.datetime.now())
+            nxt += datetime.timedelta(seconds=schedule_jitter_seconds(schedule_id))
             conn.execute(
                 "UPDATE schedules SET next_run = ?, updated_at = ? WHERE id = ?",
                 (nxt.timestamp(), time.time(), schedule_id),
@@ -684,6 +790,7 @@ class Store:
             "threshold",
             "always",
             "never",
+            "digest",
         ):
             raise ValueError(f"bad notify_on: {updates['notify_on']!r}")
         if "cron" in updates:

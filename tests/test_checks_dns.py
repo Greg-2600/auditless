@@ -312,6 +312,64 @@ class TestCheckDNSServiceConfiguration:
         assert result.status == "warn"
 
 
+class TestVersionReporting:
+    """Tests for the installed-server version branches."""
+
+    def test_bind_version_reported(self):
+        """BIND's version is included when ``named -v`` succeeds."""
+        ssh = create_mock_ssh(
+            [
+                (0, "/usr/sbin/named", ""),  # which named
+                (1, "", ""),  # which dnsmasq
+                (1, "", ""),  # which unbound
+                (0, "BIND 9.18.1", ""),  # named -v
+            ]
+        )
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "warn"
+        assert "BIND (BIND 9.18.1)" in result.details
+
+    def test_dnsmasq_version_reported(self):
+        """dnsmasq's version is included when its version probe succeeds."""
+        ssh = create_mock_ssh(
+            [
+                (1, "", ""),  # which named
+                (0, "/usr/sbin/dnsmasq", ""),  # which dnsmasq
+                (1, "", ""),  # which unbound
+                (0, "Dnsmasq version 2.90", ""),  # dnsmasq --version
+            ]
+        )
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "warn"
+        assert "dnsmasq (Dnsmasq version 2.90)" in result.details
+
+
+class TestTypeCheckingBranch:
+    """Coverage for the type-checking-only import branch."""
+
+    def test_type_checking_imports_ssh_session(self, monkeypatch):
+        """The ``TYPE_CHECKING`` branch remains importable for type checkers."""
+        import importlib.util
+        import sys
+        import typing
+        from pathlib import Path
+
+        from auditless import checks_dns
+
+        probe_name = "auditless._checks_dns_typecheck_probe"
+        spec = importlib.util.spec_from_file_location(
+            probe_name, Path(checks_dns.__file__)
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setattr(typing, "TYPE_CHECKING", True)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(probe_name, None)
+        assert module.SSHSession.__name__ == "SSHSession"
+
+
 class TestRunAllDNSChecks:
     """Tests for run_all_dns_checks function."""
 

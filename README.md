@@ -4,7 +4,18 @@
 
 ## Enterprise-Grade Security Assessment Platform for Linux Infrastructure
 
-[![Production Ready](https://img.shields.io/badge/status-production%20ready-success)](https://github.com) [![Version](https://img.shields.io/badge/version-4.0.1-blue)](https://github.com) [![Tests](https://img.shields.io/badge/tests-507%20passing-success)](https://github.com) [![Coverage](https://img.shields.io/badge/coverage-87%25-green)](https://github.com) [![Code Quality](https://img.shields.io/badge/linting-0%20errors-success)](https://github.com) [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://python.org) [![Docker](https://img.shields.io/badge/docker-supported-blue)](https://docker.com) [![Lynis Parity](https://img.shields.io/badge/lynis%20parity-95%25-brightgreen)](https://github.com)
+[![Tests](https://github.com/Greg-2600/auditless/actions/workflows/tests.yml/badge.svg)](https://github.com/Greg-2600/auditless/actions/workflows/tests.yml)
+[![Lint](https://github.com/Greg-2600/auditless/actions/workflows/lint.yml/badge.svg)](https://github.com/Greg-2600/auditless/actions/workflows/lint.yml)
+[![Security](https://github.com/Greg-2600/auditless/actions/workflows/security.yml/badge.svg)](https://github.com/Greg-2600/auditless/actions/workflows/security.yml)
+[![CodeQL](https://github.com/Greg-2600/auditless/actions/workflows/codeql.yml/badge.svg)](https://github.com/Greg-2600/auditless/actions/workflows/codeql.yml)
+[![Docker](https://github.com/Greg-2600/auditless/actions/workflows/docker.yml/badge.svg)](https://github.com/Greg-2600/auditless/actions/workflows/docker.yml)
+[![Scorecard](https://github.com/Greg-2600/auditless/actions/workflows/scorecard.yml/badge.svg)](https://github.com/Greg-2600/auditless/actions/workflows/scorecard.yml)
+[![Release](https://github.com/Greg-2600/auditless/actions/workflows/release.yml/badge.svg)](https://github.com/Greg-2600/auditless/actions/workflows/release.yml)
+[![Production Ready](https://img.shields.io/badge/status-production%20ready-success)](https://github.com)
+[![Version](https://img.shields.io/badge/version-4.0.1-blue)](https://github.com)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://python.org)
+[![Lynis Parity](https://img.shields.io/badge/lynis%20parity-95%25-brightgreen)](https://github.com)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24489259.svg)](https://doi.org/10.5281/zenodo.24489259)
 
 ---
 
@@ -25,7 +36,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 - **📈 Hardening Index** — 0-100 scoring with per-category breakdown and quality gates
 - **📄 Multiple Output Formats** — Text, Markdown, and **JSON** for automation and integration
 - **⚙️ Profile System** — YAML-based configuration for environment-specific scanning
-- **⚡ Production Hardened** — Full test suite (334 tests passing), robust error handling, Docker-ready
+- **⚡ Production Hardened** — Full test suite (816 tests passing, 90% coverage), robust error handling, Docker-ready
 - **📋 Executive Reporting** — Professional reports with hardening scores and remediation guidance
 - **🔧 Extensible Architecture** — Modular design enables rapid custom check development
 - **🐳 Container Native** — Full Docker/Kubernetes support for CI/CD integration
@@ -58,6 +69,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 - [Usage](#usage)
 - [Security Check Reference](#security-check-reference)
 - [Report Formats](#report-formats)
+  - [Executive Summary](#executive-summary)
 - [Advanced Features](#advanced-features)
   - [Test ID System](#test-id-system)
   - [JSON Output Format](#json-output-format)
@@ -91,7 +103,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 | **File Integrity** | 3 | SUID binary monitoring, world-writable files, critical binary modification tracking |
 | **Process Security** | 3 | Network listener analysis, suspicious process locations, abnormal network behavior |
 | **Privilege Escalation** | 3 | Sudo misconfiguration, dangerous capabilities, known exploit vectors |
-| **Container/Kernel** | 2 | Container escape detection, kernel module integrity validation |
+| **Container/Kernel** | 4 | Container escape detection, runtime socket exposure (Docker/Podman/containerd), kubelet node CIS-lite settings (anonymous-auth, read-only-port, event-qps), kernel module integrity validation |
 | **Log Security** | 2 | Log tampering detection, unexpected privilege usage monitoring |
 | **Scheduled Tasks** | 2 | Cron job analysis, at job scanning, systemd timer review, allow/deny access control, world-writable job detection |
 | **Boot/Kernel Hardening** | 5 | GRUB password protection, kernel security parameters (sysctl), Secure Boot + module signature enforcement, livepatch status (report-only), extended sysctl pass (BPF, userns, forwarding) |
@@ -105,12 +117,13 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 | **System Tools** | 1 | Compiler presence on production, development tools audit |
 | **Hardware Security** | 2 | USB storage controls, hardware security module checks, USB device authorization (authorized_default, USBGuard, UDISKS) |
 | **Web Server** | 1 | Apache/Nginx configuration, version disclosure, SSL/TLS setup |
-| **Database** | 1 | MySQL/PostgreSQL security, authentication, remote access controls |
+| **TLS Certificates** | 1 | Local service certificate expiry (mail, database, web) with configurable warning threshold |
+| **Database** | 2 | MySQL/PostgreSQL security, authentication, remote access controls, Redis/Memcached/Elasticsearch bind and auth exposure |
 | **Mail Server** | 1 | Postfix/Exim/Sendmail relay protection, TLS configuration |
 | **Application Security** | 1 | PHP configuration hardening, exact dangerous-function allowlist, version disclosure, FPM pool user/socket/bind and opcache API restrictions |
 | **Name Service** | 1 | DNS resolver configuration, DNSSEC validation, redundancy checks |
 
-**Total: 100+ Security Checks** across **24 domains**
+**Total: 100+ Security Checks** across **25 domains**
 
 ### Platform Capabilities
 
@@ -297,6 +310,12 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
 - `POST /api/scans` starts a scan (same CLI pipeline — same checks,
   same reports); poll `GET /api/scans/{id}`; `GET .../report?format=md`
   re-renders finished reports; `GET /api/profiles` lists scan profiles
+- `GET /api/scheduler/status` reports scheduler queue health: next runs,
+  lag, recent failures, and whether the scheduler worker is busy
+- `GET /healthz` stays public and reports service status, version,
+  uptime, and in-memory scan queue depth (queued + running jobs)
+- `GET /metrics` returns Prometheus text gauges: stored report counts
+  (total and by status), hardening index, scan durations, and queue depth
 - The SSH password is write-only: in server memory for the run only —
   never stored, logged, or returned by the API. The dashboard binds to
   localhost; do not expose it to untrusted networks without authentication
@@ -317,7 +336,8 @@ curl -H "Authorization: Bearer $AUDITLESS_TOKEN" http://127.0.0.1:8080/api/scans
 ```
 
 Without the variable, the historical behavior applies (loopback-only,
-no auth). `/`, `/docs`, `/openapi.json` and `/healthz` stay public.
+no auth). `/`, `/docs`, `/openapi.json` and `/healthz` stay public;
+`/metrics` is guarded like the API routes.
 
 ### Operator trust: encrypted secrets, audit trail
 
@@ -360,16 +380,37 @@ open http://127.0.0.1:8080/   # UI, Swagger at /docs
 
 Bind address and port are env-driven (flags win over env, env over
 defaults). Bare `--serve` stays on loopback; compose binds all interfaces
-*inside* the container while publishing to host loopback only:
+*inside* the container while publishing to host loopback only by default.
+`AUDITLESS_BIND` sets the host address the port is published on (default
+`127.0.0.1`); it is not `AUDITLESS_HOST`, which controls the bind inside
+the container:
 
 ```bash
 # Local: defaults 127.0.0.1:8080, or override per run
 AUDITLESS_HOST=0.0.0.0 AUDITLESS_PORT=9000 python -m auditless --serve
 python -m auditless --serve --serve-host 127.0.0.1 --serve-port 9000
 
-# Compose: published to host loopback regardless of container bind
+# Compose: published to host loopback by default
 AUDITLESS_PORT=9000 docker compose up -d   # -> http://127.0.0.1:9000/
 ```
+
+For LAN access, publish on all host interfaces with `AUDITLESS_BIND`:
+
+```bash
+AUDITLESS_BIND=0.0.0.0 AUDITLESS_PORT=8188 docker compose up -d
+# -> http://<lan-ip>:8188/
+```
+
+Or put the same two lines in a `.env` file next to `docker-compose.yml`:
+
+```bash
+AUDITLESS_BIND=0.0.0.0
+AUDITLESS_PORT=8188
+```
+
+`0.0.0.0` exposes the service to every network the host is on (the LAN),
+so set `AUDITLESS_TOKEN` and keep the host firewall limited to trusted
+networks. The default remains `127.0.0.1` (loopback only).
 
 Binding anywhere off loopback prints a warning: set `AUDITLESS_TOKEN`
 (bearer auth on every `/api/*` route) and put TLS in front before
@@ -388,8 +429,9 @@ exposing it.
   is recommended. CLI: `--jump-host`, `--jump-user`, `--jump-port`,
   `--jump-key-file`, `--jump-password`.
 - **Reports** (`/api/reports`) persist across restarts; **diff**
-  (`/api/diff?from_id=..&to_id=..`, plus the UI Compare button) shows
-  fixed vs regressed checks and the hardening-index delta per host.
+  (`/api/diff?from_id=..&to_id=..`) shows fixed/regressed/changed checks.
+  The UI compare card filters by host and lets you pick any baseline and
+  current report; lists filter by host, status and date; filters sync to URL.
 - **Backups** (`POST /api/maintenance/backup`, plus a daily automatic
   snapshot, pruned server-side) protect the SQLite store.
 
@@ -397,18 +439,44 @@ exposing it.
 
 Every check carries its Lynis-style test ID at runtime (`CHECK_TEST_IDS`
 registry in `auditless/test_ids.py` — attached by decorator, no manual
-patching), and each ID maps to controls across four frameworks
+patching), and each ID maps to controls across seven frameworks
 (`auditless/compliance.py`, best effort with direct/partial levels;
 out-of-scope checks are explicitly listed, never silent):
 
 - CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0
-- CIS Debian Linux 12 Benchmark v1.0.0
+- CIS Debian Linux 12 / 13 Benchmarks v1.0.0
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
+- CIS Rocky Linux 9 / AlmaLinux OS 9 Benchmarks v3.0.1
 - PCI-DSS v4.0 (focused overlay: firewall, auth, logging, integrity)
 
+Rocky Linux 9 and AlmaLinux OS 9 reuse the RHEL 9 control numbering,
+so their scores match the RHEL map while the catalog pins each
+benchmark's own title and version.
+
+Auto-detection reads the report's OS string: Debian 13 (`trixie` or
+13), then Debian 12, Rocky Linux 9, AlmaLinux OS 9, the RHEL family
+(`rhel`, `red hat`, `centos`, `oracle`), then Ubuntu; unknown OS strings score
+against Ubuntu 22.04, but the response marks the fallback explicitly
+(`detection.matched=false`, `detection.fallback=true`, with a reason)
+so an unrecognised distro is never silently presented as a match. Pass
+an explicit framework id to override detection.
+
 ```bash
-curl http://127.0.0.1:8080/api/compliance/controls | head -c 300
+# Versioned catalog: framework ids, pinned versions, and mapping counts
+curl http://127.0.0.1:8080/api/compliance/v1/frameworks
+# Versioned control catalog for one benchmark
+curl "http://127.0.0.1:8080/api/compliance/v1/controls?framework=cis-ubuntu22"
 ```
+
+The `/api/compliance/v1/...` namespace is the stable contract for
+machine consumers: `GET /v1/frameworks` returns pinned benchmark ids and
+versions, `GET /v1/controls` returns the test-ID mapping, and
+`GET /v1/hosts/{id}` scores a host's latest report. The legacy
+unversioned routes remain as aliases for backward compatibility.
+
+The dashboard's **Compliance coverage** card lists the mapped test-ID
+count and the reason every extended (non-CIS) check is unmapped for the
+selected framework, so coverage gaps stay visible instead of silent.
 
 - `GET /api/hosts/{id}/compliance?framework=auto` scores the host's
   latest report (auto-detects the distro from the report, `auto` is the
@@ -438,14 +506,31 @@ The UI "fix" link on any saved report shows proposals with risk badges
 (`safe` = file writes; `service` = touches sshd + reload) and an
 Approve & apply button with live results. Operators add fixes by
 appending a `Remediation` entry (see `docs/REMEDIATION_AUTHORING.md`).
+
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
+
+For air-gapped hosts, export the same reviewable commands as a POSIX
+shell script and carry it to the target. Nothing runs at export time;
+review the sections, then run as root:
+
+```bash
+# All catalog fixes to stdout, or one/more by id
+auditless fix export --format sh
+auditless fix export --id ssh-password-auth --id usb-storage --output fixes.sh
+
+# On the offline host
+sudo sh fixes.sh
+```
+
+Exported lines keep their own `sudo -S` prefix, so ordering, validation
+and reload behaviour match an approved apply.
 
 ### Unattended schedules, trends & drift alerts
 
 The serving process runs a 30s scheduler loop (`--no-scheduler` opts
 out). Schedules are cron expressions per saved host with a notification
-policy (`regression` | `threshold` | `always` | `never`):
+policy (`regression` | `threshold` | `always` | `never` | `digest`):
 
 ```bash
 # Equivalent API calls (ApiClient shown)
@@ -461,6 +546,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   scores, or every run) POST a JSON payload to the webhook. Webhook URLs
   are write-only: stored server-side, flagged `has_webhook`, never
   returned or logged.
+- `digest` replaces per-run pages with one `scan.digest` summary at most
+  once every 24 hours per schedule. The payload covers the host's runs
+  in that window (completed/failed counts, latest/min/max/average
+  hardening index, plus the latest fixed/regressed checks); the delivery
+  marker lives in the audit trail so a restart does not resend it.
+- Each schedule's `next_run` carries a stable per-schedule jitter of up
+  to 30 seconds, so many hosts on the same cron do not all start at
+  once. The overlap guard still skips a schedule that is already
+  running; a later tick never stacks a second copy.
 - **Trends** (`GET /api/hosts/{id}/trend`) return chronological hardening
   scores for charting; the UI draws per-host SVG sparklines.
 - **Range scan** (`POST /api/scans/range`) probes a network for hosts with
@@ -602,11 +696,30 @@ python -m auditless <hostname> <username> <password> [options]
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
 | `--format {text\|md\|json}` | text | Report output format (text, Markdown, or JSON) |
 | `--output PATH` | stdout | Report file destination |
-| `--scan-ports PORTS` | 22,80,443,3306,5432 | Comma-separated port list for scanning |
+| `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
 | `--ask-password` | — | Interactive password prompt |
 | `--enable-rootkit-scan` | — | Execute rkhunter if available on target |
 | `--check-package-hygiene` | — | Analyze orphaned/unused packages |
+
+#### Shell Completions
+
+Generate tab completion for every CLI flag and test ID (bash, zsh, or fish):
+
+```bash
+# bash
+auditless completions bash > ~/.local/share/bash-completion/completions/auditless
+
+# zsh (place the file in a directory on your $fpath)
+auditless completions zsh > ~/.zsh/completions/_auditless
+
+# fish
+auditless completions fish > ~/.config/fish/completions/auditless.fish
+```
+
+Completions are generated from the live argument parser and the canonical
+test-ID registry, so new flags and checks are picked up automatically.
+In bash, `--only-tests` and `--skip-tests` complete comma-separated test IDs.
 
 ### Usage Examples
 
@@ -710,7 +823,7 @@ EOF
 
 # Run with profile
 python -m auditless server.example.com admin password \
-  --profile production.yaml \
+  --profile ~/.config/auditless/profiles/production.yaml \
   --format json
 
 # Combine profile with custom options
@@ -740,6 +853,13 @@ python -m auditless server.example.com admin password \
 ```
 
 #### Custom Port Scanning
+
+With no `--scan-ports`, Auditless probes 24 common service ports
+concurrently: 21 (FTP), 22 (SSH), 23 (Telnet), 25 (SMTP), 53 (DNS),
+80 (HTTP), 110 (POP3), 111 (rpcbind), 139/445 (SMB), 143 (IMAP),
+443 (HTTPS), 993 (IMAPS), 995 (POP3S), 2049 (NFS), 3306 (MySQL),
+3389 (RDP), 5432 (PostgreSQL), 5900 (VNC), 6379 (Redis),
+8080/8443 (HTTP alternate), 9200 (Elasticsearch), 27017 (MongoDB).
 
 ```bash
 # Scan specific service ports
@@ -808,7 +928,8 @@ python -m auditless remote.example.com admin password \
 | **Network Listeners** | Public service exposure | Categorize SSH, HTTP, DB, DNS, other | Firewall rule suggestions |
 | **SSH Hardening** | Configuration analysis | PasswordAuth, PermitRootLogin, Port 22 | sshd_config modifications |
 | **Firewall Status** | ufw/firewalld/iptables | WARN: inactive | Enable firewall commands |
-| **Time Synchronization** | NTP/chrony status | FAIL: not synchronized | chrony/systemd-timesyncd setup |
+| **Time Synchronization** | NTP/chrony status, NTS sources, clock skew | WARN: not synchronized, no NTS sources, or skew >1s | chrony/systemd-timesyncd setup |
+| **Local Service Certificates** | Postfix/Dovecot/PostgreSQL/MySQL/Nginx/Apache cert expiry | WARN: expires within 30 days; FAIL: already expired | Renew certificates and automate rotation |
 
 ### Account Security
 
@@ -1044,7 +1165,7 @@ return _fail(
 
 ### JSON Output Format
 
-Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools.
+Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools. Use `--format sarif` or `--format junit` for code-scanning and test-tab ingestion; see [CI outputs](docs/CI_OUTPUTS.md). To fail a pipeline on findings in selected categories, use the offline [policy gate](docs/POLICY_GATE.md) (`scripts/policy_gate.py`) or the equivalent [OPA/Rego example](examples/opa/auditless.rego).
 
 #### JSON Structure
 
@@ -1174,9 +1295,36 @@ for check in failed:
 - **Compliance Reporting:** Generate audit trails for PCI-DSS, SOC 2
 - **Fleet Management:** Aggregate results from hundreds of servers
 
+### Executive Summary
+
+Render a one-page executive summary from archived JSON reports (no SSH,
+store or API calls; the output is reproducible from the evidence files):
+
+```bash
+# Produce JSON evidence now and keep last week's copy
+auditless web-01 admin --ask-password --format json > current.json
+
+# Compare against an older report for delta and trend
+auditless summary current.json --previous last-week.json --format md
+
+# Pipeline form: pipe a scan straight into the summary
+auditless web-01 admin --ask-password --format json | auditless summary -
+```
+
+The page shows the hardening index and level, the delta and trend against
+the most recent `--previous` report (repeat the flag with older files in
+chronological order), the top five FAIL/WARN findings, and one next
+action per finding. Risks are ranked by **severity × exposure**: FAIL
+weighs 3 and WARN weighs 1, multiplied by the category's exposure
+(`(100 − category index) / 100`), so a failure in a broadly weak area
+outranks the same failure in an otherwise healthy one. All reports must
+describe the same hostname; mismatches exit with status 2 rather than
+comparing unrelated systems. Use `--format text` for plain text and
+`--output PATH` to write the page to a file.
+
 ### Scan Profiles & Configuration System
 
-Customize scan behavior, skip irrelevant checks, and optimize performance with flexible YAML-based configuration profiles—ideal for environment-specific scanning requirements.
+Customize scan behavior, skip irrelevant checks, and optimize performance with flexible YAML-based configuration profiles—ideal for environment-specific scanning requirements. Tune FIM database freshness (`FINT-4316`) with `fim_max_age_days` (1-3650 days, default 90; bad values fall back to 90), and the local service certificate warning window (`TLS-4500`) with `tls_cert_warn_days` (1-3650 days, default 30; bad values fall back to 30).
 
 #### Profile Structure
 
@@ -1206,7 +1354,8 @@ skip_tests:
 # Performance tuning
 timeout: 10              # SSH connection timeout (seconds)
 command_timeout: 90      # Individual command timeout (seconds)
-
+fim_max_age_days: 90     # FIM DB age limit (days, 1-3650)
+tls_cert_warn_days: 30   # Warn when service certs expire within N days (1-3650)
 # Reporting options
 verbose: false
 show_warnings_only: false
@@ -1218,14 +1367,14 @@ custom_settings:
   compliance_framework: "CIS Benchmark Level 2"
 ```
 
-#### Profile Discovery Paths
+#### Profile Locations
 
-The scanner automatically searches for profiles in the following locations (in order):
-
-1. **User Config:** `~/.config/auditless/profiles/`
-2. **System Config:** `/etc/auditless/profiles/`
-3. **Current Directory:** `./profiles/`
-4. **Custom Path:** Specified via `--profile /path/to/profile.yaml`
+`--profile` loads exactly the path you pass (absolute, or relative to the
+current directory); bare names are not searched for, and `~` is expanded
+by your shell, not Auditless. The dashboard (`GET /api/profiles`) scans
+`./profiles/`, `~/.config/auditless/profiles/`, `~/.auditless/profiles/`
+and `/etc/auditless/profiles/`, plus `./auditless.yaml`,
+`./.auditless.yaml` and `profile.yaml` in each config directory.
 
 #### Creating Profile Templates
 
@@ -1273,8 +1422,8 @@ skip_tests:
 #### Profile Usage Examples
 
 ```bash
-# Use named profile from config directory
-python -m auditless HOST USER PASS --profile production.yaml
+# Use a full path (profiles are not searched by name)
+python -m auditless HOST USER PASS --profile /etc/auditless/profiles/ci.yaml
 
 # Use absolute path to profile
 python -m auditless HOST USER PASS --profile /opt/security/profiles/cis-benchmark.yaml
@@ -1525,7 +1674,7 @@ auditless/
 │   ├── scanner.py                  # TCP port scanner (lightweight) (56 lines)
 │   └── ssh_client.py               # Paramiko SSH wrapper (60 lines)
 ├── tests/
-│   └── test_auditless.py        # Comprehensive test suite (87 tests, 1,100+ lines)
+│   └── test_auditless.py        # Comprehensive test suite (341 tests, 4,100+ lines)
 ├── .github/
 │   └── copilot-instructions.md     # Development agent configuration
 ├── Dockerfile                       # Production container image definition
@@ -1777,33 +1926,33 @@ black auditless/ tests/ && ruff check auditless/ tests/
 
 ### Test Suite Overview
 
-**Status:** 469 unit tests passing + 14 end-to-end tests (100% pass rate)  
-**Coverage:** 85% overall  
-**Framework:** pytest 7.0+  
-**Execution Time:** ~8 seconds (unit), ~1 minute (e2e, containerized)
+**Status:** 816 passing locally; 16 e2e skipped (`AUDITLESS_E2E=1` in CI)  
+**Coverage:** 90% overall  
+**Framework:** pytest 9.x  
+**Execution Time:** ~39 seconds (full local suite, e2e skipped)
 
 ### Module Coverage Breakdown
 
 | Module | Stmts | Cover | Focus Areas |
 | ------ | ----- | ------- | -------- | ----------- |
-| `checks.py` | 1337 | **74%** | Security check logic, threat detection |
-| `cli.py` | 122 | **90%** | Argument parsing, orchestration |
-| `report.py` | 361 | **88%** | Text/Markdown/JSON formatting |
-| `scanner.py` | 29 | **100%** | Port scanning logic |
-| `ssh_client.py` | 37 | **100%** | SSH connection wrapper |
-| `dashboard.py` | 648 | **90%** | FastAPI app, UI, API routes |
-| `store.py` / `scheduler.py` / `compliance.py` / `client.py` | — | **90–100%** | Persistence, scheduling, scoring, API client |
+| `checks.py` | 1823 | **82%** | Security check logic, threat detection |
+| `cli.py` | 201 | **93%** | Argument parsing, orchestration |
+| `report.py` | 379 | **92%** | Text/Markdown/JSON formatting |
+| `scanner.py` | 81 | **95%** | Port scanning logic |
+| `ssh_client.py` | 213 | **95%** | SSH connection wrapper |
+| `dashboard.py` | 976 | **89%** | FastAPI app, UI, API routes |
+| `store.py` | 315 | **96%** | Persistence |
+| `scheduler.py` | 90 | **94%** | Scheduling |
+| `compliance.py` | 96 | **100%** | Compliance scoring |
+| `client.py` | 202 | **99%** | API client |
+| **Total** | **6045** | **90%** | All modules |
 
 ### Test Categories
 
-#### Unit Tests (107 total)
-
-- **Check Logic** (70 tests): Pass/warn/fail scenarios, error handling
-- **CLI Interface** (13 tests): Argument parsing, validation
-- **Port Scanner** (5 tests): Port scanning, connection handling
-- **SSH Session** (3 tests): Connection management, command execution
-- **Report Rendering** (6 tests): Text/Markdown formatting, status grouping
-- **Data Structures** (10 tests): CheckResult, SystemInfo, detailed security info
+The suite is organized by module under `tests/` (core checks, domain checks,
+dashboard/API, store, scheduler, SSH, compliance, packaging, docs, and e2e).
+It currently collects 832 tests: 816 pass locally and the 16 containerized
+e2e tests are skipped unless `AUDITLESS_E2E=1` is set.
 
 #### Test Execution
 
@@ -1842,7 +1991,7 @@ pytest tests/ -s
 pytest tests/ -vv --tb=long
 ```
 
-#### End-to-End Suite (`tests/test_e2e.py`, 15 tests)
+#### End-to-End Suite (`tests/test_e2e.py`, 16 tests)
 
 Spins up real containers — a throwaway OpenSSH server plus the app image —
 and exercises every feature through the public `ApiClient`: CLI scans in
@@ -2551,18 +2700,18 @@ python -m auditless host user password
 
 ### Permission Denied for Specific Checks
 
-Some checks require elevated privileges. Configure sudo access:
+Some checks need elevated privileges. Never grant a blanket
+`NOPASSWD: ALL` or passwordless shells. Scope sudo to the commands a
+run actually needs. See the [sudo scoping guide](docs/SUDO_SCOPING.md)
+and the [scoped sudoers example](examples/sudoers/auditless).
 
 ```bash
-# Edit sudoers (use visudo)
-sudo visudo
+# Inspect effective rights before and after any change.
+sudo -l
+sudo visudo -c
 
-# Add lines (adjust commands as needed):
-scanuser ALL=(ALL) NOPASSWD: /bin/ss
-scanuser ALL=(ALL) NOPASSWD: /sbin/iptables
-scanuser ALL=(ALL) NOPASSWD: /usr/bin/apt-get
-scanuser ALL=(ALL) NOPASSWD: /usr/bin/yum
-scanuser ALL=(ALL) NOPASSWD: /usr/sbin/rkhunter
+# Edit with visudo, validate, then re-check sudo -l.
+sudo visudo
 ```
 
 ### Docker Issues
@@ -2785,7 +2934,7 @@ sudo ausearch -k scanner_activity  # If auditd configured
 | ------ | ------- | --------- | ----- |
 | **Single Host Scan** | 45-75s | 30-45s | Depends on system load, network latency |
 | **SSH Connection** | 2-5s | 1-2s | With key-based auth |
-| **Port Scan** | 5-10s | 2-5s | Default ports (5), concurrent execution |
+| **Port Scan** | 5-10s | 2-5s | 24 common ports, concurrent execution |
 | **Check Execution** | 30-60s | 20-40s | 36+ checks, sequential execution |
 | **Report Generation** | <1s | <1s | Negligible impact |
 
@@ -2902,7 +3051,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Cite this software using [CITATION.cff](CITATION.cff).
+Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.24489260](https://doi.org/10.5281/zenodo.24489260).
 
 ---
 
@@ -2936,7 +3085,7 @@ Cite this software using [CITATION.cff](CITATION.cff).
   - Exclusive mode (run only specified tests)
   - Configurable timeouts (connection and command)
   - Environment-specific profiles (production, development, compliance)
-  - Auto-discovery from `~/.config/auditless/profiles/`, `/etc/auditless/profiles/`
+  - Dashboard discovery from user and system config directories
   - Template profile generator
 
 - ✅ **Test Filtering** — Granular control over scan execution
@@ -3003,8 +3152,8 @@ Cite this software using [CITATION.cff](CITATION.cff).
 
 #### Quality Assurance
 
-- ✅ 107 unit tests (100% pass rate)
-- ✅ 66% code coverage (71% checks.py, 100% scanner.py, 100% ssh_client.py)
+- ✅ 816 tests passing locally (16 e2e tests run in CI)
+- ✅ 90% code coverage (82% checks.py, 95% scanner.py, 95% ssh_client.py)
 - ✅ Zero linting errors (ruff, black)
 - ✅ Production hardened
 
@@ -3020,7 +3169,7 @@ Cite this software using [CITATION.cff](CITATION.cff).
 ## Authors & Acknowledgments
 
 **Lead Developer:** Greg B  
-**Current Version:** v2.0.0 (January 2026)  
+**Current Version:** v4.0.1 (January 2026)  
 **Project Status:** Production Ready — 95%+ Lynis Feature Parity  
 **Special Thanks:** Paramiko team, pytest community, Python security tools ecosystem, Lynis project inspiration
 
@@ -3029,11 +3178,54 @@ Cite this software using [CITATION.cff](CITATION.cff).
 ## Enterprise Linux Security Assessment Platform
 
 [![Production Ready](https://img.shields.io/badge/status-production%20ready-success)](https://github.com)
-[![Version](https://img.shields.io/badge/version-2.0.0-blue)](https://github.com)
-[![Tests Passing](https://img.shields.io/badge/tests-107%2F107-success)](https://github.com)
+[![Version](https://img.shields.io/badge/version-4.0.1-blue)](https://github.com)
+[![Tests Passing](https://img.shields.io/badge/tests-816%2F816-success)](https://github.com)
 [![Lynis Parity](https://img.shields.io/badge/lynis%20parity-95%25-brightgreen)](https://github.com)
 [![Docker](https://img.shields.io/badge/docker-supported-blue)](https://docker.com)
 
 ### Built with ❤️ for security professionals worldwide
 
 Achieving enterprise-grade security assessment with the simplicity of agentless SSH
+
+---
+
+## Redacted Reports for Sharing
+
+Use `--redact` to strip identifying values from the report this run emits
+(printed to stdout or written via `--output`). It is opt-in: without the
+flag, and for stored/dashboard reports, output is unchanged.
+
+```bash
+auditless web.example.com admin --ask-password \
+  --format md --redact ips,users --output shared-report.md
+```
+
+- `ips` replaces valid IPv4/IPv6 literals with `[REDACTED-IP]` while
+  leaving version numbers, timestamps, CIDR suffixes and MACs intact.
+- `users` replaces usernames in the logged-in and SSH-login fields with
+  `[REDACTED-USER]`.
+
+Unknown kinds are rejected with a clear CLI error; redaction never changes
+the stored report or the hardening index.
+
+---
+
+## Webhook signature verification
+
+Scheduled-scan webhooks can be HMAC-signed by setting
+`AUDITLESS_WEBHOOK_SECRET` on the Auditless server. Each delivery then
+carries `X-Auditless-Signature: sha256=<hex>` over the exact request
+body. See [docs/WEBHOOK_VERIFICATION.md](docs/WEBHOOK_VERIFICATION.md)
+for a copy-paste receiver check and replay guidance.
+
+---
+
+## Dashboard theme and printed reports
+
+The dashboard uses a dark theme by default, or light when the operating
+system prefers it. The header button switches themes and remembers the
+choice in the browser.
+
+Rendered reports have a **Print report** button. The print stylesheet
+hides scan controls and other panels, and prints the report on white
+paper with page-break-friendly tables.

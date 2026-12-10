@@ -57,4 +57,6 @@ def test_healthz_is_not_rate_limited(client, monkeypatch) -> None:
     with pytest.raises(ApiError) as excinfo:
         client.create_token("blocked")
     assert excinfo.value.status == 429
-    assert client.health() == {"status": "ok"}
+    # /healthz now also reports version, uptime and queue depth; only the
+    # liveness status is relevant here.
+    assert client.health()["status"] == "ok"

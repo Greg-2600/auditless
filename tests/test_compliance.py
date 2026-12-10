@@ -5,9 +5,11 @@ import pytest
 from auditless.client import ApiError
 from auditless.compliance import (
     BENCHMARK,
+    FRAMEWORKS,
     TEST_CIS,
     UNMAPPED_REASONS,
     compliance_summary,
+    framework_catalog,
 )
 from auditless.test_ids import CHECK_TEST_IDS
 
@@ -86,18 +88,188 @@ def test_detect_framework():
 
     assert detect_framework("Ubuntu 22.04.5 LTS") == "cis-ubuntu22"
     assert detect_framework("Debian GNU/Linux 12 (bookworm)") == "cis-debian12"
+    assert detect_framework("Debian GNU/Linux 13 (trixie)") == "cis-debian13"
+    assert detect_framework("Debian GNU/Linux 13.1") == "cis-debian13"
+    assert detect_framework("Debian trixie/sid") == "cis-debian13"
     assert detect_framework("Red Hat Enterprise Linux 9.4") == "cis-rhel9"
-    assert detect_framework("Rocky Linux 9.3") == "cis-rhel9"
+    assert detect_framework("Rocky Linux 9.3") == "cis-rocky9"
+    assert detect_framework("CentOS Stream 9") == "cis-rhel9"
+    assert detect_framework("AlmaLinux 9.4") == "cis-almalinux9"
+    assert detect_framework("AlmaLinux OS 9.4") == "cis-almalinux9"
+    assert detect_framework("Oracle Linux Server 9.4") == "cis-rhel9"
     assert detect_framework("") == "cis-ubuntu22"
     assert detect_framework("Something Else 1.0") == "cis-ubuntu22"
+
+
+def test_auto_detection_records_match():
+    summary = compliance_summary(
+        {
+            "system": {"os": "Debian GNU/Linux 12 (bookworm)"},
+            "summary": {},
+            "checks": [],
+        }
+    )
+    assert summary["detection"] == {
+        "mode": "auto",
+        "os": "Debian GNU/Linux 12 (bookworm)",
+        "framework": "cis-debian12",
+        "matched": True,
+        "fallback": False,
+        "reason": "",
+    }
+
+
+def test_auto_detection_marks_unknown_distro_fallback():
+    summary = compliance_summary(
+        {"system": {"os": "Something Else 1.0"}, "summary": {}, "checks": []}
+    )
+    assert summary["framework"] == "cis-ubuntu22"
+    detection = summary["detection"]
+    assert detection["mode"] == "auto"
+    assert detection["matched"] is False
+    assert detection["fallback"] is True
+    assert "fell back to cis-ubuntu22" in detection["reason"]
+
+
+def test_auto_detection_marks_empty_os_fallback():
+    summary = compliance_summary({"summary": {}, "checks": []})
+    assert summary["framework"] == "cis-ubuntu22"
+    assert summary["detection"]["fallback"] is True
+    assert summary["detection"]["os"] == ""
+
+
+def test_explicit_framework_records_mode():
+    summary = compliance_summary({"summary": {}, "checks": []}, "pci-dss4")
+    assert summary["detection"] == {
+        "mode": "explicit",
+        "os": "",
+        "framework": "pci-dss4",
+        "matched": True,
+        "fallback": False,
+        "reason": "",
+    }
 
 
 def test_frameworks_all_registered():
     from auditless.compliance import FRAMEWORKS
 
-    assert set(FRAMEWORKS) == {"cis-ubuntu22", "cis-debian12", "cis-rhel9", "pci-dss4"}
+    assert set(FRAMEWORKS) == {
+        "cis-ubuntu22",
+        "cis-debian12",
+        "cis-debian13",
+        "cis-rhel9",
+        "cis-rocky9",
+        "cis-almalinux9",
+        "pci-dss4",
+    }
     for fw in FRAMEWORKS.values():
         assert fw.title and fw.version and fw.sections and fw.titles
+
+
+def test_framework_catalog_pins_versions_and_is_deterministic():
+    """The catalog is sorted by id and mirrors live mapping metadata."""
+    catalog = framework_catalog()
+    assert [entry["id"] for entry in catalog] == sorted(FRAMEWORKS)
+    assert catalog == framework_catalog()
+    by_id = {entry["id"]: entry for entry in catalog}
+    assert by_id["cis-ubuntu22"]["version"] == "v2.0.0"
+    assert by_id["cis-ubuntu22"]["benchmark"].endswith("v2.0.0")
+    assert by_id["cis-rocky9"]["version"] == "v3.0.1"
+    assert by_id["cis-almalinux9"]["version"] == "v3.0.1"
+    assert by_id["pci-dss4"]["version"] == "v4.0"
+    for entry in catalog:
+        assert entry["controls"] >= 1
+        assert entry["mapped_checks"] == len(FRAMEWORKS[entry["id"]].mapping)
+        assert entry["unmapped_checks"] == len(FRAMEWORKS[entry["id"]].unmapped)
+
+
+def test_debian13_framework_is_a_documented_delta_from_debian12():
+    """Debian 13 reuses control IDs but names its own services and version."""
+    from auditless.compliance import FRAMEWORKS
+
+    debian12 = FRAMEWORKS["cis-debian12"]
+    debian13 = FRAMEWORKS["cis-debian13"]
+    assert debian13.mapping == debian12.mapping
+    assert debian13.unmapped == debian12.unmapped
+    assert debian13.version == "v1.0.0"
+    assert "13" in debian13.title and "12" in debian12.title
+    assert "timesyncd" in debian13.titles["2.2"]
+    assert debian13.titles["2.2"] != debian12.titles["2.2"]
+    assert "nftables" in debian13.titles["3.4"]
+    assert "iptables" not in debian13.titles["3.4"]
+
+
+def test_debian13_auto_detection_and_scoring():
+    report = {
+        "system": {"os": "Debian GNU/Linux 13 (trixie)"},
+        "summary": {},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH",
+                "status": "pass",
+                "recommendation": "",
+            },
+        ],
+    }
+    summary = compliance_summary(report)
+    assert summary["framework"] == "cis-debian13"
+    assert summary["detection"]["matched"] is True
+    assert summary["detection"]["fallback"] is False
+    assert "Debian Linux 13" in summary["benchmark"]
+    assert summary["coverage"]["mapped_checks"] == 1
+    ssh = next(c for c in summary["controls"] if c["control"] == "5.2")
+    assert ssh["status"] == "pass"
+    explicit = compliance_summary(report, "cis-debian13")
+    assert explicit["framework"] == "cis-debian13"
+    assert explicit["controls"] == summary["controls"]
+
+
+def test_rocky_and_alma_reuse_rhel_control_numbering():
+    """Rocky/Alma pin their own benchmark titles but reuse the RHEL 9 map."""
+    from auditless.compliance import FRAMEWORKS
+
+    rhel = FRAMEWORKS["cis-rhel9"]
+    for framework_id, title in (
+        ("cis-rocky9", "CIS Rocky Linux 9 Benchmark"),
+        ("cis-almalinux9", "CIS AlmaLinux OS 9 Benchmark"),
+    ):
+        framework = FRAMEWORKS[framework_id]
+        assert framework.title == title
+        assert framework.version == "v3.0.1"
+        assert framework.mapping == rhel.mapping
+        assert framework.sections == rhel.sections
+        assert framework.titles == rhel.titles
+        assert framework.unmapped == rhel.unmapped
+
+
+def test_rocky_and_alma_auto_detection_and_scoring():
+    for os_string, framework_id in (
+        ("Rocky Linux 9.3", "cis-rocky9"),
+        ("AlmaLinux OS 9.4", "cis-almalinux9"),
+    ):
+        report = {
+            "system": {"os": os_string},
+            "summary": {},
+            "checks": [
+                {
+                    "test_id": "SSH-7408",
+                    "item": "SSH",
+                    "status": "pass",
+                    "recommendation": "",
+                },
+            ],
+        }
+        summary = compliance_summary(report)
+        assert summary["framework"] == framework_id
+        assert summary["detection"]["matched"] is True
+        assert summary["detection"]["fallback"] is False
+        assert summary["coverage"]["mapped_checks"] == 1
+        ssh = next(c for c in summary["controls"] if c["control"] == "5")
+        assert ssh["status"] == "pass"
+        explicit = compliance_summary(report, framework_id)
+        assert explicit["framework"] == framework_id
+        assert explicit["controls"] == summary["controls"]
 
 
 def test_pci_scoring_and_auto_detection():
@@ -188,8 +360,15 @@ def test_host_compliance_endpoint(client, monkeypatch):
     assert by_control["5.2"]["status"] == "warn"
     assert comp["coverage"]["total_checks"] == 3
     assert [e["test_id"] for e in comp["extended"]] == ["STOR-6310"]
+    versioned = client.compliance_v1_host(host["id"])
+    assert versioned["api_version"] == "v1"
+    assert versioned["controls"] == comp["controls"]
+    assert versioned["coverage"] == comp["coverage"]
     with pytest.raises(ApiError) as exc_info:
         client.host_compliance("missing")
+    assert exc_info.value.status == 404
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host("missing")
     assert exc_info.value.status == 404
 
 
@@ -205,6 +384,34 @@ def test_compliance_controls_catalog(client):
     assert "10.4" in pci["controls"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_controls(framework="soc2")
+    assert exc_info.value.status == 400
+
+
+def test_compliance_v1_catalog_and_controls(client):
+    """The v1 namespace exposes the same catalog plus pinned metadata."""
+    frameworks = client.compliance_v1_frameworks()
+    assert [entry["id"] for entry in frameworks] == sorted(FRAMEWORKS)
+    ubuntu = next(f for f in frameworks if f["id"] == "cis-ubuntu22")
+    assert ubuntu == {
+        "id": "cis-ubuntu22",
+        "title": "CIS Ubuntu Linux 22.04 LTS Benchmark",
+        "version": "v2.0.0",
+        "benchmark": "CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0",
+        "controls": len(
+            {control for mappings in TEST_CIS.values() for control, _level in mappings}
+        ),
+        "mapped_checks": len(TEST_CIS),
+        "unmapped_checks": len(UNMAPPED_REASONS),
+    }
+    legacy = client.compliance_controls()
+    versioned = client.compliance_v1_controls()
+    assert versioned["api_version"] == "v1"
+    assert versioned["framework"] == legacy["framework"]
+    assert versioned["mapping"] == legacy["mapping"]
+    assert versioned["unmapped"] == legacy["unmapped"]
+    assert versioned["controls"] == legacy["controls"]
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_controls(framework="soc2")
     assert exc_info.value.status == 400
 
 

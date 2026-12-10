@@ -1,18 +1,21 @@
 """Tests for the Auditless FastAPI dashboard + documented API.
 
-The suite talks to the app exclusively through the first-party
-ApiClient (real HTTP against uvicorn), so every assertion exercises the
-public API surface exactly as users see it.
+The suite talks to the app through the first-party ApiClient (real HTTP
+against uvicorn), so every assertion exercises the public API surface
+exactly as users see it. Transport-sensitive path guards use an in-process
+TestClient so an unread request body cannot reset a Windows socket.
 """
 
+import asyncio
 import json
 import socket
+import time
 from pathlib import Path
 
 import pytest
 
 from auditless import dashboard
-from auditless.client import ApiError
+from auditless.client import ApiClient, ApiError
 from auditless.dashboard import get_job, list_jobs
 
 SENTINEL_PASSWORD = "s3cr3t-pw-SENTINEL-9z9z"
@@ -74,8 +77,138 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+def _raw_error(client, method: str, path: str, payload=None):
+    import urllib.error
+    import urllib.request
+
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        client.base_url + path, data=data, headers=headers, method=method
+    )
+    try:
+        urllib.request.urlopen(request, timeout=10)
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, exc.headers.get("Content-Type", ""), exc.read().decode()
+        finally:
+            exc.close()
+    raise AssertionError("expected HTTP error")
+
+
 def test_healthz(client):
-    assert client.health() == {"status": "ok"}
+    from auditless import __version__
+
+    health = client.health()
+    assert health["status"] == "ok"
+    assert health["version"] == __version__
+    assert isinstance(health["uptime_seconds"], (int, float))
+    assert health["uptime_seconds"] >= 0
+    assert health["queue_depth"] == 0
+
+
+def test_healthz_queue_depth_counts_queued_and_running(client):
+    from auditless.dashboard import ScanJob, _jobs, _jobs_lock
+
+    jobs = [
+        ScanJob(id="health-q", hostname="a", username="u", status="queued"),
+        ScanJob(id="health-r", hostname="b", username="u", status="running"),
+        ScanJob(id="health-d", hostname="c", username="u", status="done"),
+    ]
+    with _jobs_lock:
+        for job in jobs:
+            _jobs[job.id] = job
+            dashboard._jobs_order.append(job.id)
+    try:
+        assert client.health()["queue_depth"] == 2
+    finally:
+        with _jobs_lock:
+            for job in jobs:
+                _jobs.pop(job.id, None)
+                dashboard._jobs_order.remove(job.id)
+
+
+def test_metrics_exposes_aggregate_gauges(client):
+    """Prometheus output covers reports, scores and durations without payloads."""
+    store = dashboard.get_store()
+    store.save_report(
+        "m1",
+        "sensitive-host",
+        "root",
+        "done",
+        canned_report(),
+        None,
+        None,
+        100.0,
+        108.0,
+    )
+    store.save_report(
+        "m2",
+        "sensitive-host",
+        "root",
+        "error",
+        None,
+        "secret-error",
+        None,
+        200.0,
+        204.0,
+    )
+    body = client.metrics()
+    assert body.startswith("# HELP ")
+    assert "# TYPE auditless_reports_total gauge" in body
+    assert "auditless_reports_total 2\n" in body
+    assert 'auditless_reports_by_status{status="done"} 1\n' in body
+    assert 'auditless_reports_by_status{status="error"} 1\n' in body
+    assert 'auditless_hardening_index{aggregation="average"} 50\n' in body
+    assert 'auditless_hardening_index{aggregation="min"} 50\n' in body
+    assert 'auditless_hardening_index{aggregation="max"} 50\n' in body
+    assert 'auditless_scan_duration_seconds{aggregation="average"} 6\n' in body
+    assert 'auditless_scan_duration_seconds{aggregation="max"} 8\n' in body
+    assert 'auditless_scan_duration_seconds{aggregation="total"} 12\n' in body
+    assert body.endswith("auditless_scan_queue_depth 0\n")
+    assert "sensitive-host" not in body
+    assert "secret-error" not in body
+
+
+def test_metrics_empty_store_omits_aggregates_and_escapes_labels(client):
+    """No scores or durations means no series; status labels are escaped."""
+    body = client.metrics()
+    assert "auditless_reports_total 0\n" in body
+    assert "auditless_hardening_index{aggregation=" not in body
+    assert "auditless_scan_duration_seconds{aggregation=" not in body
+
+    status = 'quote"back\\slash\nline'
+    dashboard.get_store().save_report(
+        "m3", "h", "u", status, None, None, None, 1.0, 2.0
+    )
+    body = client.metrics()
+    assert 'status="quote\\"back\\\\slash\\nline"} 1\n' in body
+
+
+def test_metrics_respects_token_auth(client, monkeypatch):
+    """The metrics route is guarded when an env token is configured."""
+    monkeypatch.setenv("AUDITLESS_TOKEN", "metrics-token")
+    with pytest.raises(ApiError) as exc:
+        client.metrics()
+    assert exc.value.status == 401
+    authed = ApiClient(client.base_url, token="metrics-token")
+    assert "auditless_reports_total 0\n" in authed.metrics()
+
+
+def test_scheduler_status_endpoint(client):
+    host = client.create_host("h", "h.example", "u")
+    sched = client.create_schedule(host["id"], "nightly", "0 3 * * *")
+    status = client.scheduler_status()
+    assert status["enabled_schedules"] == 1
+    assert [row["schedule_id"] for row in status["next_runs"]] == [sched["id"]]
+    assert status["next_runs"][0]["next_run"] is not None
+    assert status["lag_seconds"] == 0
+    assert status["failures"] == 0
+    assert status["active_runs"] == []
+    assert status["worker_saturation"] == 0.0
 
 
 def test_index_serves_spa(client):
@@ -85,6 +218,92 @@ def test_index_serves_spa(client):
         html = resp.read().decode()
     assert "Auditless" in html
     assert "/docs" in html
+
+
+def test_index_compare_reports_controls(client):
+    """Any two stored reports are selectable and diffed through /api/diff."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("cmpHost", "cmpA", "cmpB", "cmpGo", "cmpout"):
+        assert f'id="{control}"' in html
+    assert 'api("/api/diff?from_id="' in html
+    assert "esc(from.hostname" in html
+    assert "esc(to.hostname" in html
+    assert "esc(x.test_id" in html
+
+
+def test_index_compliance_coverage_surfaces_unmapped(client):
+    """The UI lists mapped counts and every extended check per framework."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("covfw", "covsum", "covunmapped"):
+        assert f'id="{control}"' in html
+    assert 'api("/api/compliance/controls?framework="' in html
+    assert "Object.entries(c.unmapped" in html
+    assert "Why it is unmapped" in html
+    assert "loadCoverage();" in html
+
+
+def test_index_offers_debian13_compliance_framework(client):
+    """Both compliance selectors expose the Debian 13 benchmark."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 2
+
+
+def test_index_offers_rocky_and_alma_compliance_frameworks(client):
+    """Both selectors expose the RHEL-family reuse benchmarks."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for option in (
+        '<option value="cis-rocky9">CIS Rocky 9</option>',
+        '<option value="cis-almalinux9">CIS AlmaLinux 9</option>',
+    ):
+        assert html.count(option) == 2
+
+
+def test_index_saved_report_views_are_shareable(client):
+    """Saved-report filters sync to the URL so a view can be shared."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("repq", "repstatus", "repsince", "repuntil"):
+        assert f'id="{control}"' in html
+    assert "reportFilterQuery()" in html
+    assert "new URLSearchParams(location.search)" in html
+    assert 'history.replaceState(null,"",location.pathname' in html
+    assert 'api("/api/reports?limit=30"+(q?"&"+q:"")' in html
+    assert "copyReportView()" in html
+    assert "restoreReportFilters();" in html
+
+
+def test_index_supports_light_dark_and_report_printing(client):
+    """The UI offers a persisted theme toggle and a print-ready report."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert ':root[data-theme="light"]' in html
+    assert 'id="themeBtn"' in html
+    assert 'onclick="toggleTheme()"' in html
+    assert "localStorage.getItem(THEME_KEY)" in html
+    assert "localStorage.setItem(THEME_KEY,next)" in html
+    assert 'window.matchMedia("(prefers-color-scheme: light)")' in html
+    assert "initTheme();" in html
+    assert "@media print" in html
+    assert "body>.wrap>*:not(#result)" in html
+    assert "#result button,#result .toolbar" in html
+    assert 'onclick="printReport()"' in html
+    assert "window.print()" in html
 
 
 def test_swagger_ui_available(client):
@@ -260,8 +479,12 @@ def test_openapi_spec_is_complete(client):
         "/api/schedules/{schedule_id}/run",
         "/api/hosts/{host_id}/trend",
         "/api/fleet",
+        "/api/fleet/health",
         "/api/fleet/heatmap",
         "/api/compliance/controls",
+        "/api/compliance/v1/frameworks",
+        "/api/compliance/v1/controls",
+        "/api/compliance/v1/hosts/{host_id}",
         "/api/hosts/{host_id}/compliance",
         "/api/remediations",
         "/api/reports/{report_id}/remediations",
@@ -270,6 +493,7 @@ def test_openapi_spec_is_complete(client):
         "/api/tokens/{token_id}",
         "/api/audit",
         "/api/audit/verify",
+        "/api/scheduler/status",
         "/api/maintenance/backup",
         "/api/maintenance/migrate-secrets",
         "/api/maintenance/rotate-key",
@@ -289,6 +513,97 @@ def test_openapi_spec_is_complete(client):
         "enable_rootkit_scan",
     ):
         assert field in props, field
+
+
+def test_http_errors_use_problem_json(client):
+    status, content_type, body = _raw_error(client, "GET", "/api/scans/nope")
+    assert status == 404
+    assert content_type == "application/problem+json"
+    problem = json.loads(body)
+    assert problem["type"] == "about:blank"
+    assert problem["title"] == "Not Found"
+    assert problem["status"] == 404
+    assert problem["detail"] == "unknown scan id"
+    assert problem["instance"] == "/api/scans/nope"
+
+
+def test_other_http_errors_use_problem_json(client):
+    status, content_type, body = _raw_error(
+        client, "GET", "/api/reports?since=not-a-time"
+    )
+    assert status == 400
+    assert content_type == "application/problem+json"
+    problem = json.loads(body)
+    assert problem["title"] == "Bad Request"
+    assert problem["detail"] == "since must be epoch seconds or ISO-8601"
+    assert problem["instance"] == "/api/reports"
+
+    status, content_type, body = _raw_error(client, "DELETE", "/healthz")
+    assert status == 405
+    assert content_type == "application/problem+json"
+    assert json.loads(body)["status"] == 405
+
+
+def test_validation_errors_use_problem_json(client):
+    status, content_type, body = _raw_error(client, "POST", "/api/scans", [1, 2])
+    assert status == 422
+    assert content_type == "application/problem+json"
+    problem = json.loads(body)
+    assert problem["title"].startswith("Unprocessable")
+    assert problem["status"] == 422
+    assert problem["detail"] == "Request validation failed"
+    assert problem["errors"]
+
+
+def test_unhandled_exception_uses_problem_json():
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/boom",
+        "headers": [],
+        "query_string": b"",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 1),
+        "root_path": "",
+        "http_version": "1.1",
+    }
+    response = asyncio.run(
+        dashboard._unhandled_exception_problem(Request(scope), RuntimeError("secret"))
+    )
+    assert response.status_code == 500
+    assert response.media_type == "application/problem+json"
+    body = json.loads(response.body)
+    assert body["status"] == 500
+    assert body["title"] == "Internal Server Error"
+    assert "secret" not in response.body.decode()
+
+
+def test_openapi_documents_problem_errors(client):
+    spec = client.openapi_spec()
+    problem = spec["components"]["schemas"]["Problem"]
+    assert problem["required"] == ["type", "title", "status", "detail"]
+    assert problem["example"]["status"] == 404
+    methods = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+    for path, path_item in spec["paths"].items():
+        for method, operation in path_item.items():
+            if method not in methods:
+                continue
+            responses = operation["responses"]
+            assert "4XX" in responses, (method, path)
+            assert "5XX" in responses, (method, path)
+            client_example = responses["4XX"]["content"]["application/problem+json"]
+            server_example = responses["5XX"]["content"]["application/problem+json"]
+            assert client_example["example"]["status"] == 404
+            assert server_example["example"]["status"] == 500
+            for code, response in responses.items():
+                if code[:1] not in {"4", "5"}:
+                    continue
+                media = response.get("content", {}).get("application/problem+json")
+                assert media is not None, (method, path, code)
+                assert media["schema"] == {"$ref": "#/components/schemas/Problem"}
 
 
 def test_profiles_endpoint_returns_list(client):
@@ -385,15 +700,18 @@ def test_client_refuses_non_http_scheme():
         ApiClient("ftp://example.com").health()
 
 
-def test_hostile_ids_never_touch_disk(client):
+def test_hostile_ids_never_touch_disk(asgi_client, tmp_path):
     """Traversal ids 404 without creating files (path-injection guard)."""
-    for hostile in ("..%2Fescape", "..", "a/b"):
-        with pytest.raises(ApiError) as exc_info:
-            client.put_host_key(hostile, "x")
-        assert exc_info.value.status == 404
-        with pytest.raises(ApiError) as exc_info:
-            client.get_host_key(hostile)
-        assert exc_info.value.status == 404
+    data_dir = tmp_path / "data"
+    dashboard.get_store()  # create the database + keys dir up front
+    before = {path for path in data_dir.rglob("*")}
+    for hostile in ("..%2Fescape", "..", "%2E%2E", "a/b"):
+        put = asgi_client.put(f"/api/hosts/{hostile}/key", json={"key": "x"})
+        assert put.status_code == 404
+        get = asgi_client.get(f"/api/hosts/{hostile}/key")
+        assert get.status_code == 404
+    assert {path for path in data_dir.rglob("*")} == before
+    assert not (tmp_path / "escape").exists()
 
 
 def test_jump_key_lifecycle(client):
@@ -604,6 +922,71 @@ def test_trend_and_fleet(client, monkeypatch):
     assert exc_info.value.status == 404
 
 
+def test_fleet_health_probes_and_caches(client, monkeypatch):
+    """Health probes stay bounded per port and reuse fresh cached results."""
+    from auditless import dashboard
+
+    calls: list[dict] = []
+
+    def fake_probe(hosts, port=22, timeout=1.0, max_concurrent=32):
+        calls.append(
+            {
+                "hosts": list(hosts),
+                "port": port,
+                "timeout": timeout,
+                "max_concurrent": max_concurrent,
+            }
+        )
+        return [host for host in hosts if host == "10.7.7.7"]
+
+    monkeypatch.setattr(dashboard, "probe_hosts", fake_probe)
+    online = client.create_host("health-on", "10.7.7.7", "u", auth="password")
+    offline = client.create_host("health-off", "10.7.7.8", "u", auth="password")
+
+    first = {row["host_id"]: row for row in client.fleet_health()}
+    assert first[online["id"]]["status"] == "online"
+    assert first[offline["id"]]["status"] == "offline"
+    assert first[online["id"]]["cached"] is False
+    assert first[online["id"]]["last_seen"] is None
+    assert len(calls) == 1
+    assert calls[0]["port"] == 22
+    assert calls[0]["hosts"] == ["10.7.7.7", "10.7.7.8"]
+    assert calls[0]["timeout"] == dashboard.HEALTH_PROBE_TIMEOUT
+    assert calls[0]["max_concurrent"] == dashboard.HEALTH_PROBE_CONCURRENCY
+
+    cached = {row["host_id"]: row for row in client.fleet_health()}
+    assert cached[online["id"]]["status"] == "online"
+    assert cached[online["id"]]["cached"] is True
+    assert len(calls) == 1
+
+    refreshed = {row["host_id"]: row for row in client.fleet_health(refresh=True)}
+    assert refreshed[online["id"]]["cached"] is False
+    assert len(calls) == 2
+
+
+def test_fleet_health_reports_last_seen(client, monkeypatch):
+    """The newest stored report supplies last-seen and its report id."""
+    from auditless import dashboard
+
+    def fake_probe(hosts, **_kwargs):
+        return hosts
+
+    def fake_run_scan(params):
+        params["password"] = None
+        return canned_report()
+
+    monkeypatch.setattr(dashboard, "probe_hosts", fake_probe)
+    monkeypatch.setattr(dashboard, "run_scan", fake_run_scan)
+    host = client.create_host("health-seen", "10.9.9.9", "u", auth="password")
+    assert client.fleet_health()[0]["last_seen"] is None
+    done = client.wait_for(client.start_scan(host_id=host["id"], password="x")["id"])
+    assert done["status"] == "done"
+    trend = client.host_trend(host["id"])
+    entry = client.fleet_health()[0]
+    assert entry["last_seen"] == trend[-1]["created_at"]
+    assert entry["latest_report_id"] == trend[-1]["report_id"]
+
+
 def test_range_scan_discovers_and_launches(client, monkeypatch):
     from auditless import dashboard
 
@@ -746,7 +1129,7 @@ def test_token_auth_flow(client, monkeypatch):
         assert resp.status == 200
 
     # Liveness, UI shell, and docs stay public.
-    assert client.health() == {"status": "ok"}
+    assert client.health()["status"] == "ok"
     with urllib.request.urlopen(base + "/", timeout=10) as resp:
         html = resp.read().decode()
         assert "tokbar" in html and "sessionStorage" in html
@@ -948,6 +1331,114 @@ def test_reports_persisted_and_diffed(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.diff_reports(ids[1], ids[0])
     assert exc_info.value.status == 404
+
+
+def test_list_reports_filters_and_pagination(client):
+    """Reports support status/host/time filters and bounded paging."""
+    store = dashboard.get_store()
+    store.save_report("r1", "alpha", "u", "done", None, None, "h1", 100.0, 101.0)
+    store.save_report("r2", "beta", "u", "error", None, "boom", "h2", 200.0, 201.0)
+    store.save_report("r3", "alpha", "u", "done", None, None, "h1", 300.0, 301.0)
+
+    assert [r["id"] for r in client.list_reports()] == ["r3", "r2", "r1"]
+    assert [r["id"] for r in client.list_reports(limit=2)] == ["r3", "r2"]
+    assert [r["id"] for r in client.list_reports(limit=1, offset=1)] == ["r2"]
+    assert [r["id"] for r in client.list_reports(status="error")] == ["r2"]
+    assert [r["id"] for r in client.list_reports(host_id="h1")] == ["r3", "r1"]
+    assert [r["id"] for r in client.list_reports(host="alpha")] == ["r3", "r1"]
+    assert [r["id"] for r in client.list_reports(since=150, until=250)] == ["r2"]
+    assert [
+        r["id"]
+        for r in client.list_reports(
+            since="1970-01-01T00:02:30Z", until="1970-01-01T00:04:10Z"
+        )
+    ] == ["r2"]
+
+    for bad in (
+        {"status": "bogus"},
+        {"since": "not-a-date"},
+        {"until": "not-a-date"},
+        {"since": 300, "until": 100},
+    ):
+        with pytest.raises(ApiError) as exc_info:
+            client.list_reports(**bad)
+        assert exc_info.value.status == 400
+    for bad in ({"limit": 0}, {"limit": 9999}, {"offset": -1}):
+        with pytest.raises(ApiError) as exc_info:
+            client.list_reports(**bad)
+        assert exc_info.value.status == 422
+
+
+def test_list_hosts_filters_and_pagination(client):
+    """Hosts keep the all-hosts default while offering filters and paging."""
+    first = client.create_host("web-a", "10.0.0.1", "u")
+    second = client.create_host("db-b", "10.0.0.2", "u")
+
+    all_hosts = client.list_hosts()
+    assert {h["id"] for h in all_hosts} == {first["id"], second["id"]}
+    assert [h["id"] for h in client.list_hosts(limit=1)] == [all_hosts[0]["id"]]
+    assert [h["id"] for h in client.list_hosts(limit=1, offset=1)] == [
+        all_hosts[1]["id"]
+    ]
+    assert [h["id"] for h in client.list_hosts(host="web")] == [first["id"]]
+    assert [h["id"] for h in client.list_hosts(host="10.0.0.2")] == [second["id"]]
+    now = time.time()
+    assert {h["id"] for h in client.list_hosts(since=now - 60, until=now + 60)} == {
+        first["id"],
+        second["id"],
+    }
+    assert client.list_hosts(since=now + 60) == []
+
+    for bad in ({"since": "not-a-date"}, {"until": "not-a-date"}):
+        with pytest.raises(ApiError) as exc_info:
+            client.list_hosts(**bad)
+        assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.list_hosts(since=now, until=now - 60)
+    assert exc_info.value.status == 400
+    for bad in ({"limit": 0}, {"limit": 9999}, {"offset": -1}):
+        with pytest.raises(ApiError) as exc_info:
+            client.list_hosts(**bad)
+        assert exc_info.value.status == 422
+
+
+def test_list_scans_filters_and_pagination(client):
+    """Scan history supports host/status/time filters and bounded paging."""
+    for job_id, hostname, status, created in (
+        ("s1", "web-01", "done", 100.0),
+        ("s2", "db-01", "error", 200.0),
+        ("s3", "web-02", "done", 300.0),
+    ):
+        dashboard._register_job(
+            dashboard.ScanJob(
+                id=job_id,
+                hostname=hostname,
+                username="u",
+                status=status,
+                created_at=created,
+            )
+        )
+
+    assert [j["id"] for j in client.list_scans()] == ["s3", "s2", "s1"]
+    assert [j["id"] for j in client.list_scans(limit=2)] == ["s3", "s2"]
+    assert [j["id"] for j in client.list_scans(limit=1, offset=1)] == ["s2"]
+    assert [j["id"] for j in client.list_scans(status="done")] == ["s3", "s1"]
+    assert [j["id"] for j in client.list_scans(host="web")] == ["s3", "s1"]
+    assert [j["id"] for j in client.list_scans(since=150, until=250)] == ["s2"]
+
+    for bad in (
+        {"status": "bogus"},
+        {"since": "not-a-date"},
+        {"until": "not-a-date"},
+        {"since": 300, "until": 100},
+    ):
+        with pytest.raises(ApiError) as exc_info:
+            client.list_scans(**bad)
+        assert exc_info.value.status == 400
+    for bad in ({"limit": 0}, {"limit": 9999}, {"offset": -1}):
+        with pytest.raises(ApiError) as exc_info:
+            client.list_scans(**bad)
+        assert exc_info.value.status == 422
 
 
 def test_ssh_key_auth_wiring(monkeypatch):

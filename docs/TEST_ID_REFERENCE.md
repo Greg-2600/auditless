@@ -64,6 +64,7 @@ Examples:
 | FILE-6700 | World-Writable | ✅ | FILE-6700 |
 | FILE-7600 | Critical Perms | ✅ | FILE-7600 |
 | FILE-8100 | Binary Mods | ✅ | FILE-8100 |
+| FILE-7525 | Privileged/Writable Triage | ✅ | FILE-6510, FILE-6700 |
 
 ### System Time (TIME)
 | Test ID | Check Name | Current | Lynis Equivalent |
@@ -135,6 +136,7 @@ Examples:
 | DBS-1005 | MongoDB Authentication | DBS-1900 | Planned |
 | DBS-1006 | Database Hardening | DBS-2000 | Planned |
 | DBS-1007 | Database Backups | DBS-2100 | Planned |
+| DBS-1008 | Redis/Memcached/Elasticsearch Bind + Auth | - | Implemented |
 
 ### Audit & Accounting (ACCT)
 | Test ID | Check Name | Lynis Equivalent | Status |
@@ -199,6 +201,8 @@ Examples:
 | CONT-8104 | Network Isolation | CONT-8040 | Planned |
 | CONT-8105 | Escape Prevention | CONT-8050 | Planned |
 | CONT-8106 | Container Logging | CONT-8060 | Planned |
+| CONT-8107 | Runtime Socket Exposure | CONT-8070 | Implemented |
+| CONT-8108 | Kubernetes Kubelet CIS-lite | CONT-8080 | Implemented |
 
 ### Web Server Hardening (HTTP)
 | Test ID | Check Name | Lynis Equivalent | Status |
@@ -211,6 +215,11 @@ Examples:
 | HTTP-6505 | Apache Modules | HTTP-6600 | Planned |
 | HTTP-6506 | Nginx Config | HTTP-6700 | Planned |
 | HTTP-6507 | Error Messages | HTTP-6750 | Planned |
+
+### Local Service Certificates (TLS)
+| Test ID | Check Name | Lynis Equivalent | Status |
+|---------|------------|------------------|--------|
+| TLS-4500 | Local Service Certificate Expiry | HTTP-6530 | Implemented |
 
 ### DNS Security (DNS)
 | Test ID | Check Name | Lynis Equivalent | Status |
@@ -285,12 +294,12 @@ Examples:
 | ACCT | Accounting | 5000-5099 | - | 5000-5006 |
 | BNRZ | Banners | 1600-1699 | - | 1600-1601 |
 | BOOT | Boot | 5100-5199 | - | - |
-| CONT | Containers | 8000-8099 | 8000 | 8100-8106 |
+| CONT | Containers | 8000-8099 | 8000 | 8100-8107 |
 | CPU | CPU/Load | 2800-2899 | 2800 | - |
-| DB | Databases | 1000-1099 | - | 1000-1007 |
+| DB | Databases | 1000-1099 | - | 1000-1008 |
 | DHCP | DHCP | 3400-3499 | - | - |
 | DNS | DNS | 4000-4099 | - | 4000-4004 |
-| FILE | File Integrity | 6400-6799 | 6510, 6700, 7600, 8100 | - |
+| FILE | File Integrity | 6400-6799 | 6510, 6700, 7525, 7600, 8100 | - |
 | FIRE | Firewall | 4400-4499 | - | - |
 | HTTP | Web Servers | 6500-6799 | - | 6500-6507 |
 | KRNL | Kernel | 5800-5899 | 5300 | - |
@@ -310,6 +319,7 @@ Examples:
 | SSH | SSH | 6200-6299 | 6200 | - |
 | STG | Storage | 2300-2399 | 2300 | - |
 | TIME | Time | 3000-3199 | 3001 | 3100-3104 |
+| TLS | Local TLS Certificates | 4500-4599 | 4500 | - |
 | TOOL | Tools | 5000-5399 | 5000, 5100, 5200, 5300, 5400 | - |
 | VIRT | Virtualization | 2200-2299 | - | 2200-2201 |
 

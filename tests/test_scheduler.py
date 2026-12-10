@@ -9,9 +9,12 @@ import pytest
 
 from auditless.cron import CronExpr
 from auditless.scheduler import (
+    build_digest,
     post_webhook,
     run_due_schedules,
+    schedule_jitter_seconds,
     scheduler_loop,
+    scheduler_status,
     should_notify,
 )
 from auditless.store import Store
@@ -54,6 +57,18 @@ def test_cron_invalid_rejected():
             CronExpr(bad)
 
 
+def test_cron_empty_list_part_rejected():
+    """An empty comma segment is an error, never a silently ignored field."""
+    with pytest.raises(ValueError, match="empty cron field part"):
+        CronExpr("1,,2 * * * *")
+
+
+def test_cron_expression_that_never_fires_rejected():
+    """An impossible calendar date raises instead of scanning forever."""
+    with pytest.raises(ValueError, match="never fires"):
+        CronExpr("0 0 31 2 *").next_after(datetime.datetime(2026, 1, 1))
+
+
 @pytest.fixture()
 def store(tmp_path):
     """Isolated store."""
@@ -90,6 +105,32 @@ def test_schedule_crud_validates(store):
     assert store.delete_schedule(sched["id"]) is False
 
 
+def test_schedule_jitter_is_stable_and_bounded():
+    """Jitter is deterministic per schedule and never exceeds the cap."""
+    offsets = {schedule_jitter_seconds(f"schedule-{i}") for i in range(64)}
+    assert all(0.0 <= offset <= 30.0 for offset in offsets)
+    assert len(offsets) > 1  # identical crons do spread out
+    assert schedule_jitter_seconds("same-id") == schedule_jitter_seconds("same-id")
+    assert schedule_jitter_seconds("same-id", max_seconds=0) == 0.0
+
+
+def test_next_run_includes_stable_jitter(store, monkeypatch):
+    """Schedule refresh adds the deterministic offset to the cron minute."""
+    import auditless.scheduler as sched_mod
+
+    fixed = datetime.datetime(2030, 1, 1, 0, 0)
+    monkeypatch.setattr(CronExpr, "next_after", lambda self, moment: fixed)
+    monkeypatch.setattr(sched_mod, "schedule_jitter_seconds", lambda *_: 12.0)
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "yearly", "0 0 1 1 *")
+    assert sched["next_run"] == pytest.approx(fixed.timestamp() + 12.0)
+    # A refresh recomputes the same cron minute and keeps the same offset.
+    store._refresh_next_run(sched["id"])
+    refreshed = store.get_schedule(sched["id"])
+    assert refreshed is not None
+    assert refreshed["next_run"] == pytest.approx(fixed.timestamp() + 12.0)
+
+
 def test_schedule_webhook_never_listed(store):
     host = _host(store)
     sched = store.create_schedule(
@@ -114,6 +155,11 @@ def test_should_notify_policies():
     )
     assert (
         should_notify({"notify_on": "threshold", "min_index": 70}, _report(80), None)
+        is False
+    )
+    # Digest batches runs; it never pages for a single regression.
+    assert (
+        should_notify({"notify_on": "digest"}, report, {"regressed": [{"a": 1}]})
         is False
     )
 
@@ -185,6 +231,127 @@ def test_run_due_schedules_notifies_regression(store):
     assert "SECRET" not in json.dumps(payload)
 
 
+def _force_due(store, schedule_id):
+    import sqlite3
+
+    with sqlite3.connect(str(store.db_path)) as conn:
+        conn.execute("UPDATE schedules SET next_run = 0 WHERE id = ?", (schedule_id,))
+
+
+def test_build_digest_aggregates_window(store):
+    """The daily summary counts runs, failures and hardening spread."""
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "daily", "* * * * *", notify_on="digest")
+    store.save_report("r1", "h", "u", "done", _canned(80), None, host["id"], 200, 201)
+    store.save_report("r2", "h", "u", "error", None, "boom", host["id"], 250, 251)
+    store.save_report("r3", "h", "u", "done", _canned(90), None, host["id"], 300, 301)
+    # Older report is outside the window and must not be counted.
+    store.save_report("old", "h", "u", "done", _canned(10), None, host["id"], 100, 101)
+
+    digest = build_digest(
+        store,
+        sched,
+        150.0,
+        400.0,
+        _canned(90),
+        {"fixed": [{"test_id": "A-1"}], "regressed": []},
+    )
+
+    assert digest["event"] == "scan.digest"
+    assert digest["schedule_id"] == sched["id"]
+    assert digest["window_start"] == 150.0
+    assert digest["window_seconds"] == 250.0
+    assert digest["runs"] == 3
+    assert digest["completed"] == 2
+    assert digest["failed"] == 1
+    assert digest["hardening_latest"] == 90
+    assert digest["hardening_min"] == 80
+    assert digest["hardening_max"] == 90
+    assert digest["hardening_avg"] == 85.0
+    assert digest["fixed"] == [{"test_id": "A-1"}]
+
+
+def test_run_due_digest_sends_once_per_day(store, monkeypatch):
+    """Digest mode suppresses per-run webhooks and persists its daily marker."""
+    from auditless import dashboard
+
+    host = _host(store)
+    sched = store.create_schedule(
+        host["id"],
+        "daily",
+        "* * * * *",
+        webhook_url="http://x/hook",
+        notify_on="digest",
+    )
+    base = 1_700_000_000.0
+    monkeypatch.setattr("auditless.scheduler.time.time", lambda: base)
+    store.save_report(
+        "r1", "h", "u", "done", _canned(80), None, host["id"], base - 60, base
+    )
+    posted = []
+    monkeypatch.setattr(
+        "auditless.scheduler.post_webhook",
+        lambda url, payload: posted.append((url, payload)) or True,
+    )
+
+    def fake_scan_host(host_id, overrides):
+        job = dashboard.ScanJob(id="job1", hostname="h", username="u")
+        return job, _canned(70, {"A-1": "fail"})
+
+    _force_due(store, sched["id"])
+    first = run_due_schedules(store, fake_scan_host)
+    assert first[0]["digest"] is True
+    assert first[0]["notified"] is True
+    assert len(posted) == 1
+    assert posted[0][1]["event"] == "scan.digest"
+    assert posted[0][1]["runs"] == 1
+
+    _force_due(store, sched["id"])
+    second = run_due_schedules(store, fake_scan_host)
+    assert second[0]["notified"] is False
+    assert len(posted) == 1  # still inside the 24h window
+
+    monkeypatch.setattr("auditless.scheduler.time.time", lambda: base + 86400 + 1)
+    _force_due(store, sched["id"])
+    third = run_due_schedules(store, fake_scan_host)
+    assert third[0]["digest"] is True
+    assert len(posted) == 2
+
+
+def test_run_due_digest_retries_after_failed_delivery(store, monkeypatch):
+    """A failed digest delivery is not recorded, so the next run retries."""
+    from auditless import dashboard
+
+    host = _host(store)
+    sched = store.create_schedule(
+        host["id"],
+        "daily",
+        "* * * * *",
+        webhook_url="http://x/hook",
+        notify_on="digest",
+    )
+    attempts = []
+    monkeypatch.setattr(
+        "auditless.scheduler.post_webhook",
+        lambda url, payload: attempts.append(payload) or False,
+    )
+
+    def fake_scan_host(host_id, overrides):
+        job = dashboard.ScanJob(id="job1", hostname="h", username="u")
+        return job, _canned(70)
+
+    _force_due(store, sched["id"])
+    first = run_due_schedules(store, fake_scan_host)
+    assert first[0]["notified"] is False
+    assert "digest" not in first[0]
+    assert not any(row["action"] == "digest.sent" for row in store.list_audit(limit=50))
+
+    _force_due(store, sched["id"])
+    second = run_due_schedules(store, fake_scan_host)
+    assert "digest" not in second[0]  # attempted again, still undelivered
+    assert len(attempts) == 2
+
+
 def test_run_due_skips_future_and_disabled(store):
     host = _host(store)
     future = store.create_schedule(host["id"], "f", "0 0 1 1 *")
@@ -207,10 +374,11 @@ def test_run_due_skips_future_and_disabled(store):
     assert calls == []
 
 
-def test_post_webhook_delivery():
+def test_post_webhook_delivery(monkeypatch):
     """Real HTTP POST against a stub receiver (no secrets in logs)."""
     import http.server
 
+    monkeypatch.delenv("AUDITLESS_WEBHOOK_SECRET", raising=False)
     received = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -219,6 +387,7 @@ def test_post_webhook_delivery():
             # with it unread RSTs the connection on some stacks (flaky 200s).
             length = int(self.headers.get("Content-Length", 0))
             received["body"] = self.rfile.read(length)
+            received["signature"] = self.headers.get("X-Auditless-Signature")
             self.send_response(200)
             self.end_headers()
 
@@ -240,6 +409,89 @@ def test_post_webhook_delivery():
         server.shutdown()
         thread.join(timeout=5)
     assert json.loads(received["body"])["event"] == "scan.completed"
+    assert received["signature"] is None  # unsigned unless a secret is configured
+
+
+def test_post_webhook_signs_body_with_explicit_secret():
+    """The signature covers the exact raw body and uses sha256=<hex>."""
+    import hashlib
+    import hmac
+    import http.server
+
+    received = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            received["body"] = self.rfile.read(length)
+            received["signature"] = self.headers.get("X-Auditless-Signature")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}
+    )
+    thread.daemon = True
+    thread.start()
+    try:
+        assert (
+            post_webhook(
+                f"http://127.0.0.1:{server.server_address[1]}/hook",
+                {"event": "scan.completed", "regressed": []},
+                secret="shared-secret",
+            )
+            is True
+        )
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    expected = hmac.new(b"shared-secret", received["body"], hashlib.sha256).hexdigest()
+    assert received["signature"] == f"sha256={expected}"
+
+
+def test_post_webhook_uses_env_secret(monkeypatch):
+    """AUDITLESS_WEBHOOK_SECRET signs deliveries when no secret is passed."""
+    import hashlib
+    import hmac
+    import http.server
+
+    monkeypatch.setenv("AUDITLESS_WEBHOOK_SECRET", "env-secret")
+    received = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            received["body"] = self.rfile.read(length)
+            received["signature"] = self.headers.get("X-Auditless-Signature")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}
+    )
+    thread.daemon = True
+    thread.start()
+    try:
+        assert (
+            post_webhook(
+                f"http://127.0.0.1:{server.server_address[1]}/hook",
+                {"event": "scan.completed"},
+            )
+            is True
+        )
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    expected = hmac.new(b"env-secret", received["body"], hashlib.sha256).hexdigest()
+    assert received["signature"] == f"sha256={expected}"
 
 
 def test_post_webhook_retries_then_gives_up():
@@ -332,6 +584,51 @@ def test_run_due_skips_overlapping_run(store):
     assert sched_mod._running == set()  # lock released on every path
 
 
+def test_scheduler_status_reports_queue_health(store, monkeypatch):
+    import sqlite3
+
+    import auditless.scheduler as sched_mod
+
+    host = _host(store)
+    due = store.create_schedule(host["id"], "due", "* * * * *")
+    future = store.create_schedule(host["id"], "future", "0 0 1 1 *")
+    with sqlite3.connect(str(store.db_path)) as conn:
+        conn.execute("UPDATE schedules SET next_run = 990.0 WHERE id = ?", (due["id"],))
+        conn.execute(
+            "UPDATE schedules SET next_run = 2000.0 WHERE id = ?", (future["id"],)
+        )
+    store.audit("scheduler", "scan.failed", "scan", "j1", "boom")
+    store.audit("operator", "scan.failed", "scan", "j2", "unrelated")
+    monkeypatch.setattr(sched_mod.time, "time", lambda: 1000.0)
+
+    status = scheduler_status(store)
+
+    assert status["enabled_schedules"] == 2
+    assert status["next_runs"] == [
+        {"schedule_id": due["id"], "name": "due", "next_run": 990.0},
+        {"schedule_id": future["id"], "name": "future", "next_run": 2000.0},
+    ]
+    assert status["lag_seconds"] == 10.0
+    assert status["failures"] == 1
+    assert status["active_runs"] == []
+    assert status["worker_saturation"] == 0.0
+
+
+def test_scheduler_status_shows_busy_worker(store):
+    import auditless.scheduler as sched_mod
+
+    sched = store.create_schedule(_host(store)["id"], "n", "* * * * *")
+    with sched_mod._running_lock:
+        sched_mod._running.add(sched["id"])
+    try:
+        status = scheduler_status(store)
+    finally:
+        with sched_mod._running_lock:
+            sched_mod._running.discard(sched["id"])
+    assert status["active_runs"] == [sched["id"]]
+    assert status["worker_saturation"] == 1.0
+
+
 def test_scheduler_loop_ticks_and_stops(store):
     host = _host(store)
     sched = store.create_schedule(host["id"], "n", "* * * * *")
@@ -357,3 +654,36 @@ def test_scheduler_loop_ticks_and_stops(store):
     stop.set()
     thread.join(timeout=5)
     assert calls and all(c == host["id"] for c in calls)
+
+
+def test_post_webhook_blank_url_is_skipped():
+    """An unset webhook URL is a no-op, never an HTTP request."""
+    assert post_webhook("", {"event": "scan.completed"}) is False
+
+
+def test_scheduler_loop_survives_backup_and_tick_failures(monkeypatch, capsys):
+    """Backup and tick errors are swallowed so the daemon keeps running."""
+    import auditless.scheduler as sched_mod
+
+    class OneTickStop:
+        """Stop event that allows exactly one loop iteration."""
+
+        def __init__(self):
+            self.calls = 0
+
+        def wait(self, interval):
+            self.calls += 1
+            return self.calls > 1
+
+    def fail_backup():
+        raise RuntimeError("db locked")
+
+    def fail_tick(*args, **kwargs):
+        raise RuntimeError("tick boom")
+
+    store = type("Store", (), {"backup": staticmethod(fail_backup)})()
+    monkeypatch.setattr(sched_mod, "run_due_schedules", fail_tick)
+
+    sched_mod.scheduler_loop(store, OneTickStop(), interval=0)
+
+    assert "scheduler tick failed: tick boom" in capsys.readouterr().out

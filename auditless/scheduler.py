@@ -11,11 +11,37 @@ never returned by the API, and never appear in logs.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
 import threading
 import time
 import urllib.request
 from typing import Any
+
+WEBHOOK_SECRET_ENV = "AUDITLESS_WEBHOOK_SECRET"
+WEBHOOK_SIGNATURE_HEADER = "X-Auditless-Signature"
+DIGEST_INTERVAL_SECONDS = 24 * 60 * 60
+SCHEDULE_JITTER_SECONDS = 30
+
+
+def schedule_jitter_seconds(
+    schedule_id: str, max_seconds: int = SCHEDULE_JITTER_SECONDS
+) -> float:
+    """Return a stable per-schedule delay applied to its next run.
+
+    Spreading otherwise identical cron schedules prevents a thundering
+    herd of scans from starting on the same second. The value is derived
+    from the schedule id, so refreshes and process restarts keep the same
+    offset (``next_run`` is also persisted). ``max_seconds <= 0`` disables
+    jitter.
+    """
+    if max_seconds <= 0:
+        return 0.0
+    digest = hashlib.sha256(schedule_id.encode("utf-8")).digest()
+    bucket = int.from_bytes(digest[:4], "big")
+    return float(bucket % (max_seconds + 1))
 
 
 def _previous_report(store: Any, host_id: str, exclude_id: str) -> dict | None:
@@ -30,9 +56,13 @@ def _previous_report(store: Any, host_id: str, exclude_id: str) -> dict | None:
 
 
 def should_notify(schedule: dict, report: dict | None, diff: dict | None) -> bool:
-    """Decide whether a finished scheduled run pages the webhook."""
+    """Decide whether a finished scheduled run pages the webhook.
+
+    ``digest`` never sends per-run pages; :func:`build_digest` batches
+    those runs into one daily summary instead.
+    """
     policy = schedule.get("notify_on", "regression")
-    if policy == "never":
+    if policy in ("never", "digest"):
         return False
     if policy == "always":
         return True
@@ -46,20 +76,108 @@ def should_notify(schedule: dict, report: dict | None, diff: dict | None) -> boo
     return bool(diff and diff.get("regressed"))
 
 
-def post_webhook(url: str, payload: dict, retries: int = 3) -> bool:
+def _last_digest_ts(store: Any, schedule_id: str) -> float | None:
+    """Newest persisted digest marker for a schedule, if any.
+
+    The audit trail survives restarts, so a daily digest does not repeat
+    when the serving process is recycled.
+    """
+    for row in store.list_audit(limit=1000):
+        if (
+            row.get("actor") == "scheduler"
+            and row.get("action") == "digest.sent"
+            and row.get("target_id") == schedule_id
+        ):
+            return float(row["ts"])
+    return None
+
+
+def digest_window_start(store: Any, schedule_id: str, now: float) -> float | None:
+    """When the next digest may send, return its window start (or None).
+
+    A digest sends at most once per :data:`DIGEST_INTERVAL_SECONDS`. The
+    first digest covers the preceding interval; later ones start at the
+    last delivered digest.
+    """
+    last = _last_digest_ts(store, schedule_id)
+    if last is not None and now - last < DIGEST_INTERVAL_SECONDS:
+        return None
+    return last if last is not None else now - DIGEST_INTERVAL_SECONDS
+
+
+def build_digest(
+    store: Any,
+    schedule: dict,
+    since: float,
+    now: float,
+    report: dict | None,
+    diff: dict | None,
+) -> dict[str, Any]:
+    """Build the one-page daily summary posted for ``notify_on=digest``."""
+    rows = store.list_reports(host_id=schedule["host_id"], since=since, limit=1000)
+    completed = [row for row in rows if row["status"] == "done"]
+    indexes = [
+        row["hardening_index"]
+        for row in completed
+        if row["hardening_index"] is not None
+    ]
+    latest = (report.get("summary") or {}).get("hardening_index") if report else None
+    return {
+        "event": "scan.digest",
+        "schedule_id": schedule["id"],
+        "schedule_name": schedule.get("name", ""),
+        "host_id": schedule["host_id"],
+        "window_start": round(since, 3),
+        "window_seconds": round(max(0.0, now - since), 3),
+        "runs": len(rows),
+        "completed": len(completed),
+        "failed": sum(1 for row in rows if row["status"] == "error"),
+        "hardening_latest": latest,
+        "hardening_min": min(indexes) if indexes else None,
+        "hardening_max": max(indexes) if indexes else None,
+        "hardening_avg": round(sum(indexes) / len(indexes), 1) if indexes else None,
+        "fixed": (diff or {}).get("fixed", []),
+        "regressed": (diff or {}).get("regressed", []),
+    }
+
+
+def sign_webhook(body: bytes, secret: str) -> str:
+    """Return an HMAC-SHA256 signature for a raw webhook body.
+
+    The value is sent in ``X-Auditless-Signature`` as ``sha256=<hex>``.
+    Receivers must verify it against the exact bytes they received.
+    """
+    digest = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
+
+
+def post_webhook(
+    url: str,
+    payload: dict,
+    retries: int = 3,
+    secret: str | None = None,
+) -> bool:
     """POST JSON to a webhook URL with backoff retries.
 
-    Secrets never logged. Returns True on delivery, False after
-    exhausting retries (delivery failure never fails the scan).
+    When a signing secret is supplied (or set via
+    ``AUDITLESS_WEBHOOK_SECRET``), deliveries carry an HMAC-SHA256
+    signature header. Secrets never logged. Returns True on delivery,
+    False after exhausting retries (delivery failure never fails the scan).
     """
     if not url:
         return False
     body = json.dumps(payload).encode("utf-8")
+    signing_secret = (
+        os.environ.get(WEBHOOK_SECRET_ENV, "") if secret is None else secret
+    )
+    headers = {"Content-Type": "application/json"}
+    if signing_secret:
+        headers[WEBHOOK_SIGNATURE_HEADER] = sign_webhook(body, signing_secret)
     for attempt in range(max(1, retries)):
         request = urllib.request.Request(
             url,
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
@@ -110,7 +228,24 @@ def run_due_schedules(store: Any, scan_host: Any) -> list[dict]:
             if report is not None:
                 outcome["report_id"] = job.id
                 diff = diff_reports(previous, report) if previous else None
-                if should_notify(schedule, report, diff):
+                if schedule.get("notify_on") == "digest":
+                    run_now = time.time()
+                    since = digest_window_start(store, schedule["id"], run_now)
+                    if since is not None:
+                        digest = build_digest(
+                            store, schedule, since, run_now, report, diff
+                        )
+                        if post_webhook(store.webhook_for(schedule), digest):
+                            store.audit(
+                                "scheduler",
+                                "digest.sent",
+                                "schedule",
+                                schedule["id"],
+                                f"runs={digest['runs']}",
+                            )
+                            outcome["notified"] = True
+                            outcome["digest"] = True
+                elif should_notify(schedule, report, diff):
                     if post_webhook(
                         store.webhook_for(schedule),
                         {
@@ -138,6 +273,46 @@ def run_due_schedules(store: Any, scan_host: Any) -> list[dict]:
             store.mark_schedule_run(schedule["id"])
         outcomes.append(outcome)
     return outcomes
+
+
+def scheduler_status(store: Any) -> dict[str, Any]:
+    """Read-only snapshot of scheduler queue health.
+
+    Reports the next run of every enabled schedule, how long the oldest due
+    schedule has been waiting, recent scheduler scan failures from the
+    operator audit trail (last 100 records), and whether the single
+    scheduler worker is busy. No network calls or state changes.
+    """
+    now = time.time()
+    schedules = store.list_schedules(enabled_only=True)
+    next_runs = [
+        {
+            "schedule_id": row["id"],
+            "name": row.get("name", ""),
+            "next_run": row.get("next_run"),
+        }
+        for row in sorted(schedules, key=lambda item: item.get("next_run") or 0)
+    ]
+    due = [
+        row["next_run"]
+        for row in schedules
+        if row.get("next_run") and row["next_run"] <= now
+    ]
+    failures = sum(
+        1
+        for row in store.list_audit(limit=100)
+        if row.get("actor") == "scheduler" and row.get("action") == "scan.failed"
+    )
+    with _running_lock:
+        active = sorted(_running)
+    return {
+        "enabled_schedules": len(schedules),
+        "next_runs": next_runs,
+        "lag_seconds": round(max((now - ts for ts in due), default=0.0), 3),
+        "failures": failures,
+        "active_runs": active,
+        "worker_saturation": 1.0 if active else 0.0,
+    }
 
 
 def scheduler_loop(

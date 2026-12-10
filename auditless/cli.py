@@ -37,6 +37,7 @@ from .checks import (
     run_all_checks,
     run_all_checks_parallel,
     set_command_timeout,
+    set_fim_max_age_days,
     set_max_output_bytes,
 )
 from .checks_audit import run_all_audit_checks
@@ -45,8 +46,16 @@ from .checks_database import run_all_database_checks
 from .checks_dns import run_all_dns_checks
 from .checks_filesystem import run_all_filesystem_checks
 from .checks_packages import run_all_package_management_checks
+from .checks_tls import run_all_tls_checks, set_tls_cert_warn_days
 from .checks_webserver import run_all_webserver_checks
-from .report import render_report, render_report_json, render_report_text
+from .ci_outputs import render_junit, render_sarif
+from .redaction import parse_redact_kinds, redact_report
+from .report import (
+    build_report_json,
+    render_report,
+    render_report_json,
+    render_report_text,
+)
 from .scanner import COMMON_PORTS, scan_ports
 from .ssh_client import SSHSession, pooled_session
 
@@ -87,6 +96,14 @@ def parse_ports(raw: str | None) -> list[int]:
         except ValueError as exc:
             raise argparse.ArgumentTypeError(f"Invalid port: {part}") from exc
     return ports if ports else COMMON_PORTS
+
+
+def _redact_arg(raw: str) -> set[str]:
+    """argparse converter for ``--redact`` (turns ValueError into 2)."""
+    try:
+        return parse_redact_kinds(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -177,9 +194,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=["md", "text", "json"],
+        choices=["md", "text", "json", "sarif", "junit"],
         default="text",
-        help="Report format (md, text, or json)",
+        help="Report format (md, text, json, sarif, or junit)",
+    )
+    parser.add_argument(
+        "--redact",
+        type=_redact_arg,
+        default=set(),
+        metavar="KINDS",
+        help="Comma-separated report fields to redact before output "
+        "(ips, users); default: none",
     )
     parser.add_argument(
         "--profile",
@@ -332,6 +357,16 @@ def main(argv: list[str] | None = None) -> int:
     raw = argv if argv is not None else sys.argv[1:]
     if len(raw) >= 2 and raw[0] == "profile" and raw[1] in ("lint", "-h", "--help"):
         return _profile_cli(list(raw[1:]))
+    if raw and raw[0] == "completions":
+        return _completions_cli(list(raw[1:]))
+    if (
+        raw
+        and raw[0] == "fix"
+        and (len(raw) == 1 or raw[1] in ("export", "-h", "--help"))
+    ):
+        return _fix_cli(list(raw[1:]))
+    if raw and raw[0] == "summary":
+        return _summary_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -373,6 +408,11 @@ def main(argv: list[str] | None = None) -> int:
             parse_test_id_list(args.only_tests),
             parse_test_id_list(args.skip_tests),
         )
+
+    # Apply the FIM database-age threshold from the profile (default 90 days)
+    set_fim_max_age_days(profile.fim_max_age_days if profile else None)
+    # Apply the TLS certificate expiry warning threshold (default 30 days)
+    set_tls_cert_warn_days(profile.tls_cert_warn_days if profile else None)
 
     # Apply per-command timeout for all SSH execs
     set_command_timeout(args.command_timeout)
@@ -447,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
                     lambda: run_all_container_checks(ssh, args.command_timeout),
                 ),
                 ("webserver", lambda: run_all_webserver_checks(ssh, password)),
+                ("tls", lambda: run_all_tls_checks(ssh, password)),
                 ("dns", lambda: run_all_dns_checks(ssh, password)),
             ]
             check_results: list[CheckResult] = []
@@ -531,10 +572,20 @@ def main(argv: list[str] | None = None) -> int:
         report = render_report_json(
             system_info, check_results, port_results, detailed_security
         )
+    elif args.format in ("sarif", "junit"):
+        payload = build_report_json(
+            system_info, check_results, port_results, detailed_security
+        )
+        report = (
+            render_sarif(payload) if args.format == "sarif" else render_junit(payload)
+        )
     else:
         report = render_report(
             system_info, check_results, port_results, detailed_security
         )
+
+    if args.redact:
+        report = redact_report(report, args.redact)
 
     if args.output:
         Path(args.output).write_text(report, encoding="utf-8")
@@ -544,6 +595,149 @@ def main(argv: list[str] | None = None) -> int:
         stdout: Any = sys.stdout
         stdout.reconfigure(encoding="utf-8")
         print(report)
+    return 0
+
+
+def _completions_cli(args: list[str]) -> int:
+    """Handle `auditless completions SHELL` (returns the exit code)."""
+    from .completions import SHELLS, render_completion
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless completions SHELL")
+        print()
+        print("Print shell completion code for SHELL: " + ", ".join(SHELLS) + ".")
+        print()
+        print("Install examples:")
+        print(
+            "  bash: auditless completions bash > "
+            "~/.local/share/bash-completion/completions/auditless"
+        )
+        print("  zsh:  auditless completions zsh > ~/.zsh/completions/_auditless")
+        print(
+            "  fish: auditless completions fish > "
+            "~/.config/fish/completions/auditless.fish"
+        )
+        return 0
+    if len(args) != 1 or args[0] not in SHELLS:
+        print(
+            f"usage: auditless completions {{{','.join(SHELLS)}}}",
+            file=sys.stderr,
+        )
+        return 2
+    print(render_completion(args[0], build_parser()))
+    return 0
+
+
+def _fix_cli(args: list[str]) -> int:
+    """Handle `auditless fix export` (returns the exit code)."""
+    from .remediations import REMEDIATIONS, render_shell_export
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless fix export [--format sh] [--id ID] [--output PATH]")
+        print()
+        print("Export reviewable remediation scripts for air-gapped hosts.")
+        print("Nothing runs at export time; review, then run as root.")
+        print()
+        print("  --format sh    Output format (only sh is supported)")
+        print(
+            "  --id ID        Export one fix by catalog id (repeatable/comma-separated)"
+        )
+        print("  --output PATH  Write the script to PATH instead of stdout")
+        return 0
+    if args[0] != "export":
+        print("usage: auditless fix export [options]", file=sys.stderr)
+        return 2
+
+    parser = argparse.ArgumentParser(
+        prog="auditless fix export",
+        description="Export remediation scripts as a POSIX shell script.",
+    )
+    parser.add_argument("--format", default="sh", choices=["sh"])
+    parser.add_argument(
+        "--id",
+        action="append",
+        default=[],
+        dest="ids",
+        metavar="ID",
+        help="catalog id to export (repeatable or comma-separated)",
+    )
+    parser.add_argument("--output", default=None, help="write to PATH")
+    try:
+        opts = parser.parse_args(args[1:])
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    requested = [part for value in opts.ids for part in value.split(",") if part]
+    catalog = {entry.id: entry for entry in REMEDIATIONS}
+    unknown = sorted({entry_id for entry_id in requested if entry_id not in catalog})
+    if unknown:
+        print(
+            f"unknown remediation id: {', '.join(unknown)} "
+            f"(known: {', '.join(sorted(catalog))})",
+            file=sys.stderr,
+        )
+        return 2
+
+    selected = [catalog[entry_id] for entry_id in requested] if requested else None
+    text = render_shell_export(selected)
+    if opts.output:
+        Path(opts.output).write_text(text, encoding="utf-8")
+        count = len(selected) if selected is not None else len(REMEDIATIONS)
+        print(f"Wrote {count} fix(es) to {opts.output}")
+    else:
+        print(text, end="")
+    return 0
+
+
+def _summary_cli(args: list[str]) -> int:
+    """Handle `auditless summary REPORT.json` (returns the exit code)."""
+    from .executive import load_report, render_executive_summary
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless summary REPORT.json [options]")
+        print()
+        print("Render a one-page executive summary from archived JSON reports.")
+        print()
+        print("  --previous PATH  Older report for delta/trend (repeatable;")
+        print("                   pass oldest first, same hostname required)")
+        print("  --format FORMAT  md (default) or text")
+        print("  --output PATH    Write the summary to PATH instead of stdout")
+        print()
+        print("REPORT.json may be '-' to read the current report from stdin.")
+        return 0
+
+    parser = argparse.ArgumentParser(
+        prog="auditless summary",
+        description="Render a one-page executive summary from JSON reports.",
+    )
+    parser.add_argument("report", help="current JSON report ('-' for stdin)")
+    parser.add_argument(
+        "--previous",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="older JSON report for delta/trend (repeatable, oldest first)",
+    )
+    parser.add_argument("--format", choices=["md", "text"], default="md")
+    parser.add_argument("--output", default=None, help="write to PATH")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    try:
+        report = load_report(opts.report)
+        previous = [load_report(path) for path in opts.previous]
+        text = render_executive_summary(report, previous=previous, fmt=opts.format)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if opts.output:
+        Path(opts.output).write_text(text, encoding="utf-8")
+        print(f"Executive summary written to {opts.output}")
+    else:
+        print(text, end="")
     return 0
 
 

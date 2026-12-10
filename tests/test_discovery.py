@@ -17,6 +17,15 @@ class _FakeConnection:
         return False
 
 
+class _EmptyNetwork:
+    """Network-like object that exposes no usable host addresses."""
+
+    num_addresses = 2
+
+    def hosts(self) -> list[str]:
+        return []
+
+
 def test_parse_cidr_excludes_network_and_broadcast() -> None:
     assert parse_network("192.168.1.0/29") == [
         "192.168.1.1",
@@ -56,6 +65,28 @@ def test_parse_rejects_empty_malformed_and_reversed() -> None:
         parse_network("192.168.1.20-10")
     with pytest.raises(ValueError, match="same IP version"):
         parse_network("192.168.1.1-2001:db8::1")
+
+
+def test_parse_rejects_shorthand_end_on_ipv6_start() -> None:
+    with pytest.raises(ValueError, match="shorthand end requires an IPv4 start"):
+        parse_network("2001:db8::1-5")
+
+
+@pytest.mark.parametrize("max_hosts", ["many", None])
+def test_parse_rejects_non_numeric_max_hosts(max_hosts: object) -> None:
+    with pytest.raises(ValueError, match="max_hosts must be a number"):
+        parse_network("192.0.2.9", max_hosts=max_hosts)  # type: ignore[arg-type]
+
+
+def test_parse_rejects_network_without_usable_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auditless.discovery.ipaddress.ip_network",
+        lambda *_args, **_kwargs: _EmptyNetwork(),
+    )
+    with pytest.raises(ValueError, match="no usable addresses"):
+        parse_network("192.0.2.0/31")
 
 
 def test_parse_rejects_oversized_ranges_before_materialising() -> None:

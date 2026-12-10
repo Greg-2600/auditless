@@ -1,17 +1,20 @@
 """Compliance mapping and scoring across frameworks (best effort).
 
-Ships CIS mappings for Ubuntu 22.04, Debian 12 and RHEL 9 plus a
-PCI-DSS 4.0 overlay. Mappings carry a level (direct = the check validates
-the control, partial = adjacent coverage); checks with no corresponding
-control land in the "extended" bucket and neither help nor hurt the
-score. Coverage is always reported alongside the score so the number
-cannot mislead. Control numbers come from working knowledge of the
-benchmarks — validate critical findings against CIS-CAT or an assessor.
+Ships CIS mappings for Ubuntu 22.04, Debian 12/13, RHEL 9, Rocky Linux 9
+and AlmaLinux OS 9 plus a PCI-DSS 4.0 overlay. Mappings carry a level
+(direct = the check validates the control, partial = adjacent coverage);
+checks with no corresponding control land in the "extended" bucket and
+neither help nor hurt the score. Coverage is always reported alongside
+the score so the number cannot mislead. Control numbers come from
+working knowledge of the benchmarks — validate critical findings
+against CIS-CAT or an assessor.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from typing import Any
 
 BENCHMARK = "CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0"
 
@@ -33,6 +36,9 @@ UNMAPPED_REASONS: dict[str, str] = {
     "AUTH-9283": "exploit-vector review has no direct CIS control",
     "PROC-3602": "deleted-handle review has no CIS control",
     "CONT-8104": "containers are outside the CIS OS benchmark",
+    "CONT-8107": "container runtime sockets are outside the CIS OS benchmark",
+    "CONT-8108": "Kubernetes kubelet settings are outside the CIS OS benchmark",
+    "TLS-4500": "local service certificate expiry is outside the CIS OS benchmark",
     "NETW-3035": "resolver monitoring has no CIS control",
     "NETW-3200": "anomaly detection has no CIS control",
     "TOOL-5002": "compiler presence has no CIS control",
@@ -49,6 +55,7 @@ UNMAPPED_REASONS: dict[str, str] = {
     "DBS-1005": "databases are outside the CIS OS benchmark",
     "DBS-1006": "databases are outside the CIS OS benchmark",
     "DBS-1007": "databases are outside the CIS OS benchmark",
+    "DBS-1008": "datastore bind/authentication is outside the CIS OS benchmark",
     "MAIL-8816": "mail servers are outside the CIS OS benchmark",
     "PHP-2320": "interpreters are outside the CIS OS benchmark",
     "NAME-4016": "resolver configuration has no CIS control",
@@ -94,6 +101,7 @@ TEST_CIS: dict[str, list[tuple[str, str]]] = {
     "SSH-7408": [("5.2", "direct")],
     "FIRE-4512": [("3.4", "direct")],
     "TIME-3104": [("2.2", "partial")],
+    "TIME-3105": [("2.2", "partial")],
     "AUTH-9252": [("5.3", "partial")],
     "AUTH-9350": [("5.3", "partial")],
     "AUTH-9408": [("5.3", "partial")],
@@ -107,6 +115,7 @@ TEST_CIS: dict[str, list[tuple[str, str]]] = {
     "FINT-4316": [("1.3", "direct")],
     "FILE-6310": [("1.1", "partial"), ("6.1", "partial")],
     "FILE-7524": [("6.1", "partial")],
+    "FILE-7525": [("6.1", "partial")],
     "SCHD-7230": [("2.4", "direct")],
     "LOGG-2154": [("4.1", "partial"), ("4.2", "partial")],
     "LOGG-2138": [("4.1", "partial"), ("4.2", "partial")],
@@ -172,6 +181,19 @@ DEBIAN_CONTROL_TITLES.update(
     }
 )
 
+# Debian 13 keeps the Debian 12 control numbering; the delta is in which
+# distro-specific services the controls name (timesyncd, nftables, journald).
+DEBIAN13_SECTION_NAMES = dict(DEBIAN_SECTION_NAMES)
+
+DEBIAN13_CONTROL_TITLES = dict(DEBIAN_CONTROL_TITLES)
+DEBIAN13_CONTROL_TITLES.update(
+    {
+        "2.2": "Unnecessary services disabled; systemd-timesyncd in use",
+        "3.4": "Host firewall enabled (nftables)",
+        "4.2": "Centralized logging (journald) configured",
+    }
+)
+
 RHEL_SECTION_NAMES = {
     "1": "Initial Setup",
     "2": "Services",
@@ -208,6 +230,14 @@ def _to_sections(
 
 RHEL_MAPPING = _to_sections(TEST_CIS)
 
+# Rocky Linux 9 and AlmaLinux OS 9 inherit the RHEL 9 control numbering, so
+# they reuse the section-level mapping. Keep separate aliases so a future
+# distro-specific delta has a stable place to land without touching RHEL.
+ROCKY9_SECTION_NAMES = dict(RHEL_SECTION_NAMES)
+ROCKY9_CONTROL_TITLES = dict(RHEL_CONTROL_TITLES)
+ALMALINUX9_SECTION_NAMES = dict(RHEL_SECTION_NAMES)
+ALMALINUX9_CONTROL_TITLES = dict(RHEL_CONTROL_TITLES)
+
 PCI_SECTION_NAMES = {
     "1": "Install and Maintain Network Security Controls",
     "2": "Apply Secure Configurations",
@@ -243,6 +273,7 @@ PCI_MAPPING: dict[str, list[tuple[str, str]]] = {
     "AUTH-9234": [("7.2", "partial")],
     "AUTH-9262": [("2.2", "partial")],
     "TIME-3104": [("10.4", "direct")],
+    "TIME-3105": [("10.4", "partial")],
     "PKGS-7380": [("6.2", "partial")],
     "MALW-3280": [("5.2", "partial")],
     "MALW-3288": [("5.2", "partial")],
@@ -291,12 +322,39 @@ FRAMEWORKS: dict[str, Framework] = {
         mapping=TEST_CIS,
         unmapped=UNMAPPED_REASONS,
     ),
+    "cis-debian13": Framework(
+        id="cis-debian13",
+        title="CIS Debian Linux 13 Benchmark",
+        version="v1.0.0",
+        sections=DEBIAN13_SECTION_NAMES,
+        titles=DEBIAN13_CONTROL_TITLES,
+        mapping=TEST_CIS,
+        unmapped=UNMAPPED_REASONS,
+    ),
     "cis-rhel9": Framework(
         id="cis-rhel9",
         title="CIS Red Hat Enterprise Linux 9 Benchmark",
         version="v3.0.0",
         sections=RHEL_SECTION_NAMES,
         titles=RHEL_CONTROL_TITLES,
+        mapping=RHEL_MAPPING,
+        unmapped=UNMAPPED_REASONS,
+    ),
+    "cis-rocky9": Framework(
+        id="cis-rocky9",
+        title="CIS Rocky Linux 9 Benchmark",
+        version="v3.0.1",
+        sections=ROCKY9_SECTION_NAMES,
+        titles=ROCKY9_CONTROL_TITLES,
+        mapping=RHEL_MAPPING,
+        unmapped=UNMAPPED_REASONS,
+    ),
+    "cis-almalinux9": Framework(
+        id="cis-almalinux9",
+        title="CIS AlmaLinux OS 9 Benchmark",
+        version="v3.0.1",
+        sections=ALMALINUX9_SECTION_NAMES,
+        titles=ALMALINUX9_CONTROL_TITLES,
         mapping=RHEL_MAPPING,
         unmapped=UNMAPPED_REASONS,
     ),
@@ -312,19 +370,61 @@ FRAMEWORKS: dict[str, Framework] = {
 }
 
 
+def framework_catalog() -> list[dict[str, Any]]:
+    """Stable catalog of every installed benchmark, sorted by framework id.
+
+    Each entry pins the benchmark version so API clients can record exactly
+    which mapping produced a score. Counts are derived from the live mapping
+    tables, so the catalog cannot drift from scoring metadata.
+    """
+    catalog: list[dict[str, Any]] = []
+    for framework in sorted(FRAMEWORKS.values(), key=lambda item: item.id):
+        controls = {
+            control
+            for mappings in framework.mapping.values()
+            for control, _level in mappings
+        }
+        catalog.append(
+            {
+                "id": framework.id,
+                "title": framework.title,
+                "version": framework.version,
+                "benchmark": f"{framework.title} {framework.version}",
+                "controls": len(controls),
+                "mapped_checks": len(framework.mapping),
+                "unmapped_checks": len(framework.unmapped),
+            }
+        )
+    return catalog
+
+
+def _detect_framework(os_string: str) -> tuple[str, bool]:
+    """Resolve the auto-detection chain and whether a marker matched."""
+    text = (os_string or "").lower()
+    if "debian" in text:
+        if "trixie" in text or re.search(r"(?<!\d)13(?!\d)", text):
+            return "cis-debian13", True
+        return "cis-debian12", True
+    if "rocky" in text:
+        return "cis-rocky9", True
+    if "alma" in text:
+        return "cis-almalinux9", True
+    for marker in ("rhel", "red hat", "centos", "oracle"):
+        if marker in text:
+            return "cis-rhel9", True
+    if "ubuntu" in text:
+        return "cis-ubuntu22", True
+    return "cis-ubuntu22", False
+
+
 def detect_framework(os_string: str) -> str:
     """Pick a framework from a report's OS string (auto mode).
 
-    Returns a framework id; unknown distros fall back to cis-ubuntu22
-    and the caller records what was detected.
+    Returns a framework id; unknown or empty OS strings fall back to
+    cis-ubuntu22. Callers that need to surface the fallback should use
+    ``compliance_summary``'s ``detection`` block.
     """
-    text = (os_string or "").lower()
-    if "debian" in text:
-        return "cis-debian12"
-    for marker in ("rhel", "red hat", "centos", "rocky", "alma", "oracle"):
-        if marker in text:
-            return "cis-rhel9"
-    return "cis-ubuntu22"
+    return _detect_framework(os_string)[0]
 
 
 def _score_of(status: str) -> float:
@@ -338,14 +438,36 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
         report: Stored report payload (checks + optional system info).
         framework: Framework id, or "auto" to detect from report.system.os.
 
-    Returns benchmark metadata, per-control verdicts (worst contributing
-    check wins), per-section scores, an overall 0-100 score, coverage,
-    and the unmapped "extended" checks.
+    Returns benchmark metadata, auto-detection provenance (mode, matched,
+    fallback, reason), per-control verdicts (worst contributing check
+    wins), per-section scores, an overall 0-100 score, coverage, and the
+    unmapped "extended" checks.
     """
+    os_string = (report.get("system") or {}).get("os", "")
     if framework == "auto":
-        detected = detect_framework((report.get("system") or {}).get("os", ""))
+        detected, matched = _detect_framework(os_string)
+        detection = {
+            "mode": "auto",
+            "os": os_string,
+            "framework": detected,
+            "matched": matched,
+            "fallback": not matched,
+            "reason": (
+                ""
+                if matched
+                else "no known distro marker in OS string; fell back to cis-ubuntu22"
+            ),
+        }
     else:
         detected = framework
+        detection = {
+            "mode": "explicit",
+            "os": os_string,
+            "framework": detected,
+            "matched": True,
+            "fallback": False,
+            "reason": "",
+        }
     if detected not in FRAMEWORKS:
         raise ValueError(f"unknown framework {detected!r}")
     active = FRAMEWORKS[detected]
@@ -433,6 +555,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
     return {
         "benchmark": f"{active.title} {active.version}",
         "framework": active.id,
+        "detection": detection,
         "overall_score": overall,
         "coverage": {
             "mapped_checks": mapped,

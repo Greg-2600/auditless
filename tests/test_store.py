@@ -86,6 +86,34 @@ def test_report_roundtrip(store):
     assert store.delete_report("r1") is False
 
 
+def test_report_metrics_aggregates_and_ignores_bad_durations(store):
+    """Metrics count all rows but score/duration only usable ones; gauges drop."""
+    assert store.report_metrics()["total"] == 0
+    store.save_report(
+        "r1",
+        "h",
+        "u",
+        "done",
+        {"summary": {"hardening_index": 80}},
+        None,
+        "host1",
+        1.0,
+        5.0,
+    )
+    store.save_report("r2", "h", "u", "error", None, "boom", None, 2.0, 1.0)
+    store.save_report("r3", "h", "u", "queued", None, None, None, 3.0, None)
+    snapshot = store.report_metrics()
+    assert snapshot["total"] == 3
+    assert snapshot["by_status"] == {"done": 1, "error": 1, "queued": 1}
+    assert (snapshot["scored"], snapshot["score_avg"]) == (1, 80.0)
+    assert (snapshot["score_min"], snapshot["score_max"]) == (80, 80)
+    assert (snapshot["durations"], snapshot["duration_total"]) == (1, 4.0)
+    assert (snapshot["duration_avg"], snapshot["duration_max"]) == (4.0, 4.0)
+    assert store.delete_report("r1") is True
+    assert store.report_metrics()["total"] == 2
+    assert store.report_metrics()["scored"] == 0
+
+
 def test_host_id_traversal_rejected(store, tmp_path):
     """Hostile ids must never reach the filesystem (CodeQL py/path-injection)."""
     from auditless.store import _safe_id
@@ -163,3 +191,67 @@ def test_backup_roundtrip_and_prune(store):
         store.backup(keep=2)
     remaining = sorted((store.directory / "backups").glob("auditless-*.db"))
     assert len(remaining) == 2
+
+
+def test_upsert_host_validates_jump_auth(store):
+    """Jump auth is validated like primary auth."""
+    with pytest.raises(ValueError, match="jump_auth must be"):
+        store.upsert_host("x", "h", "u", jump_auth="token")
+
+
+def test_list_hosts_offset_without_limit(store):
+    """Offset-only pagination uses SQLite's unbounded LIMIT -1 form."""
+    for name in ("a", "b", "c"):
+        store.upsert_host(name, f"{name}.example", "u")
+    page = store.list_hosts(offset=1)
+    assert len(page) == 2
+    assert {host["name"] for host in page} <= {"a", "b", "c"}
+    assert len(store.list_hosts(limit=1, offset=2)) == 1
+
+
+def test_unknown_host_key_helpers_are_safe(store):
+    """Key helpers treat a vanished host as absent rather than crashing."""
+    with pytest.raises(KeyError, match="unknown host"):
+        store.read_host_key("missing")
+    store.clear_host_key("missing")
+    store.clear_host_key("missing", kind="jump")
+    assert store.has_host_key("missing") is False
+
+
+def test_refresh_next_run_ignores_unknown_schedule(store):
+    """Best-effort refresh returns quietly when the row disappeared."""
+    store._refresh_next_run("missing")
+
+
+def test_update_schedule_validates_and_handles_empty_updates(store):
+    """Bad notify_on is rejected; an empty update is a read-only no-op."""
+    host = store.upsert_host("s", "h", "u")
+    schedule = store.create_schedule(host["id"], "nightly", "0 3 * * *")
+    with pytest.raises(ValueError, match="bad notify_on"):
+        store.update_schedule(schedule["id"], notify_on="sms")
+    assert store.update_schedule(schedule["id"]) == store.get_schedule(schedule["id"])
+    assert store.update_schedule("missing") is None
+
+
+def test_mark_schedule_run_swallows_storage_errors(store):
+    """A failing database never breaks the scheduler tick."""
+    host = store.upsert_host("s", "h", "u")
+    schedule = store.create_schedule(host["id"], "nightly", "0 3 * * *")
+    store.db_path = store.directory / "missing-dir" / "auditless.db"
+    store.mark_schedule_run(schedule["id"])
+
+
+def test_connect_rolls_back_failed_transaction(store):
+    """Exceptions inside _connect roll back and propagate."""
+    from auditless.store import _connect
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with _connect(store.db_path) as conn:
+            conn.execute(
+                "INSERT INTO hosts (id, name, hostname, username, created_at,"
+                " updated_at) VALUES ('rollback', 'n', 'h', 'u', 1.0, 1.0)"
+            )
+            raise RuntimeError("boom")
+    with _connect(store.db_path) as conn:
+        row = conn.execute("SELECT id FROM hosts WHERE id = 'rollback'").fetchone()
+    assert row is None

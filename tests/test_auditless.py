@@ -250,9 +250,16 @@ class TestCheckTestIdRegistry:
         import auditless.checks_database as database_mod
         import auditless.checks_filesystem as filesystem_mod
         import auditless.checks_packages as packages_mod
+        import auditless.checks_tls as tls_mod
         from auditless.test_ids import CHECK_TEST_IDS
 
-        modules = (audit_mod, filesystem_mod, database_mod, packages_mod)
+        modules = (
+            audit_mod,
+            filesystem_mod,
+            database_mod,
+            packages_mod,
+            tls_mod,
+        )
         for mod in modules:
             names = {
                 name
@@ -318,12 +325,22 @@ class TestCheckTestIdRegistry:
 
         import auditless.checks as checks_mod
         import auditless.checks_audit as audit_mod
+        import auditless.checks_container as container_mod
         import auditless.checks_database as database_mod
         import auditless.checks_filesystem as filesystem_mod
         import auditless.checks_packages as packages_mod
+        import auditless.checks_tls as tls_mod
 
         fn = None
-        for mod in (checks_mod, audit_mod, filesystem_mod, database_mod, packages_mod):
+        for mod in (
+            checks_mod,
+            audit_mod,
+            filesystem_mod,
+            database_mod,
+            packages_mod,
+            container_mod,
+            tls_mod,
+        ):
             fn = getattr(mod, func_name, None)
             if fn is not None:
                 break
@@ -380,6 +397,7 @@ class TestMainScanOrchestration:
             "run_all_package_management_checks",
             "run_all_container_checks",
             "run_all_webserver_checks",
+            "run_all_tls_checks",
             "run_all_dns_checks",
         ):
             monkeypatch.setattr(cli, name, lambda *a, **k: [])
@@ -417,6 +435,41 @@ class TestMainScanOrchestration:
         self._patch_all(monkeypatch)
         assert cli.main(["h", "u", "pw"]) == 0
         assert "h" in capsys.readouterr().out
+
+    def test_profile_fim_threshold_reaches_checks(self, monkeypatch, tmp_path):
+        """--profile applies the FIM threshold; the next scan resets it."""
+        from auditless import cli
+        from auditless.checks import get_fim_max_age_days, set_fim_max_age_days
+
+        self._patch_all(monkeypatch)
+        profile = tmp_path / "fim.yaml"
+        profile.write_text("name: fim\nfim_max_age_days: 30\n", encoding="utf-8")
+        try:
+            assert cli.main(["h", "u", "pw", "--profile", str(profile)]) == 0
+            assert get_fim_max_age_days() == 30
+            assert cli.main(["h", "u", "pw"]) == 0
+            assert get_fim_max_age_days() == 90
+        finally:
+            set_fim_max_age_days(None)
+
+    def test_profile_tls_threshold_reaches_checks(self, monkeypatch, tmp_path):
+        """--profile applies the TLS threshold; the next scan resets it."""
+        from auditless import cli
+        from auditless.checks_tls import (
+            get_tls_cert_warn_days,
+            set_tls_cert_warn_days,
+        )
+
+        self._patch_all(monkeypatch)
+        profile = tmp_path / "tls.yaml"
+        profile.write_text("name: tls\ntls_cert_warn_days: 45\n", encoding="utf-8")
+        try:
+            assert cli.main(["h", "u", "pw", "--profile", str(profile)]) == 0
+            assert get_tls_cert_warn_days() == 45
+            assert cli.main(["h", "u", "pw"]) == 0
+            assert get_tls_cert_warn_days() == 30
+        finally:
+            set_tls_cert_warn_days(None)
 
     def test_main_jobs_flag_selects_runner(self, monkeypatch):
         """--jobs 1 runs sequential, default/>1 runs the parallel pool."""
@@ -1647,11 +1700,14 @@ class TestSSHSession:
         with (
             patch("auditless.ssh_client.paramiko.SSHClient") as mock_client_class,
             patch("auditless.ssh_client.paramiko.Transport") as mock_transport_class,
+            patch("auditless.ssh_client.socket.create_connection") as mock_create,
         ):
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             mock_transport = MagicMock()
             mock_transport_class.return_value = mock_transport
+            mock_sock = MagicMock()
+            mock_create.return_value = mock_sock
             channel = MagicMock()
             mock_transport.open_channel.return_value = channel
 
@@ -1668,7 +1724,11 @@ class TestSSHSession:
             )
             session.connect()
 
-            mock_transport_class.assert_called_once_with(("bastion", 2222))
+            mock_create.assert_called_once_with(("bastion", 2222), timeout=5.0)
+            mock_transport_class.assert_called_once_with(mock_sock)
+            assert mock_transport.banner_timeout == 5.0
+            assert mock_transport.handshake_timeout == 5.0
+            assert mock_transport.auth_timeout == 5.0
             mock_transport.open_channel.assert_called_once_with(
                 "direct-tcpip", ("inner", 22), ("127.0.0.1", 0)
             )
@@ -3344,6 +3404,173 @@ class TestCheckSecureBoot:
         assert "could not determine" in result.details.lower()
 
 
+class TestCheckTimeSyncExtended:
+    """Tests for extended time sync checks (TIME-3105). Report-only: never FAIL."""
+
+    _host_seq = 0
+
+    _TIMEDATECTL = "NTP=yes\nNTPSynchronized=yes\n"
+    _CHRONY = (
+        "CHRONY_PRESENT\n"
+        "Reference ID    : 162.159.200.1 (time.cloudflare.com)\n"
+        "System time     : 0.000012345 seconds slow of NTP time\n"
+        "===AUTHDATA\n"
+        "Name/IP address            Mode KeyID Type KLen Expiry\n"
+        "time.cloudflare.com        NTS      1   15  256     88\n"
+    )
+    _CONFIG = (
+        "FILE:/etc/chrony.conf\n"
+        "pool time.cloudflare.com iburst nts\n"
+        "ntstrustedcerts /etc/chrony/certs\n"
+    )
+
+    def _session(self, timedatectl="", chrony="", config="", timesync="", code=0):
+        from unittest.mock import Mock
+
+        TestCheckTimeSyncExtended._host_seq += 1
+        hostname = f"timesync-test-{TestCheckTimeSyncExtended._host_seq}"
+
+        def fake_run(command, timeout=10.0):
+            if command.startswith("timedatectl show"):
+                return code, timedatectl, ""
+            if "command -v chronyc" in command:
+                return 0, chrony, ""
+            if "for f in /etc/chrony.conf" in command:
+                return 0, config, ""
+            if command.startswith("timedatectl timesync-status"):
+                return code, timesync, ""
+            return 0, "", ""
+
+        ssh = Mock()
+        ssh._client = None
+        ssh.hostname = hostname
+        ssh.run = fake_run
+        return ssh
+
+    def test_hardened_chrony_nts_passes(self):
+        """Active NTP plus configured/active NTS and low skew passes."""
+        from auditless.checks import check_time_sync_extended
+
+        ssh = self._session(self._TIMEDATECTL, self._CHRONY, self._CONFIG)
+        result = check_time_sync_extended(ssh)
+        assert result.status == "pass"
+        assert result.test_id == "TIME-3105"
+        assert "NTS sources active" in result.details
+        assert "clock skew" in result.details
+
+    def test_ntp_inactive_warns(self):
+        """timedatectl NTP=no is a hardening gap, not a failure."""
+        from auditless.checks import check_time_sync_extended
+
+        ssh = self._session("NTP=no\nNTPSynchronized=no\n")
+        result = check_time_sync_extended(ssh)
+        assert result.status == "warn"
+        assert "inactive" in result.details
+        assert result.status != "fail"
+
+    def test_not_synchronized_warns(self):
+        """An active but unsynchronized NTP client warns."""
+        from auditless.checks import check_time_sync_extended
+
+        ssh = self._session("NTP=yes\nNTPSynchronized=no\n")
+        result = check_time_sync_extended(ssh)
+        assert result.status == "warn"
+        assert "not synchronized" in result.details
+
+    def test_high_skew_warns(self):
+        """Skew above the threshold warns without failing the host."""
+        from auditless.checks import check_time_sync_extended
+
+        chrony = self._CHRONY.replace(
+            "0.000012345 seconds slow", "2.500000 seconds slow"
+        )
+        ssh = self._session(self._TIMEDATECTL, chrony, self._CONFIG)
+        result = check_time_sync_extended(ssh)
+        assert result.status == "warn"
+        assert "exceeds 1s threshold" in result.details
+
+    def test_non_nts_chrony_sources_warn(self):
+        """Chrony sources without NTS authentication warn."""
+        from auditless.checks import check_time_sync_extended
+
+        config = "FILE:/etc/chrony.conf\nserver pool.ntp.org iburst\n"
+        chrony = (
+            "CHRONY_PRESENT\n"
+            "System time     : 0.000001 seconds fast of NTP time\n"
+            "===AUTHDATA\n"
+            "Name/IP address            Mode KeyID Type KLen Expiry\n"
+            "pool.ntp.org               NTP      0    0    0     0\n"
+        )
+        ssh = self._session(self._TIMEDATECTL, chrony, config)
+        result = check_time_sync_extended(ssh)
+        assert result.status == "warn"
+        assert "without NTS authentication" in result.details
+
+    def test_commented_nts_source_is_not_counted(self):
+        """A commented-out NTS source is benign, not a claimed NTS config."""
+        from auditless.checks import check_time_sync_extended
+
+        config = "FILE:/etc/chrony.conf\n# pool time.cloudflare.com nts\n"
+        ssh = self._session(
+            self._TIMEDATECTL,
+            "CHRONY_PRESENT\nSystem time : 0.000001 seconds fast\n===AUTHDATA\n",
+            config,
+        )
+        result = check_time_sync_extended(ssh)
+        assert result.status == "pass"
+
+    def test_timesyncd_only_host_passes_without_nts_warning(self):
+        """systemd-timesyncd hosts have no chrony NTS to flag (false-positive guard)."""
+        from auditless.checks import check_time_sync_extended
+
+        ssh = self._session(
+            self._TIMEDATECTL,
+            "CHRONY_ABSENT\n",
+            "",
+            "Offset: +2.500ms\n",
+        )
+        result = check_time_sync_extended(ssh)
+        assert result.status == "pass"
+        assert "NTS" not in result.details
+        assert "clock skew 0.003s" in result.details
+
+    def test_subsecond_timesync_offset_is_below_threshold(self):
+        """A sub-second timedatectl offset does not trip the skew threshold."""
+        from auditless.checks import check_time_sync_extended
+
+        ssh = self._session(
+            self._TIMEDATECTL,
+            "CHRONY_ABSENT\n",
+            "",
+            "Offset: 900000us\n",
+        )
+        result = check_time_sync_extended(ssh)
+        assert result.status == "pass"
+        assert "clock skew 0.900s" in result.details
+
+    def test_no_tooling_is_unknown(self):
+        """Absent timedatectl/chrony is unknown, not a false pass."""
+        from auditless.checks import check_time_sync_extended
+
+        ssh = self._session("", "", "", "", code=1)
+        result = check_time_sync_extended(ssh)
+        assert result.status == "unknown"
+        assert result.test_id == "TIME-3105"
+
+    def test_never_fails(self):
+        """Report-only contract: no input may produce FAIL."""
+        from auditless.checks import check_time_sync_extended
+
+        for timedatectl, chrony, config, timesync in (
+            ("", "", "", ""),
+            ("garbage $$$ output\n", "CHRONY_PRESENT\n", "FILE:/x\n", ""),
+            ("NTP=no\nNTPSynchronized=no\n", "", "", "Offset: +99s\n"),
+            (self._TIMEDATECTL, self._CHRONY, "FILE:/x\nserver nts\n", ""),
+        ):
+            ssh = self._session(timedatectl, chrony, config, timesync)
+            assert check_time_sync_extended(ssh).status != "fail"
+
+
 class TestCheckKernelLivepatch:
     """Tests for kernel livepatch status (KRNL-5790). Report-only: never FAIL."""
 
@@ -3429,6 +3656,99 @@ class TestCheckKernelLivepatch:
         ):
             ssh = self._session(output)
             assert check_kernel_livepatch(ssh, "").status != "fail"
+
+
+class TestCheckRebootRequiredLivepatch:
+    """Tests for reboot-required correlation with livepatch (KERN-5830)."""
+
+    _host_seq = 0
+
+    def _session(self, reboot_present, livepatch_output=""):
+        from unittest.mock import Mock
+
+        TestCheckRebootRequiredLivepatch._host_seq += 1
+        hostname = f"reboot-livepatch-test-{TestCheckRebootRequiredLivepatch._host_seq}"
+        commands = []
+
+        def fake_run(command, timeout=10.0):
+            commands.append(command)
+            if "reboot-required" in command:
+                return (0 if reboot_present else 1), "", ""
+            return 0, livepatch_output, ""
+
+        ssh = Mock()
+        ssh._client = None
+        ssh.hostname = hostname
+        ssh.run = fake_run
+        ssh.commands = commands
+        return ssh
+
+    def test_reboot_without_livepatch_keeps_warning(self):
+        """No livepatch leaves the historical warning and text unchanged."""
+        from auditless.checks import check_reboot_required
+
+        ssh = self._session(True, "")
+        result = check_reboot_required(ssh)
+        assert result.status == "warn"
+        assert result.details == "/var/run/reboot-required present"
+        assert result.recommendation == "Schedule a reboot during maintenance window"
+        assert result.test_id == "KERN-5830"
+
+    def test_reboot_with_canonical_livepatch_scores_softer(self):
+        """Active Canonical Livepatch softens pending reboot to a pass."""
+        from auditless.checks import check_reboot_required
+
+        ssh = self._session(
+            True,
+            "/usr/bin/canonical-livepatch\n"
+            "status: enabled\n"
+            "patch state: applied\n",
+        )
+        result = check_reboot_required(ssh)
+        assert result.status == "pass"
+        assert "livepatch" in result.details.lower()
+        assert "reboot" in result.recommendation.lower()
+        assert result.test_id == "KERN-5830"
+
+    def test_reboot_with_kpatch_loaded_scores_softer(self):
+        """Loaded kpatch modules also soften the pending-reboot finding."""
+        from auditless.checks import check_reboot_required
+
+        ssh = self._session(
+            True,
+            "/usr/bin/kpatch\nLoaded patch modules:\nkpatch_5_15_0_91\n",
+        )
+        assert check_reboot_required(ssh).status == "pass"
+
+    def test_reboot_with_sysfs_livepatch_scores_softer(self):
+        """A live sysfs livepatch flag also softens the finding."""
+        from auditless.checks import check_reboot_required
+
+        ssh = self._session(True, "/sys/kernel/livepatch/kpatch_5_15_0_91/enabled:1\n")
+        assert check_reboot_required(ssh).status == "pass"
+
+    def test_reboot_with_idle_livepatch_still_warns(self):
+        """Installed-but-idle livepatch tooling does not soften the finding."""
+        from auditless.checks import check_reboot_required
+
+        ssh = self._session(
+            True,
+            "/usr/bin/canonical-livepatch\n"
+            "Machine is not enabled. Please run `pro enable`.\n",
+        )
+        result = check_reboot_required(ssh)
+        assert result.status == "warn"
+        assert result.details == "/var/run/reboot-required present"
+
+    def test_no_reboot_flag_does_not_probe_livepatch(self):
+        """Without a pending reboot the check keeps its single probe."""
+        from auditless.checks import check_reboot_required
+
+        ssh = self._session(False, "status: enabled\n")
+        result = check_reboot_required(ssh)
+        assert result.status == "pass"
+        assert result.details == "No reboot-required flag"
+        assert not any("canonical-livepatch" in cmd for cmd in ssh.commands)
 
 
 class TestCheckSysctlExtended:
@@ -3561,8 +3881,81 @@ class TestCheckFileIntegrityFreshness:
         ssh.run = fake_run
         return ssh
 
+    @pytest.fixture(autouse=True)
+    def _restore_fim_age(self):
+        """Keep the module-level FIM threshold isolated per test."""
+        from auditless.checks import get_fim_max_age_days, set_fim_max_age_days
+
+        original = get_fim_max_age_days()
+        set_fim_max_age_days(None)
+        yield
+        set_fim_max_age_days(original)
+
     def _probe(self, *lines):
         return f"NOW:{self.NOW}\n" + "".join(line + "\n" for line in lines)
+
+    def _stale_aide_session(self):
+        """AIDE with an old DB and a cron schedule."""
+        return self._session(
+            "aide",
+            self._probe(
+                f"AIDE_DB:{self.NOW - 100 * 86400}",
+                "/etc/cron.daily/aide",
+            ),
+        )
+
+    def test_default_fim_threshold_is_90_days(self):
+        """Without a profile the threshold stays at 90 days."""
+        from auditless.checks import check_file_integrity_tools, get_fim_max_age_days
+
+        assert get_fim_max_age_days() == 90
+        result = check_file_integrity_tools(self._stale_aide_session())
+        assert result.status == "warn"
+        assert "90 days" in result.details
+
+    def test_custom_fim_threshold_changes_verdict_and_text(self):
+        """A configured threshold drives both the verdict and problem text."""
+        from auditless.checks import check_file_integrity_tools, set_fim_max_age_days
+
+        set_fim_max_age_days(120)
+        result = check_file_integrity_tools(self._stale_aide_session())
+        assert result.status == "pass"
+
+        set_fim_max_age_days(30)
+        result = check_file_integrity_tools(self._stale_aide_session())
+        assert result.status == "warn"
+        assert "30 days" in result.details
+
+    def test_custom_fim_threshold_tripwire_text(self):
+        """Tripwire staleness wording uses the configured threshold too."""
+        from auditless.checks import check_file_integrity_tools, set_fim_max_age_days
+
+        set_fim_max_age_days(30)
+        ssh = self._session(
+            "tripwire",
+            self._probe(
+                f"TRIPWIRE_DB:{self.NOW - 100 * 86400}",
+                "tripwire-check.timer",
+            ),
+        )
+        result = check_file_integrity_tools(ssh)
+        assert result.status == "warn"
+        assert "Tripwire database older than 30 days" in result.details
+
+    @pytest.mark.parametrize("bad", [0, -5, 3651, 30.0, "soon", True])
+    def test_bad_fim_threshold_falls_back_without_crash(self, bad):
+        """Invalid thresholds never crash the check and revert to 90 days."""
+        from auditless.checks import (
+            check_file_integrity_tools,
+            get_fim_max_age_days,
+            set_fim_max_age_days,
+        )
+
+        set_fim_max_age_days(bad)
+        assert get_fim_max_age_days() == 90
+        result = check_file_integrity_tools(self._stale_aide_session())
+        assert result.status == "warn"
+        assert "90 days" in result.details
 
     def test_no_tools_warns(self):
         """No FIM tooling still warns as before."""
