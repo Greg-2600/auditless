@@ -369,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
         return _summary_cli(list(raw[1:]))
     if raw and raw[0] == "sbom":
         return _sbom_cli(list(raw[1:]))
+    if raw and raw[0] == "new-check":
+        return _new_check_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -786,6 +788,63 @@ def _sbom_cli(args: list[str]) -> int:
     if opts.output:
         Path(opts.output).write_text(text, encoding="utf-8")
         print(f"Wrote {len(components)} components to {opts.output}")
+    else:
+        print(text, end="")
+    return 0
+
+
+def _new_check_cli(args: list[str]) -> int:
+    """Handle `auditless new-check NAME --test-id ID` (returns exit code)."""
+    from .check_authoring import build_scaffold, render_scaffold
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless new-check NAME --test-id ID [options]")
+        print()
+        print("Print a copy-paste scaffold for a new security check:")
+        print("function, test-ID registry entry, thunk wiring, compliance")
+        print("stance, and offline unit tests. See docs/CHECK_AUTHORING.md.")
+        print()
+        print("  --test-id ID    New Lynis-style ID, e.g. AUTH-9328 (required)")
+        print("  --title TITLE   Human-readable finding title")
+        print("  --category CAT  Report category (default: Custom)")
+        print("  --output PATH   Write the scaffold to PATH instead of stdout")
+        print("  --force         Overwrite an existing --output file")
+        return 0
+
+    parser = argparse.ArgumentParser(
+        prog="auditless new-check",
+        description="Generate the scaffold for a new security check.",
+    )
+    parser.add_argument("name", help="function name, e.g. disk_usage or check_foo")
+    parser.add_argument("--test-id", required=True, dest="test_id")
+    parser.add_argument("--title", default=None)
+    parser.add_argument("--category", default="Custom")
+    parser.add_argument("--output", default=None, help="write to PATH")
+    parser.add_argument("--force", action="store_true", help="overwrite --output")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    try:
+        scaffold = build_scaffold(
+            opts.name, opts.test_id, title=opts.title, category=opts.category
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    text = render_scaffold(scaffold)
+    if opts.output:
+        path = Path(opts.output)
+        if path.exists() and not opts.force:
+            print(
+                f"error: {opts.output} already exists (use --force to overwrite)",
+                file=sys.stderr,
+            )
+            return 1
+        path.write_text(text, encoding="utf-8")
+        print(f"Wrote check scaffold to {opts.output}")
     else:
         print(text, end="")
     return 0

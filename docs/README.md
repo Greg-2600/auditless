@@ -59,3 +59,9 @@ default and the scoped example in `examples/sudoers/auditless`.
 Compromised-host triage and evidence capture live in
 [IR_RUNBOOK.md](IR_RUNBOOK.md); the matching scan profile is
 `examples/profiles/incident-response.yaml`.
+
+## Check authoring
+
+New checks follow one function, registry, runner-wiring, and test
+workflow. See [CHECK_AUTHORING.md](CHECK_AUTHORING.md) for the guide and
+the `auditless new-check` scaffold generator.
