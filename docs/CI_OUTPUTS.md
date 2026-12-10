@@ -44,6 +44,28 @@ JUnit mapping:
 The suite carries the hardening index and level as properties when they
 are present in the report.
 
+## SBOM artifacts
+
+`auditless sbom` emits a dependency SBOM for the installed tool, so CI can
+archive the same component inventory that backs the signed container. It
+runs entirely offline from package metadata, sorts components by package
+URL for reproducible diffs, and skips packages that are not installed
+rather than guessing a version.
+
+```bash
+# CycloneDX 1.5 (default)
+auditless sbom --format cyclonedx --output auditless.cdx.json
+
+# SPDX 2.3
+auditless sbom --format spdx --output auditless.spdx.json
+```
+
+The root component is `auditless` at its installed version, and each
+runtime dependency is linked with a `pkg:pypi/name@version` package URL.
+In a source checkout without installed metadata the generator falls back
+to `requirements.txt`. Set `SOURCE_DATE_EPOCH` to pin the document
+timestamp when byte-identical artifacts matter.
+
 ## Redaction
 
 `--redact ips,users` still applies before the file is written, so CI

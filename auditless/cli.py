@@ -367,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
         return _fix_cli(list(raw[1:]))
     if raw and raw[0] == "summary":
         return _summary_cli(list(raw[1:]))
+    if raw and raw[0] == "sbom":
+        return _sbom_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -736,6 +738,54 @@ def _summary_cli(args: list[str]) -> int:
     if opts.output:
         Path(opts.output).write_text(text, encoding="utf-8")
         print(f"Executive summary written to {opts.output}")
+    else:
+        print(text, end="")
+    return 0
+
+
+def _sbom_cli(args: list[str]) -> int:
+    """Handle `auditless sbom` (returns the exit code)."""
+    from .sbom import (
+        collect_installed_components,
+        render_cyclonedx,
+        render_spdx,
+    )
+
+    if args and args[0] in ("-h", "--help"):
+        print("usage: auditless sbom [--format cyclonedx|spdx] [--output PATH]")
+        print()
+        print("Emit a dependency SBOM for the installed Auditless package.")
+        print("It is generated offline from package metadata, sorted for")
+        print("determinism, and never contacts a registry.")
+        print()
+        print("  --format FORMAT  cyclonedx (default, v1.5) or spdx (v2.3)")
+        print("  --output PATH    Write the document to PATH instead of stdout")
+        return 0
+
+    parser = argparse.ArgumentParser(
+        prog="auditless sbom",
+        description="Emit a CycloneDX or SPDX SBOM for Auditless.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["cyclonedx", "spdx"],
+        default="cyclonedx",
+        help="SBOM format (cyclonedx v1.5 or spdx v2.3)",
+    )
+    parser.add_argument("--output", default=None, help="write to PATH")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    components = collect_installed_components()
+    if opts.format == "spdx":
+        text = render_spdx(components)
+    else:
+        text = render_cyclonedx(components)
+    if opts.output:
+        Path(opts.output).write_text(text, encoding="utf-8")
+        print(f"Wrote {len(components)} components to {opts.output}")
     else:
         print(text, end="")
     return 0
