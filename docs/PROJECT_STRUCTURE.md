@@ -28,6 +28,7 @@ auditless/
 │   ├── executive.py        # Executive summary renderer
 │   ├── fastapi_app.py      # FastAPI/OpenTelemetry compatibility shim
 │   ├── heatmap.py          # Fleet heatmap aggregation
+│   ├── host_import.py      # CSV/JSON host inventory import and export
 │   ├── html_report.py      # Standalone HTML report output
 │   ├── php_hardening.py    # PHP-FPM/opcache hardening checks
 │   ├── redaction.py        # `--redact ips,users` report redaction
