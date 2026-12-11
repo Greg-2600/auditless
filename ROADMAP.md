@@ -156,7 +156,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 ## P3 — Reports, integrations, CLI (103–120)
 
-- [x] 103 — [P3] HTML standalone report (single-file, offline, print-ready). `reports` (effort: M) (done: `--format html` renders the archived JSON report shape as one UTF-8 document with inline CSS, no scripts or external assets, escaped host-controlled text, summary/category/check/port sections, and a print stylesheet)
+- [x] 103 — [P3] Standalone HTML. `reports` (effort: M) (done: `--format html`)
 - [ ] 104 — [P3] PDF report export (via HTML → print pipeline, no new runtime dep if possible). `reports` (effort: M)
 - [x] 105 — [P3] CI machine-readable outputs: SARIF (`--format sarif`) for code-scanning ingestion + JUnit XML for test-tab ingestion. `reports` (effort: M) (done: `--format sarif` emits valid SARIF 2.1.0 with test IDs, severity levels, fingerprints and rules for all checks, while `--format junit` maps fail/warn/unknown to failure/pass-with-output/skipped; both stay offline and redaction-aware)
 - [ ] 106 — [P3] CycloneDX + SPDX report artifacts alongside existing SBOM attestation. `reports` (effort: S)

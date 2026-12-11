@@ -6,6 +6,7 @@ transformation over the documented JSON report payload.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from auditless.checks import CheckResult, DetailedSecurityInfo, SystemInfo
@@ -49,7 +50,9 @@ def test_summary_categories_checks_and_ports_render() -> None:
     """The core report data reaches the rendered document."""
     document = render_html_report(_payload())
 
-    assert "web-01.example.com" in document
+    heading = re.search(r"<h1>(.*?)</h1>", document)
+    assert heading is not None
+    assert heading.group(1) == "web-01.example.com"
     assert "Ubuntu 22.04" in document
     assert "Hardening index" in document
     assert "Authentication" in document
