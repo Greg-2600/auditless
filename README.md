@@ -422,6 +422,12 @@ exposing it.
 - **Saved hosts** (`/api/hosts` CRUD): register once, scan repeatedly.
   Password hosts still prompt per scan; key hosts authenticate from the
   stored key — passwords are never persisted.
+- **Bulk inventory** (`POST /api/hosts/import`, `GET /api/hosts/export`):
+  paste CSV, TSV, or JSON, or download the saved fleet. Invalid rows are
+  reported with their row number and skipped; valid rows still import.
+  The same hostname and username updates the saved host. Passwords and
+  private keys are rejected and never stored. The Saved hosts card on
+  the dashboard does the same import and export.
 - **SSH keys** (`PUT /api/hosts/{id}/key`): bytes land 0600 owned by the
   container user, flagged `has_key`, and are never readable back through
   any endpoint. CLI equivalent: `--key-file ~/.ssh/id_ed25519`.
