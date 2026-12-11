@@ -469,15 +469,24 @@ so an unrecognised distro is never silently presented as a match. Pass
 an explicit framework id to override detection.
 
 ```bash
-# Versioned catalog: framework ids, pinned versions, and mapping counts
+# Versioned catalog: framework ids, refs, pinned versions, and mapping counts
 curl http://127.0.0.1:8080/api/compliance/v1/frameworks
-# Versioned control catalog for one benchmark
+# Versioned control catalog for one benchmark (id or pinned id@version)
 curl "http://127.0.0.1:8080/api/compliance/v1/controls?framework=cis-ubuntu22"
+curl "http://127.0.0.1:8080/api/compliance/v1/controls?framework=cis-ubuntu22@v2.0.0"
 ```
 
+Every catalog entry carries a version-qualified `ref` (`id@version`).
+Passing a ref to any scoring route pins that exact benchmark, so a later
+mapping refresh cannot silently rescore historical results; a mismatched
+version is rejected with `400`. Entries also expose `deprecated` and
+`superseded_by`, which stay `false`/`null` until a benchmark is retired.
+Deprecated mappings remain selectable for historical rescoring, but
+clients can warn and point at the replacement instead of removing data.
+
 The `/api/compliance/v1/...` namespace is the stable contract for
-machine consumers: `GET /v1/frameworks` returns pinned benchmark ids and
-versions, `GET /v1/controls` returns the test-ID mapping, and
+machine consumers: `GET /v1/frameworks` returns pinned benchmark ids,
+refs and versions, `GET /v1/controls` returns the test-ID mapping, and
 `GET /v1/hosts/{id}` scores a host's latest report. The legacy
 unversioned routes remain as aliases for backward compatibility.
 

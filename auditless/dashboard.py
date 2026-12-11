@@ -2375,14 +2375,18 @@ def _schedule_public(row: dict) -> SchedulePublic:
 
 def _compliance_controls_payload(framework: str) -> dict:
     """Shared control-catalog payload for legacy and v1 compliance routes."""
-    from .compliance import FRAMEWORKS
+    from .compliance import FRAMEWORKS, framework_by_ref
 
-    if framework not in FRAMEWORKS:
-        raise HTTPException(status_code=400, detail="unknown framework")
-    active = FRAMEWORKS[framework]
+    try:
+        active = framework_by_ref(framework)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="unknown framework") from exc
     return {
         "benchmark": f"{active.title} {active.version}",
         "framework": active.id,
+        "framework_ref": active.ref,
+        "deprecated": active.deprecated,
+        "superseded_by": active.superseded_by,
         "frameworks": sorted(FRAMEWORKS),
         "controls": active.titles,
         "mapping": {
@@ -2397,10 +2401,13 @@ def _host_compliance_payload(host_id: str, framework: str) -> dict:
     """Shared host-score payload for legacy and v1 compliance routes."""
     import json as _json
 
-    from .compliance import FRAMEWORKS, compliance_summary
+    from .compliance import compliance_summary, framework_by_ref
 
-    if framework != "auto" and framework not in FRAMEWORKS:
-        raise HTTPException(status_code=400, detail="unknown framework")
+    if framework != "auto":
+        try:
+            framework_by_ref(framework)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="unknown framework") from exc
     if not get_store().get_host(host_id):
         raise HTTPException(status_code=404, detail="unknown host")
     latest = None
