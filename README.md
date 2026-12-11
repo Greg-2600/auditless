@@ -312,6 +312,9 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   re-renders finished reports; `GET /api/profiles` lists scan profiles
 - `GET /api/scheduler/status` reports scheduler queue health: next runs,
   lag, recent failures, and whether the scheduler worker is busy
+- `GET /api/search?q=...` searches saved hosts, stored reports, check IDs
+  and CVE strings; the UI exposes the same search with `Ctrl+K`/`Cmd+K`
+  and returns only safe metadata (matched test IDs, never raw evidence)
 - `GET /healthz` stays public and reports service status, version,
   uptime, and in-memory scan queue depth (queued + running jobs)
 - `GET /metrics` returns Prometheus text gauges: stored report counts
