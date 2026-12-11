@@ -434,6 +434,13 @@ class ApiClient:
         )
         return result
 
+    def search(self, query: str, limit: int = 20) -> dict[str, Any]:
+        """Search hosts, reports and check IDs (GET /api/search)."""
+        result: dict[str, Any] = self._request(
+            "GET", "/api/search", params={"q": query, "limit": str(limit)}
+        )
+        return result
+
     def fleet(self) -> list[dict[str, Any]]:
         """Latest score per saved host (GET /api/fleet)."""
         result: list[dict[str, Any]] = self._request("GET", "/api/fleet")

@@ -1183,6 +1183,11 @@ justify-content:center;color:var(--dim)}
 session storage only &mdash; never persisted.</div>
 </div>
 <div class="card">
+<h3 style="margin-top:0">Search <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts, reports, check IDs &amp; CVEs (Ctrl+K)</span></h3>
+<div class="toolbar"><input id="searchq" placeholder="web-01, FIRE-4512, CVE-2024-&hellip;" oninput="runSearch()"></div>
+<div id="searchres" class="hist"></div>
+</div>
+<div class="card">
 <h3 style="margin-top:0">New scan</h3>
 <div style="margin-bottom:8px"><label>Saved host (optional &mdash; overrides manual fields)</label><select id="hostsel" onchange="hostPick()"><option value="">manual entry</option></select></div>
 <div class="row">
@@ -1865,6 +1870,32 @@ function flt(){const f=(document.getElementById("f")||{}).value||"";
 function dl(){const b=new Blob([JSON.stringify(window._rep,null,2)],
  {type:"application/json"});const a=document.createElement("a");
  a.href=URL.createObjectURL(b);a.download="auditless-report.json";a.click()}
+let searchTimer=null;
+function runSearch(){clearTimeout(searchTimer);
+ searchTimer=setTimeout(doSearch,200)}
+async function doSearch(){
+ const q=(document.getElementById("searchq").value||"").trim();
+ const el=document.getElementById("searchres");
+ if(!q){el.innerHTML="";return}
+ try{const r=await api("/api/search?q="+encodeURIComponent(q));
+  const parts=[];
+  if(r.hosts.length)parts.push("<b>Hosts</b><br>"+r.hosts.map(x=>
+   `<a href="#" onclick="showTrend('${x.id}',this.textContent);return false">${esc(x.name)}</a> `+
+   `<span style="color:var(--dim)">${esc(x.hostname)}</span>`).join("<br>"));
+  if(r.reports.length)parts.push("<b>Reports</b><br>"+r.reports.map(x=>
+   `<a href="#" onclick="viewReport('${x.id}');return false">${esc(x.hostname)}</a> `+
+   `<span style="color:var(--dim)">${esc(x.status)} `+
+   `${x.created_at?new Date(x.created_at*1000).toLocaleString():""}</span>`+
+   (x.checks&&x.checks.length?" &mdash; "+
+    x.checks.map(c=>esc(c.test_id||"")+" "+esc(c.item||"")).join(", "):"")).join("<br>"));
+  if(r.checks.length)parts.push("<b>Checks</b><br>"+r.checks.map(c=>
+   `<code>${esc(c.test_id)}</code> ${esc(c.name)}`).join("<br>"));
+  el.innerHTML=parts.length?parts.join("<br><br>"):"no matches";}
+ catch(e){el.innerHTML='<span class="err">'+esc(e.message)+"</span>"}}
+document.addEventListener("keydown",e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){
+  const el=document.getElementById("searchq");
+  if(el){e.preventDefault();el.focus();el.select()}}});
 initTheme();
 loadHist();
 loadHosts();
@@ -3104,6 +3135,101 @@ def api_host_trend(host_id: str, limit: int = 100) -> list[dict]:
         }
         for r in reversed(rows)
     ]
+
+
+@app.get(
+    "/api/search",
+    summary="Search hosts, reports, check IDs and CVE strings",
+    dependencies=_guarded,
+)
+def api_search(
+    q: str = Query(..., min_length=1, max_length=200),
+    limit: int = Query(default=20, ge=1, le=50),
+) -> dict:
+    """Global search over saved hosts, stored report metadata and checks.
+
+    Report bodies are scanned only to identify matching checks; raw
+    details, credentials and command output never leave the server. This
+    keeps CVE lookups useful without turning search into an evidence dump.
+    """
+    from .test_ids import CHECK_TEST_IDS
+
+    needle = q.strip().lower()
+    if not needle:
+        raise HTTPException(status_code=400, detail="query is required")
+    store = get_store()
+    hosts = [
+        {
+            "id": str(row["id"]),
+            "name": str(row["name"]),
+            "hostname": str(row["hostname"]),
+        }
+        for row in store.list_hosts()
+        if needle
+        in " ".join(
+            str(row.get(key, "")) for key in ("name", "hostname", "username")
+        ).lower()
+    ][:limit]
+
+    reports: list[dict[str, Any]] = []
+    for row in store.list_reports(limit=200):
+        if len(reports) >= limit:
+            break
+        hostname = str(row.get("hostname") or "")
+        matched_checks: list[dict[str, str]] = []
+        if needle not in hostname.lower() and needle not in str(row["id"]).lower():
+            stored = store.get_report(str(row["id"]))
+            payload = (stored or {}).get("report_json") or ""
+            if needle not in payload.lower():
+                continue
+            try:
+                parsed = json.loads(payload)
+            except ValueError:
+                parsed = {}
+            for check in parsed.get("checks", []):
+                haystack = " ".join(
+                    str(check.get(key, ""))
+                    for key in (
+                        "test_id",
+                        "category",
+                        "item",
+                        "status",
+                        "details",
+                        "recommendation",
+                    )
+                ).lower()
+                if needle in haystack:
+                    matched_checks.append(
+                        {
+                            "test_id": str(check.get("test_id", "")),
+                            "item": str(check.get("item", "")),
+                            "status": str(check.get("status", "")),
+                        }
+                    )
+                    if len(matched_checks) >= 5:
+                        break
+        reports.append(
+            {
+                "id": str(row["id"]),
+                "hostname": hostname,
+                "status": str(row.get("status") or ""),
+                "created_at": row.get("created_at"),
+                "hardening_index": row.get("hardening_index"),
+                "checks": matched_checks,
+            }
+        )
+
+    checks = [
+        {"test_id": test_id, "name": function}
+        for function, test_id in CHECK_TEST_IDS.items()
+        if needle in test_id.lower() or needle in function.lower()
+    ]
+    return {
+        "query": q,
+        "hosts": hosts,
+        "reports": reports,
+        "checks": checks[:limit],
+    }
 
 
 @app.post(

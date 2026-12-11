@@ -505,6 +505,7 @@ def test_openapi_spec_is_complete(client):
         "/api/audit",
         "/api/audit/verify",
         "/api/scheduler/status",
+        "/api/search",
         "/api/maintenance/backup",
         "/api/maintenance/migrate-secrets",
         "/api/maintenance/rotate-key",
@@ -931,6 +932,59 @@ def test_trend_and_fleet(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.host_trend("missing")
     assert exc_info.value.status == 404
+
+
+def test_global_search_finds_hosts_reports_cves_and_checks(client):
+    """Search returns safe metadata only, never raw report evidence."""
+    from auditless import dashboard
+
+    host = client.create_host("web-prod", "10.9.9.9", "deploy")
+    report = canned_report()
+    report["checks"][0]["details"] = "OpenSSL advisory CVE-2024-1234"
+    dashboard.get_store().save_report(
+        "search-report",
+        "web-prod",
+        "deploy",
+        "done",
+        report,
+        None,
+        host["id"],
+        100.0,
+        101.0,
+    )
+
+    by_host = client.search("10.9.9.9")
+    assert any(item["id"] == host["id"] for item in by_host["hosts"])
+
+    by_cve = client.search("CVE-2024-1234")
+    hit = next(item for item in by_cve["reports"] if item["id"] == "search-report")
+    assert hit["checks"] == [
+        {"test_id": "FIRE-4512", "item": "Firewall", "status": "fail"}
+    ]
+    assert "OpenSSL advisory" not in json.dumps(by_cve)
+
+    by_test_id = client.search("fire-4512")
+    assert any(item["test_id"] == "FIRE-4512" for item in by_test_id["checks"])
+
+    by_name = client.search("check_firewall")
+    assert by_name["checks"] == [{"test_id": "FIRE-4512", "name": "check_firewall"}]
+
+    with pytest.raises(ApiError) as exc_info:
+        client.search(" ")
+    assert exc_info.value.status == 400
+
+
+def test_index_has_global_search_and_keyboard_shortcut(client):
+    """The UI exposes global search and focuses it with Ctrl/Cmd+K."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert 'id="searchq"' in html
+    assert 'oninput="runSearch()"' in html
+    assert "async function doSearch()" in html
+    assert '"/api/search?q="' in html
+    assert 'e.key.toLowerCase()==="k"' in html
 
 
 def test_fleet_health_probes_and_caches(client, monkeypatch):
