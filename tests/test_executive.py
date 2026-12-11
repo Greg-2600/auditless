@@ -228,6 +228,29 @@ def test_render_text_and_unknown_format() -> None:
         render_executive_summary(_report(), fmt="pdf")
 
 
+@pytest.mark.parametrize("fmt", ["md", "text"])
+def test_render_omits_absent_optional_metadata(fmt: str) -> None:
+    """Older reports without scan metadata still render without blank labels."""
+    report = _report()
+    report.pop("scan_info")
+    report["system"].pop("os")
+    text = render_executive_summary(report, fmt=fmt)
+    assert "Generated:" not in text
+    assert "OS:" not in text
+    assert "web-01" in text
+    assert "70/100" in text.replace("**", "")
+
+
+def test_render_text_risk_without_recommendation() -> None:
+    """A warned finding without advice renders rank and finding but no Next."""
+    text = render_executive_summary(
+        _report(checks=[_check("A", "warn", recommendation="")]), fmt="text"
+    )
+    assert "[WARN] A" in text
+    assert "A finding" in text
+    assert "Next:" not in text
+
+
 def test_load_report_from_file_and_stdin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
