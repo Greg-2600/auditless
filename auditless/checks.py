@@ -15,7 +15,7 @@ from .php_hardening import PHP_HARDENING_PROBE, hardening_gaps, probe_sections
 from .ssh_client import SSHSession
 from .test_ids import CHECK_TEST_IDS
 
-from paramiko.ssh_exception import ChannelException
+from paramiko.ssh_exception import ChannelException, SSHException
 
 COMMAND_TIMEOUT: float = 60.0
 #: Soft ceiling per remote command output (stdout/stderr each). Bounds
@@ -62,6 +62,25 @@ def set_fim_max_age_days(days: Any) -> None:
 def get_fim_max_age_days() -> int:
     """Current FIM database age threshold in days."""
     return FIM_MAX_AGE_DAYS
+
+
+#: Paramiko reports channel exhaustion and channel-open timeouts as a plain
+#: ``SSHException`` (not a ``ChannelException``). Small targets hit this when
+#: parallel scans burst channels against OpenSSH's ``MaxSessions`` limit.
+_CHANNEL_OPEN_ERRORS = (
+    "unable to open channel",
+    "timeout opening channel",
+)
+
+
+def _is_retryable_channel_error(exc: BaseException) -> bool:
+    """Whether an exec failure is a transient channel-open failure."""
+    if isinstance(exc, (ChannelException, EOFError)):
+        return True
+    if isinstance(exc, SSHException):
+        message = str(exc).lower()
+        return any(hint in message for hint in _CHANNEL_OPEN_ERRORS)
+    return False
 
 
 def truncate_output(text: str, limit: int | None = None) -> str:
@@ -238,8 +257,8 @@ def _run(
     ):
         try:
             # Burst channel opens occasionally fail on small targets
-            # (parallel scans); retry twice before giving up so one
-            # flake never aborts a whole scan.
+            # (parallel scans); retry channel exhaustion and open timeouts
+            # before giving up so one flake never aborts a whole scan.
             channel_error: Exception | None = None
             for attempt in range(3):
                 try:
@@ -248,9 +267,12 @@ def _run(
                     )
                     channel_error = None
                     break
-                except (ChannelException, EOFError) as exc:
+                except (ChannelException, EOFError, SSHException) as exc:
+                    if not _is_retryable_channel_error(exc):
+                        raise
                     channel_error = exc
-                    time.sleep(0.5 * (attempt + 1))
+                    if attempt < 2:  # no backoff after the final attempt
+                        time.sleep(0.5 * (attempt + 1))
             if channel_error is not None:
                 raise channel_error
 

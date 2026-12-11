@@ -91,7 +91,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 50 — [P2] Host health (SSH reachability) pre-check with cached status + last-seen. `dashboard` (effort: S) (done: `/api/fleet/health` probes saved hosts per SSH port with a 60-second cache, reports last-seen from the newest stored report, and the dashboard fleet table shows cached status with a forced-refresh action)
 - [ ] 51 — [P2] Bastion 3-hop chains + per-hop key types audit; document `AllowTcpForwarding` requirement per hop. `ssh` (effort: M)
 - [ ] 52 — [P2] SSH certificate auth support (in addition to keys/passwords). `ssh` (effort: M)
-- [ ] 53 — [P2] SSH channel-open failure handling: investigate e2e "Unable to open channel" under load; cover channel exhaustion in retry/backoff or document server limits (do not change code without a repro). `ssh` (effort: S)
+- [x] 53 — [P2] SSH channel-open failure handling: investigate e2e "Unable to open channel" under load; cover channel exhaustion in retry/backoff or document server limits (do not change code without a repro). `ssh` (effort: S) (done: repro shows paramiko raises plain `SSHException("Unable to open channel.")` rather than `ChannelException`; `_run()` now retries that and `Timeout opening channel.` with bounded backoff while other SSH errors still fail fast, and `docs/SSH_CHANNEL_LIMITS.md` documents `MaxSessions`/`MaxStartups` tuning)
 - [ ] 54 — [P2] Kerberos/GSSAPI auth path (enterprise AD-joined fleets). `ssh` (effort: L)
 - [ ] 55 — [P2] Offline/air-gap bundle (`auditless bundle` → run elsewhere → `auditless ingest`). `cli` (effort: M)
 - [ ] 56 — [P2] `cron.py` ↔ `scheduler.py` consolidation (one scheduler; today two modules overlap). `scheduler` (effort: M)
