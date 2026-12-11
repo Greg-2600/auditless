@@ -1,89 +1,95 @@
 # Project Structure
 
-```
+```text
 auditless/
-├── auditless/           # Main package
-│   ├── __init__.py        # Version + package docstring
-│   ├── __main__.py        # Entry point
-│   ├── checks.py          # Security check functions (50+ checks)
-│   ├── checks_audit.py / checks_container.py / checks_database.py
-│   ├── checks_dns.py / checks_filesystem.py / checks_packages.py
-│   ├── checks_tls.py      # Local service TLS certificate expiry
-│   ├── checks_webserver.py  # Phase 1-3 check modules
-│   ├── cli.py             # Command-line interface
-│   ├── client.py          # First-party ApiClient (stdlib, dogfooded by tests)
-│   ├── compliance.py      # CIS benchmark mapping + scoring
-│   ├── config.py          # Profile/configuration system
-│   ├── cron.py            # 5-field cron parser (stdlib)
-│   ├── dashboard.py       # FastAPI app + UI + all API routes
-│   ├── remediations.py    # Fix catalog (dry-run scripts)
-│   ├── report.py          # Report formatting (text/md/json)
-│   ├── scanner.py         # Port scanning functionality
-│   ├── scheduler.py       # Unattended schedule loop + webhooks
-│   ├── ssh_client.py      # SSH connection wrapper
-│   ├── store.py           # SQLite hosts/reports/schedules + key files
-│   └── test_ids.py        # Canonical test-ID registry
+├── auditless/              # Main package
+│   ├── __init__.py         # Version + package docstring
+│   ├── __main__.py         # Entry point
+│   ├── check_authoring.py  # `auditless new-check` scaffold generator
+│   ├── checks.py           # Core security checks + parallel runner
+│   ├── checks_audit.py     # Logging, auditd, logrotate, journald
+│   ├── checks_container.py # Container runtime + kubelet checks
+│   ├── checks_database.py  # Database exposure and auth checks
+│   ├── checks_dns.py       # Resolver and DNSSEC checks
+│   ├── checks_filesystem.py # SUID/world-writable triage
+│   ├── checks_packages.py  # Package-management checks
+│   ├── checks_tls.py       # Local service certificate expiry
+│   ├── checks_webserver.py # Web server checks
+│   ├── ci_outputs.py       # SARIF and JUnit rendering
+│   ├── cli.py              # Command-line interface + subcommands
+│   ├── client.py           # First-party ApiClient (stdlib)
+│   ├── completions.py      # Bash/zsh/fish completion generation
+│   ├── compliance.py       # CIS mapping, catalog and scoring
+│   ├── config.py           # Profile/configuration system
+│   ├── cron.py             # 5-field cron parser (stdlib)
+│   ├── dashboard.py        # FastAPI app + UI + all API routes
+│   ├── discovery.py        # Range/target discovery helpers
+│   ├── distro.py           # Distribution detection
+│   ├── executive.py        # Executive summary renderer
+│   ├── fastapi_app.py      # FastAPI/OpenTelemetry compatibility shim
+│   ├── heatmap.py          # Fleet heatmap aggregation
+│   ├── html_report.py      # Standalone HTML report output
+│   ├── php_hardening.py    # PHP-FPM/opcache hardening checks
+│   ├── redaction.py        # `--redact ips,users` report redaction
+│   ├── remediations.py     # Fix catalog (dry-run scripts)
+│   ├── report.py           # Report formatting (text/md/json)
+│   ├── sbom.py             # CycloneDX and SPDX SBOM generation
+│   ├── scanner.py          # Port scanning functionality
+│   ├── scheduler.py        # Unattended schedule loop + webhooks
+│   ├── secrets.py          # Encrypted key/webhook storage
+│   ├── ssh_client.py       # SSH connection wrapper
+│   ├── store.py            # SQLite hosts/reports/schedules + key files
+│   └── test_ids.py         # Canonical test-ID registry
 │
-├── tests/                  # Test suite (469 unit + 14 e2e)
-│   ├── conftest.py        # Shared live-server fixture
+├── tests/                  # Offline unit suite + containerized e2e
+│   ├── conftest.py         # Shared live-server fixture
 │   ├── test_auditless.py / test_dashboard.py / test_store.py
 │   ├── test_scheduler.py / test_compliance.py / test_remediations.py
-│   ├── test_checks_*.py   # Per-module check tests
-│   └── test_e2e.py        # Containerized live-fire (AUDITLESS_E2E=1)
+│   ├── test_checks_*.py    # Per-module check tests
+│   └── test_e2e.py         # Containerized live-fire (AUDITLESS_E2E=1)
 │
 ├── docs/                   # Documentation
-│   ├── README.md
-│   ├── FEATURES_ADDED.md  # v2.0.0 feature details
-│   ├── RELEASE_NOTES_v2.0.0.md
+│   ├── README.md           # Documentation index
+│   ├── CHECK_AUTHORING.md  # Writing new checks
 │   ├── REMEDIATION_AUTHORING.md  # Writing new fixes
-│   └── PROJECT_STRUCTURE.md
+│   ├── PROJECT_STRUCTURE.md
+│   └── adr/                # Architecture decision records
 │
-├── scripts/                # Development utilities
-│   ├── README.md
-│   └── test_json_output.py
+├── examples/               # Profiles, OPA policy and Grafana dashboard
+├── ops/                    # systemd unit, logrotate, operator scripts
+├── scripts/                # Development and CI helper scripts
 │
-├── .github/                # GitHub configuration
-│   ├── workflows/         # tests, docker, codeql, release
-│   ├── copilot-instructions.md
-│   ├── CONTRIBUTING.md
-│   ├── CODE_OF_CONDUCT.md
-│   └── PULL_REQUEST_TEMPLATE.md
-│
-├── .vscode/                # VS Code settings
-│   └── settings.json      # Python environment config
-│
+├── .github/                # Workflows and community guidelines
 ├── README.md               # Main documentation
 ├── CHANGELOG.md            # Version history
 ├── SECURITY.md             # Security policies
 ├── LICENSE                 # MIT License
-│
 ├── requirements.txt        # Runtime dependencies
 ├── requirements-dev.txt    # Development dependencies
 ├── pyproject.toml          # Build configuration
-├── setup.py                # Package setup
+├── setup.py                # Package setup shim
 ├── MANIFEST.in             # sdist contents
-│
 ├── Dockerfile              # Docker image definition
-├── docker-compose.yml      # Persistent UI service + volume
-└── .dockerignore           # Docker build exclusions
+└── docker-compose.yml      # Persistent UI service + volume
 ```
 
 ## Key Files
 
 - **Main Entry Point**: `auditless/__main__.py`
 - **CLI Interface**: `auditless/cli.py`
-- **Security Checks**: `auditless/checks.py` (3000+ lines)
+- **Security Checks**: `auditless/checks.py` plus the `checks_*.py` modules
 - **Configuration**: `auditless/config.py` (YAML profile system)
-- **Report Engine**: `auditless/report.py` (text/markdown/JSON)
-- **Web API + UI**: `auditless/dashboard.py` (FastAPI, 29 routes)
+- **Report Engine**: `auditless/report.py`, `html_report.py`, `ci_outputs.py`
+- **Web API + UI**: `auditless/dashboard.py` (FastAPI routes and UI)
 - **Persistence**: `auditless/store.py` (SQLite + 0600 key files)
-- **Test Suite**: `tests/` (469 unit + 14 e2e tests)
+- **Test Suite**: `tests/` (offline unit tests + optional containerized e2e)
 
 ## Development Directories
 
 - **docs/** - All project documentation and release notes
-- **scripts/** - Development utilities and testing tools
-- **.vscode/** - Editor configuration for Python virtual environment
+- **examples/** - Example profiles, policies and dashboards
+- **ops/** - Bare-metal service and onboarding helpers
+- **scripts/** - Development utilities and CI helpers
 - **.github/** - CI/CD workflows and community guidelines
 
 ## Build Artifacts (Ignored by Git)

@@ -324,18 +324,42 @@ def stack(tmp_path_factory):
         docker("volume", "rm", VOLUME, check=False)
 
 
-def run_cli(*argv: str, timeout: int = 420) -> subprocess.CompletedProcess:
-    """One-shot CLI scan from the checkout's venv."""
+#: One-shot CLI scans open a fresh SSH connection in a fresh process. A
+#: loaded runner occasionally loses that just-established session; the CLI
+#: reports it as an SSH failure and exits 2. Retry only these known
+#: transient transport errors, never assertion/report failures.
+_CLI_TRANSIENT_SSH_ERRORS = (
+    "SSH session not active",
+    "Unable to open channel",
+    "Timeout opening channel",
+)
+
+
+def run_cli(
+    *argv: str, timeout: int = 420, attempts: int = 3
+) -> subprocess.CompletedProcess:
+    """One-shot CLI scan from the checkout's venv, retrying infra flakes."""
     import sys
 
     venv_python = str(Path(sys.executable))
-    return subprocess.run(
-        [venv_python, "-m", "auditless", *argv],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        cwd=str(REPO_ROOT),
-    )
+    last: subprocess.CompletedProcess | None = None
+    for attempt in range(attempts):
+        proc = subprocess.run(
+            [venv_python, "-m", "auditless", *argv],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=str(REPO_ROOT),
+        )
+        if proc.returncode == 0:
+            return proc
+        last = proc
+        transient = any(hint in proc.stderr for hint in _CLI_TRANSIENT_SSH_ERRORS)
+        if not transient or attempt + 1 >= attempts:
+            return proc
+        time.sleep(2.0 * (attempt + 1))
+    assert last is not None
+    return last
 
 
 def start_scan_and_wait(

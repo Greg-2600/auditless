@@ -919,11 +919,11 @@
     },
     "docs/FEATURES_ADDED.md": {
       "MD013": [
-        5,
-        14,
-        15,
-        414,
-        432
+        10,
+        19,
+        20,
+        431,
+        449
       ]
     },
     "docs/FLEET_PLAYBOOK.md": {
@@ -1202,11 +1202,6 @@
     "docs/NAMING.md": {
       "MD060": [
         10
-      ]
-    },
-    "docs/PROJECT_STRUCTURE.md": {
-      "MD040": [
-        3
       ]
     },
     "docs/README.md": {
