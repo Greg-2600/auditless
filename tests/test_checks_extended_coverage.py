@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
-from paramiko.ssh_exception import ChannelException
+from paramiko.ssh_exception import ChannelException, SSHException
 
 from auditless import checks
 
@@ -85,6 +85,68 @@ class TestRunTransportBranches:
         with patch("auditless.checks.time.sleep") as sleep:
             result = checks._run(ssh, "echo ok")
         assert result == (0, "ok", "")
+        assert sleep.call_count == 2
+
+    def test_run_retries_channel_open_exhaustion_then_succeeds(self):
+        """Paramiko's plain "Unable to open channel." is retryable.
+
+        OpenSSH's ``MaxSessions`` limit surfaces under parallel bursts as a
+        non-``ChannelException`` SSHException; it must not abort the scan.
+        """
+        ssh = Mock()
+        ssh.hostname = "channel-open-host"
+        ssh._client = Mock()
+        ssh._client.exec_command = MagicMock(
+            side_effect=[
+                SSHException("Unable to open channel."),
+                (_FakeStdin(), _FakeStdout(), _FakeStderr()),
+            ]
+        )
+        with patch("auditless.checks.time.sleep") as sleep:
+            result = checks._run(ssh, "echo ok")
+        assert result == (0, "ok", "")
+        assert sleep.call_count == 1
+
+    def test_run_retries_channel_open_timeout(self):
+        """paramiko also reports a channel-open timeout as plain SSHException."""
+        ssh = Mock()
+        ssh.hostname = "channel-timeout-host"
+        ssh._client = Mock()
+        ssh._client.exec_command = MagicMock(
+            side_effect=[
+                SSHException("Timeout opening channel."),
+                (_FakeStdin(), _FakeStdout(), _FakeStderr()),
+            ]
+        )
+        with patch("auditless.checks.time.sleep") as sleep:
+            result = checks._run(ssh, "echo ok")
+        assert result == (0, "ok", "")
+        assert sleep.call_count == 1
+
+    def test_run_does_not_retry_unrelated_ssh_errors(self):
+        """Auth/negotiation errors surface immediately instead of flapping."""
+        ssh = Mock()
+        ssh.hostname = "ssh-error-host"
+        ssh._client = Mock()
+        ssh._client.exec_command = MagicMock(
+            side_effect=[SSHException("Authentication failed.")]
+        )
+        with patch("auditless.checks.time.sleep") as sleep:
+            with pytest.raises(SSHException, match="Authentication failed"):
+                checks._run(ssh, "echo ok")
+        assert sleep.call_count == 0
+
+    def test_run_raises_after_all_channel_open_retries_fail(self):
+        """Exhausting channel-open retries preserves the original error."""
+        ssh = Mock()
+        ssh.hostname = "channel-open-fail-host"
+        ssh._client = Mock()
+        ssh._client.exec_command = MagicMock(
+            side_effect=[SSHException("Unable to open channel.")] * 3
+        )
+        with patch("auditless.checks.time.sleep") as sleep:
+            with pytest.raises(SSHException, match="Unable to open channel"):
+                checks._run(ssh, "echo ok")
         assert sleep.call_count == 2
 
     def test_run_times_out_when_exit_status_never_ready(self):
