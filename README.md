@@ -3251,3 +3251,15 @@ without a network connection and prints cleanly from a browser. CSS is
 inline, there are no scripts or external assets, and host-controlled text
 is HTML-escaped. It includes summary, category, check and open-port
 sections plus a print stylesheet.
+
+---
+
+## SSH channel-open retries
+
+Parallel scans can briefly exceed OpenSSH's per-connection channel limit
+(`MaxSessions`), which paramiko reports as
+`SSHException: Unable to open channel.` Auditless retries that error and
+channel-open timeouts up to three times with a short backoff; authentication
+and negotiation errors still fail fast. See
+[docs/SSH_CHANNEL_LIMITS.md](docs/SSH_CHANNEL_LIMITS.md) for the retry rules
+and the `sshd_config` limits to review on constrained targets.
