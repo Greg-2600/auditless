@@ -5,9 +5,11 @@ Linux 9 and AlmaLinux OS 9 plus a PCI-DSS 4.0 overlay. Mappings carry a level
 (direct = the check validates the control, partial = adjacent coverage);
 checks with no corresponding control land in the "extended" bucket and
 neither help nor hurt the score. Coverage is always reported alongside
-the score so the number cannot mislead. Control numbers come from
-working knowledge of the benchmarks — validate critical findings
-against CIS-CAT or an assessor.
+the score so the number cannot mislead. Every framework pins its benchmark
+version and can be addressed as ``id@version``; retired mappings stay
+scorable with ``deprecated``/``superseded_by`` metadata. Control numbers
+come from working knowledge of the benchmarks — validate critical
+findings against CIS-CAT or an assessor.
 """
 
 from __future__ import annotations
@@ -169,6 +171,16 @@ class Framework:
     titles: dict
     mapping: dict
     unmapped: dict
+    #: Older benchmarks stay selectable for historical rescoring but are
+    #: marked so clients can warn instead of silently using superseded data.
+    deprecated: bool = False
+    #: Framework id (or ``id@version`` ref) that replaces this benchmark.
+    superseded_by: str | None = None
+
+    @property
+    def ref(self) -> str:
+        """Stable version-pinned reference (``id@version``)."""
+        return f"{self.id}@{self.version}"
 
 
 DEBIAN_SECTION_NAMES = dict(SECTION_NAMES)
@@ -394,12 +406,34 @@ FRAMEWORKS: dict[str, Framework] = {
 }
 
 
+def framework_by_ref(ref: str) -> Framework:
+    """Resolve a framework id (``cis-ubuntu22``) or pinned ref.
+
+    A pinned ref is ``id@version`` (for example
+    ``cis-ubuntu22@v2.0.0``). Pinning lets stored results and API clients
+    record the exact benchmark version that produced a score, so adding a
+    newer version later cannot silently rescore historical reports. Raises
+    ``ValueError`` for an unknown id or a version mismatch.
+    """
+    framework = FRAMEWORKS.get(ref)
+    if framework is not None:
+        return framework
+    framework_id, separator, version = ref.partition("@")
+    pinned = FRAMEWORKS.get(framework_id)
+    if separator and version and pinned is not None and pinned.version == version:
+        return pinned
+    raise ValueError(f"unknown framework {ref!r}")
+
+
 def framework_catalog() -> list[dict[str, Any]]:
     """Stable catalog of every installed benchmark, sorted by framework id.
 
     Each entry pins the benchmark version so API clients can record exactly
-    which mapping produced a score. Counts are derived from the live mapping
-    tables, so the catalog cannot drift from scoring metadata.
+    which mapping produced a score. ``ref`` is the version-qualified handle
+    accepted by :func:`framework_by_ref`; ``deprecated``/``superseded_by``
+    let clients warn about historical mappings without removing them.
+    Counts are derived from the live mapping tables, so the catalog cannot
+    drift from scoring metadata.
     """
     catalog: list[dict[str, Any]] = []
     for framework in sorted(FRAMEWORKS.values(), key=lambda item: item.id):
@@ -411,9 +445,12 @@ def framework_catalog() -> list[dict[str, Any]]:
         catalog.append(
             {
                 "id": framework.id,
+                "ref": framework.ref,
                 "title": framework.title,
                 "version": framework.version,
                 "benchmark": f"{framework.title} {framework.version}",
+                "deprecated": framework.deprecated,
+                "superseded_by": framework.superseded_by,
                 "controls": len(controls),
                 "mapped_checks": len(framework.mapping),
                 "unmapped_checks": len(framework.unmapped),
@@ -472,6 +509,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
     os_string = (report.get("system") or {}).get("os", "")
     if framework == "auto":
         detected, matched = _detect_framework(os_string)
+        active = FRAMEWORKS[detected]
         detection = {
             "mode": "auto",
             "os": os_string,
@@ -485,7 +523,8 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
             ),
         }
     else:
-        detected = framework
+        active = framework_by_ref(framework)
+        detected = active.id
         detection = {
             "mode": "explicit",
             "os": os_string,
@@ -494,9 +533,6 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
             "fallback": False,
             "reason": "",
         }
-    if detected not in FRAMEWORKS:
-        raise ValueError(f"unknown framework {detected!r}")
-    active = FRAMEWORKS[detected]
     checks = report.get("checks", [])
     by_control: dict[str, dict] = {}
     extended: list[dict] = []
@@ -581,6 +617,9 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
     return {
         "benchmark": f"{active.title} {active.version}",
         "framework": active.id,
+        "framework_ref": active.ref,
+        "deprecated": active.deprecated,
+        "superseded_by": active.superseded_by,
         "detection": detection,
         "overall_score": overall,
         "coverage": {

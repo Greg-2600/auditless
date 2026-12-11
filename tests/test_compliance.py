@@ -9,6 +9,7 @@ from auditless.compliance import (
     TEST_CIS,
     UNMAPPED_REASONS,
     compliance_summary,
+    framework_by_ref,
     framework_catalog,
 )
 from auditless.test_ids import CHECK_TEST_IDS
@@ -177,6 +178,7 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     by_id = {entry["id"]: entry for entry in catalog}
     assert by_id["cis-ubuntu22"]["version"] == "v2.0.0"
     assert by_id["cis-ubuntu22"]["benchmark"].endswith("v2.0.0")
+    assert by_id["cis-ubuntu22"]["ref"] == "cis-ubuntu22@v2.0.0"
     assert by_id["cis-ubuntu24"]["version"] == "v1.0.0"
     assert by_id["cis-ubuntu24"]["benchmark"].endswith("v1.0.0")
     assert by_id["cis-rocky9"]["version"] == "v3.0.1"
@@ -184,8 +186,46 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     assert by_id["pci-dss4"]["version"] == "v4.0"
     for entry in catalog:
         assert entry["controls"] >= 1
+        assert entry["ref"] == f"{entry['id']}@{entry['version']}"
+        assert entry["deprecated"] is False
+        assert entry["superseded_by"] is None
         assert entry["mapped_checks"] == len(FRAMEWORKS[entry["id"]].mapping)
         assert entry["unmapped_checks"] == len(FRAMEWORKS[entry["id"]].unmapped)
+
+
+def test_framework_version_pinning_resolves_exact_refs() -> None:
+    """``id@version`` pins a mapping; a mismatched version is rejected."""
+    assert framework_by_ref("cis-ubuntu22") is FRAMEWORKS["cis-ubuntu22"]
+    assert framework_by_ref("cis-ubuntu22@v2.0.0") is FRAMEWORKS["cis-ubuntu22"]
+    with pytest.raises(ValueError, match="unknown framework"):
+        framework_by_ref("cis-ubuntu22@v3.0.0")
+    with pytest.raises(ValueError, match="unknown framework"):
+        framework_by_ref("cis-ubuntu22@")
+    refs = [entry["ref"] for entry in framework_catalog()]
+    assert len(refs) == len(set(refs))
+
+
+def test_deprecated_framework_is_surfaced_without_removal(monkeypatch) -> None:
+    """Historical frameworks stay scorable but carry deprecation metadata."""
+    from dataclasses import replace
+
+    old = replace(
+        FRAMEWORKS["cis-ubuntu22"],
+        deprecated=True,
+        superseded_by="cis-ubuntu24",
+    )
+    monkeypatch.setitem(FRAMEWORKS, "cis-ubuntu22", old)
+    report = _report(("BOOT-5122", "pass"))
+    summary = compliance_summary(report, "cis-ubuntu22@v2.0.0")
+    assert summary["framework"] == "cis-ubuntu22"
+    assert summary["framework_ref"] == "cis-ubuntu22@v2.0.0"
+    assert summary["deprecated"] is True
+    assert summary["superseded_by"] == "cis-ubuntu24"
+    assert summary["overall_score"] == 100
+
+    catalog = next(e for e in framework_catalog() if e["id"] == "cis-ubuntu22")
+    assert catalog["deprecated"] is True
+    assert catalog["superseded_by"] == "cis-ubuntu24"
 
 
 def test_debian13_framework_is_a_documented_delta_from_debian12():
@@ -414,6 +454,9 @@ def test_host_compliance_endpoint(client, monkeypatch):
     assert versioned["api_version"] == "v1"
     assert versioned["controls"] == comp["controls"]
     assert versioned["coverage"] == comp["coverage"]
+    pinned = client.compliance_v1_host(host["id"], framework="cis-ubuntu22@v2.0.0")
+    assert pinned["framework_ref"] == "cis-ubuntu22@v2.0.0"
+    assert pinned["controls"] == comp["controls"]
     with pytest.raises(ApiError) as exc_info:
         client.host_compliance("missing")
     assert exc_info.value.status == 404
@@ -444,9 +487,12 @@ def test_compliance_v1_catalog_and_controls(client):
     ubuntu = next(f for f in frameworks if f["id"] == "cis-ubuntu22")
     assert ubuntu == {
         "id": "cis-ubuntu22",
+        "ref": "cis-ubuntu22@v2.0.0",
         "title": "CIS Ubuntu Linux 22.04 LTS Benchmark",
         "version": "v2.0.0",
         "benchmark": "CIS Ubuntu Linux 22.04 LTS Benchmark v2.0.0",
+        "deprecated": False,
+        "superseded_by": None,
         "controls": len(
             {control for mappings in TEST_CIS.values() for control, _level in mappings}
         ),
@@ -457,11 +503,18 @@ def test_compliance_v1_catalog_and_controls(client):
     versioned = client.compliance_v1_controls()
     assert versioned["api_version"] == "v1"
     assert versioned["framework"] == legacy["framework"]
+    assert versioned["framework_ref"] == "cis-ubuntu22@v2.0.0"
     assert versioned["mapping"] == legacy["mapping"]
     assert versioned["unmapped"] == legacy["unmapped"]
     assert versioned["controls"] == legacy["controls"]
+    pinned = client.compliance_v1_controls(framework="cis-ubuntu22@v2.0.0")
+    assert pinned["framework"] == "cis-ubuntu22"
+    assert pinned["framework_ref"] == "cis-ubuntu22@v2.0.0"
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_controls(framework="soc2")
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_controls(framework="cis-ubuntu22@v9.9.9")
     assert exc_info.value.status == 400
 
 
