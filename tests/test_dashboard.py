@@ -257,6 +257,15 @@ def test_index_offers_debian13_compliance_framework(client):
     assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 2
 
 
+def test_index_offers_ubuntu24_compliance_framework(client):
+    """Both compliance selectors expose the Ubuntu 24.04 benchmark."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert html.count('<option value="cis-ubuntu24">CIS Ubuntu 24.04</option>') == 2
+
+
 def test_index_offers_rocky_and_alma_compliance_frameworks(client):
     """Both selectors expose the RHEL-family reuse benchmarks."""
     import urllib.request
