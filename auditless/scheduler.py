@@ -11,6 +11,7 @@ never returned by the API, and never appear in logs.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import hmac
 import json
@@ -19,11 +20,45 @@ import threading
 import time
 import urllib.request
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 WEBHOOK_SECRET_ENV = "AUDITLESS_WEBHOOK_SECRET"
 WEBHOOK_SIGNATURE_HEADER = "X-Auditless-Signature"
 DIGEST_INTERVAL_SECONDS = 24 * 60 * 60
 SCHEDULE_JITTER_SECONDS = 30
+
+
+def validate_timezone(name: str) -> str:
+    """Return a usable IANA timezone name (or raise ``ValueError``)."""
+    candidate = (name or "UTC").strip()
+    if candidate.upper() == "UTC":
+        return "UTC"
+    try:
+        ZoneInfo(candidate)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"bad timezone: {name!r}") from exc
+    return candidate
+
+
+def next_run_timestamp(
+    cron: str, timezone_name: str = "UTC", now: float | None = None
+) -> float:
+    """Next cron firing as an epoch timestamp in the given timezone.
+
+    The cron expression is matched against wall-clock time in
+    ``timezone_name``, so daily jobs keep their local hour across DST
+    changes. The returned value is timezone-independent epoch seconds.
+    """
+    from .cron import CronExpr
+
+    zone = ZoneInfo(validate_timezone(timezone_name))
+    instant = time.time() if now is None else now
+    local = datetime.datetime.fromtimestamp(
+        instant, tz=datetime.timezone.utc
+    ).astimezone(zone)
+    naive = local.replace(tzinfo=None)
+    nxt = CronExpr(cron).next_after(naive)
+    return nxt.replace(tzinfo=zone).timestamp()
 
 
 def schedule_jitter_seconds(
@@ -325,8 +360,6 @@ def scheduler_loop(
 
     Takes a best-effort database snapshot once per calendar day.
     """
-    import datetime
-
     from .dashboard import scan_host_now
 
     last_backup = ""

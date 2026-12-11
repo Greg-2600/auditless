@@ -861,19 +861,28 @@ def test_schedules_crud_and_validation(client):
     with pytest.raises(ApiError) as exc_info:
         client.create_schedule("missing", "x", "* * * * *")
     assert exc_info.value.status == 404
+    with pytest.raises(ApiError) as exc_info:
+        client.create_schedule(
+            host["id"], "bad-tz", "* * * * *", timezone="Mars/Olympus"
+        )
+    assert exc_info.value.status == 400
     sched = client.create_schedule(
         host["id"],
         "nightly",
         "0 3 * * *",
+        timezone="America/New_York",
         webhook_url="https://hooks/x/SECRET",
         notify_on="always",
     )
     assert sched["next_run"] is not None
+    assert sched["timezone"] == "America/New_York"
     # Webhook URL stored server-side, never listed.
     assert "SECRET" not in json.dumps(client.list_schedules())
     assert "SECRET" not in json.dumps(client.get_schedule(sched["id"]))
     updated = client.update_schedule(sched["id"], cron="0 4 * * *")
     assert updated["cron"] == "0 4 * * *"
+    retimed = client.update_schedule(sched["id"], timezone="Europe/Berlin")
+    assert retimed["timezone"] == "Europe/Berlin"
     assert client.delete_schedule(sched["id"])["deleted"] == sched["id"]
     with pytest.raises(ApiError) as exc_info:
         client.get_schedule(sched["id"])

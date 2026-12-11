@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS schedules (
     host_id TEXT NOT NULL,
     name TEXT NOT NULL,
     cron TEXT NOT NULL,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
     profile TEXT NOT NULL DEFAULT '',
     webhook_url TEXT NOT NULL DEFAULT '',
     notify_on TEXT NOT NULL DEFAULT 'regression',
@@ -151,6 +152,14 @@ class Store:
             ):
                 if column not in existing:
                     conn.execute(f"ALTER TABLE hosts ADD COLUMN {column} {ddl}")
+            schedule_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(schedules)")
+            }
+            if "timezone" not in schedule_columns:
+                conn.execute(
+                    "ALTER TABLE schedules ADD COLUMN timezone TEXT NOT NULL"
+                    " DEFAULT 'UTC'"
+                )
 
     # -- hosts --------------------------------------------------------
 
@@ -690,28 +699,32 @@ class Store:
         notify_on: str = "regression",
         min_index: int | None = None,
         enabled: bool = True,
+        timezone: str = "UTC",
     ) -> dict:
-        """Create a scan schedule (validates host, cron, and policy)."""
+        """Create a scan schedule (validates host, cron, timezone, policy)."""
         from .cron import CronExpr
+        from .scheduler import validate_timezone
 
         if not self.get_host(host_id):
             raise KeyError(f"unknown host {host_id}")
         if notify_on not in ("regression", "threshold", "always", "never", "digest"):
             raise ValueError(f"bad notify_on: {notify_on!r}")
+        zone = validate_timezone(timezone)
         CronExpr(cron)  # raises ValueError when invalid
         now = time.time()
         sid = uuid.uuid4().hex[:12]
         with _connect(self.db_path) as conn:
             conn.execute(
-                "INSERT INTO schedules (id, host_id, name, cron, profile,"
+                "INSERT INTO schedules (id, host_id, name, cron, timezone, profile,"
                 " webhook_url, notify_on, min_index, enabled, last_run,"
                 " next_run, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
                 (
                     sid,
                     host_id,
                     name,
                     cron,
+                    zone,
                     profile,
                     webhook_url,
                     notify_on,
@@ -727,28 +740,25 @@ class Store:
         return result
 
     def _refresh_next_run(self, schedule_id: str) -> None:
-        """Recompute next_run from the cron expression (now-based).
+        """Recompute next_run from the cron expression and schedule timezone.
 
         A stable per-schedule jitter is added so many identical crons do
         not all fire on the same second; the overlap guard still prevents
         two runs of the same schedule from stacking.
         """
-        import datetime
-
-        from .cron import CronExpr
-        from .scheduler import schedule_jitter_seconds
+        from .scheduler import next_run_timestamp, schedule_jitter_seconds
 
         with _connect(self.db_path) as conn:
             row = conn.execute(
-                "SELECT cron FROM schedules WHERE id = ?", (schedule_id,)
+                "SELECT cron, timezone FROM schedules WHERE id = ?", (schedule_id,)
             ).fetchone()
             if row is None:
                 return
-            nxt = CronExpr(row["cron"]).next_after(datetime.datetime.now())
-            nxt += datetime.timedelta(seconds=schedule_jitter_seconds(schedule_id))
+            nxt = next_run_timestamp(str(row["cron"]), str(row["timezone"] or "UTC"))
+            nxt += schedule_jitter_seconds(schedule_id)
             conn.execute(
                 "UPDATE schedules SET next_run = ?, updated_at = ? WHERE id = ?",
-                (nxt.timestamp(), time.time(), schedule_id),
+                (nxt, time.time(), schedule_id),
             )
 
     def get_schedule(self, schedule_id: str) -> dict | None:
@@ -774,10 +784,11 @@ class Store:
         return [dict(row) for row in rows]
 
     def update_schedule(self, schedule_id: str, **fields: object) -> dict | None:
-        """Partial update (recomputes next_run when cron changes)."""
+        """Partial update (recomputes next_run when cron/timezone changes)."""
         allowed = {
             "name",
             "cron",
+            "timezone",
             "profile",
             "webhook_url",
             "notify_on",
@@ -797,6 +808,10 @@ class Store:
             from .cron import CronExpr
 
             CronExpr(str(updates["cron"]))
+        if "timezone" in updates:
+            from .scheduler import validate_timezone
+
+            updates["timezone"] = validate_timezone(str(updates["timezone"]))
         if "enabled" in updates:
             updates["enabled"] = int(bool(updates["enabled"]))
         if not updates:
@@ -811,7 +826,7 @@ class Store:
                 f"UPDATE schedules SET {sets}, updated_at = ? WHERE id = ?",
                 (*updates.values(), time.time(), schedule_id),
             )
-        if "cron" in updates:
+        if "cron" in updates or "timezone" in updates:
             self._refresh_next_run(schedule_id)
         return self.get_schedule(schedule_id)
 
