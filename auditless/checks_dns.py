@@ -151,6 +151,11 @@ def check_zone_transfer_restrictions(
     restrictions = []
     issues = []
 
+    # Detect BIND first: a host with no DNS server (or only dnsmasq) has no
+    # BIND configuration to restrict, so it must not be reported as insecure.
+    ret, out, err = _run(ssh, "which named 2>/dev/null")
+    bind_installed = ret == 0 and bool(out.strip())
+
     # Check BIND allow-transfer restrictions
     ret, out, err = _run(
         ssh,
@@ -158,7 +163,7 @@ def check_zone_transfer_restrictions(
     )
     if ret == 0 and int(out.strip() or "0") > 0:
         restrictions.append("BIND allow-transfer ACL")
-    else:
+    elif bind_installed:
         issues.append("BIND missing allow-transfer restrictions")
 
     # Check for wildcard allow-transfer (security issue)

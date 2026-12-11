@@ -162,6 +162,7 @@ class TestCheckZoneTransferRestrictions:
         """Test when zone transfers are properly restricted."""
         ssh = create_mock_ssh(
             [
+                (0, "/usr/sbin/named", ""),  # which named (BIND installed)
                 (0, "2", ""),  # grep allow-transfer wc -l
                 (0, "0", ""),  # grep allow-transfer any wc -l
                 (1, "", ""),  # pgrep dnsmasq
@@ -174,6 +175,7 @@ class TestCheckZoneTransferRestrictions:
         """Test when zone transfers allow 'any'."""
         ssh = create_mock_ssh(
             [
+                (0, "/usr/sbin/named", ""),  # which named (BIND installed)
                 (0, "1", ""),  # grep allow-transfer wc -l
                 (0, "1", ""),  # grep allow-transfer any wc -l (security issue)
                 (1, "", ""),  # pgrep dnsmasq
@@ -181,34 +183,51 @@ class TestCheckZoneTransferRestrictions:
         )
         result = check_zone_transfer_restrictions(ssh, "password")
         assert result.status == "fail"
+        assert "allows transfers to 'any'" in result.details
 
     def test_no_restrictions_configured(self):
-        """Test when no zone transfer restrictions exist."""
+        """Test when BIND is installed but has no zone transfer restrictions."""
         ssh = create_mock_ssh(
             [
+                (0, "/usr/sbin/named", ""),  # which named (BIND installed)
                 (0, "0", ""),  # grep allow-transfer wc -l (none)
                 (0, "0", ""),  # grep allow-transfer any wc -l
                 (1, "", ""),  # pgrep dnsmasq
             ]
         )
         result = check_zone_transfer_restrictions(ssh, "password")
-        # Implementation returns 'fail' if allow-transfer missing, not 'pass'
-        # because missing restrictions is a security issue
+        # Missing restrictions is a security issue on a BIND host.
         assert result.status == "fail"
+        assert "BIND missing allow-transfer" in result.details
 
     def test_dnsmasq_running(self):
         """Test when dnsmasq is running (no AXFR support)."""
         ssh = create_mock_ssh(
             [
+                (1, "", ""),  # which named (no BIND)
                 (0, "0", ""),  # grep allow-transfer wc -l (none - it's dnsmasq)
                 (0, "0", ""),  # grep allow-transfer any wc -l
                 (0, "1234", ""),  # pgrep dnsmasq (running)
             ]
         )
         result = check_zone_transfer_restrictions(ssh, "password")
-        # Current implementation adds "BIND missing allow-transfer" to issues
-        # even when BIND isn't running, causing a fail
-        assert result.status == "fail"
+        # dnsmasq does not support AXFR, so there is nothing to restrict.
+        assert result.status == "pass"
+        assert "dnsmasq" in result.details
+
+    def test_no_dns_server_installed(self):
+        """A host without a DNS server has no zone transfers to restrict."""
+        ssh = create_mock_ssh(
+            [
+                (1, "", ""),  # which named (no BIND)
+                (0, "0", ""),  # grep allow-transfer wc -l (none)
+                (0, "0", ""),  # grep allow-transfer any wc -l
+                (1, "", ""),  # pgrep dnsmasq (not running)
+            ]
+        )
+        result = check_zone_transfer_restrictions(ssh, "password")
+        assert result.status == "pass"
+        assert "No DNS server running" in result.details
 
 
 class TestCheckTSIGAuthentication:
@@ -380,16 +399,15 @@ class TestRunAllDNSChecks:
             [
                 # check_dns_server_installed (4 _run calls)
                 (0, "/usr/sbin/named", ""),  # which named
-                (0, "BIND 9.16.1", ""),  # named -v
                 (1, "", ""),  # which dnsmasq
-                (1, "", ""),  # dnsmasq --version (not reached)
                 (1, "", ""),  # which unbound
-                (1, "", ""),  # unbound -V (not reached)
+                (0, "BIND 9.16.1", ""),  # named -v
                 # check_dnssec_configured (3 _run calls)
                 (0, "1", ""),  # grep dnssec-validation wc -l
                 (0, "2", ""),  # find DNSSEC keys wc -l
                 (0, "0", ""),  # grep unbound dnssec wc -l
-                # check_zone_transfer_restrictions (3 _run calls)
+                # check_zone_transfer_restrictions (4 _run calls)
+                (0, "/usr/sbin/named", ""),  # which named (BIND installed)
                 (0, "1", ""),  # grep allow-transfer wc -l
                 (0, "0", ""),  # grep allow-transfer any wc -l
                 (1, "", ""),  # pgrep dnsmasq
