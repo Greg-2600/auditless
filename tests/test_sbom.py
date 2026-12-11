@@ -73,6 +73,15 @@ def test_collect_installed_components_filters_and_dedupes(monkeypatch) -> None:
     assert components[0].purl == "pkg:pypi/paramiko@5.1.0"
 
 
+def test_declared_requirements_prefers_installed_metadata(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sbom.metadata,
+        "requires",
+        lambda _name: ["paramiko>=4.0.1", "", "pyyaml>=6.0", "   "],
+    )
+    assert sbom._declared_requirements() == ["paramiko>=4.0.1", "pyyaml>=6.0"]
+
+
 def test_declared_requirements_fall_back_to_source_checkout(
     monkeypatch,
 ) -> None:
@@ -82,6 +91,17 @@ def test_declared_requirements_fall_back_to_source_checkout(
     monkeypatch.setattr(sbom.metadata, "requires", missing)
     declared = sbom._declared_requirements()
     assert any(name.startswith("paramiko") for name in declared)
+
+
+def test_declared_requirements_empty_without_metadata_or_local_file(
+    monkeypatch, tmp_path
+) -> None:
+    def missing(_name: str) -> list[str]:
+        raise metadata.PackageNotFoundError("auditless")
+
+    monkeypatch.setattr(sbom.metadata, "requires", missing)
+    monkeypatch.setattr(sbom, "Path", lambda _path: tmp_path / "missing.txt")
+    assert sbom._declared_requirements() == []
 
 
 def test_build_cyclonedx_is_sorted_and_has_dependency_graph() -> None:
@@ -148,6 +168,34 @@ def test_source_date_epoch_pins_timestamp(monkeypatch) -> None:
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
     document = sbom.build_cyclonedx(_components())
     assert document["metadata"]["timestamp"] == "2023-11-14T22:13:20Z"
+
+
+def test_invalid_source_date_epoch_falls_back_to_now(monkeypatch) -> None:
+    class FixedDateTime(datetime):
+        @classmethod
+        def fromtimestamp(cls, timestamp, tz=None):
+            raise ValueError(timestamp)
+
+        @classmethod
+        def now(cls, tz=None):
+            return FIXED
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "not-a-timestamp")
+    monkeypatch.setattr(sbom, "datetime", FixedDateTime)
+    assert sbom._now() == FIXED
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (FIXED, "2026-12-10T12:00:00Z"),
+        (datetime(2026, 12, 10, 12, 0), "2026-12-10T12:00:00Z"),
+    ],
+)
+def test_rfc3339_handles_aware_and_naive_datetimes(
+    value: datetime, expected: str
+) -> None:
+    assert sbom._rfc3339(value) == expected
 
 
 def _patch_components(monkeypatch) -> None:
