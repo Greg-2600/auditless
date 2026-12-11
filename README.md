@@ -551,12 +551,18 @@ policy (`regression` | `threshold` | `always` | `never` | `digest`):
 ```bash
 # Equivalent API calls (ApiClient shown)
 api.create_schedule(host_id, "nightly", "0 3 * * *",
+                    timezone="America/New_York",
                     webhook_url="https://hooks.example.com/abc",
                     notify_on="regression")
 api.create_schedule(host_id, "watch", "*/30 * * * *",
                     notify_on="threshold", min_index=70)
 ```
 
+- Each schedule stores an IANA timezone (default `UTC`) and matches the
+  cron against that local wall clock, so a 03:00 job stays 03:00 across
+  DST changes. `next_run` is persisted as an epoch timestamp, so a
+  process restart neither recomputes nor skips the pending run. Invalid
+  timezone names are rejected at schedule create/update time.
 - Each run persists exactly like a manual scan, then diffs against the
   host's previous completed report. Regressions (or sub-threshold
   scores, or every run) POST a JSON payload to the webhook. Webhook URLs

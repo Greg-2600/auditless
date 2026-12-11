@@ -1,6 +1,7 @@
 """Tests for SQLite persistence (hosts, keys metadata, reports)."""
 
 import os
+import sqlite3
 import stat
 from pathlib import Path
 
@@ -231,6 +232,38 @@ def test_update_schedule_validates_and_handles_empty_updates(store):
         store.update_schedule(schedule["id"], notify_on="sms")
     assert store.update_schedule(schedule["id"]) == store.get_schedule(schedule["id"])
     assert store.update_schedule("missing") is None
+
+
+def test_store_migrates_legacy_schedules_without_timezone(tmp_path):
+    """Opening an older database adds the timezone column with a UTC default."""
+    directory = tmp_path / "data"
+    directory.mkdir()
+    old_schema = """
+        CREATE TABLE schedules (
+            id TEXT PRIMARY KEY,
+            host_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            cron TEXT NOT NULL,
+            profile TEXT NOT NULL DEFAULT '',
+            webhook_url TEXT NOT NULL DEFAULT '',
+            notify_on TEXT NOT NULL DEFAULT 'regression',
+            min_index INTEGER,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_run REAL,
+            next_run REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+    """
+    with sqlite3.connect(directory / "auditless.db") as conn:
+        conn.execute(old_schema)
+    store = Store(directory)
+    with sqlite3.connect(store.db_path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(schedules)")}
+    assert "timezone" in columns
+    host = store.upsert_host("s", "h", "u")
+    schedule = store.create_schedule(host["id"], "nightly", "0 3 * * *")
+    assert schedule["timezone"] == "UTC"
 
 
 def test_mark_schedule_run_swallows_storage_errors(store):

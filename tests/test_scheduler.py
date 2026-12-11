@@ -10,12 +10,14 @@ import pytest
 from auditless.cron import CronExpr
 from auditless.scheduler import (
     build_digest,
+    next_run_timestamp,
     post_webhook,
     run_due_schedules,
     schedule_jitter_seconds,
     scheduler_loop,
     scheduler_status,
     should_notify,
+    validate_timezone,
 )
 from auditless.store import Store
 
@@ -114,6 +116,50 @@ def test_schedule_jitter_is_stable_and_bounded():
     assert schedule_jitter_seconds("same-id", max_seconds=0) == 0.0
 
 
+def test_validate_timezone_accepts_iana_and_rejects_unknown():
+    assert validate_timezone("") == "UTC"
+    assert validate_timezone("UTC") == "UTC"
+    assert validate_timezone("America/New_York") == "America/New_York"
+    with pytest.raises(ValueError, match="bad timezone"):
+        validate_timezone("Mars/Olympus")
+
+
+def test_next_run_honours_timezone_across_spring_forward():
+    """03:00 New York stays 03:00 local after DST, not 03:00 UTC."""
+    now = datetime.datetime(2026, 3, 8, 6, 0, tzinfo=datetime.timezone.utc)
+    nxt = next_run_timestamp("0 3 * * *", "America/New_York", now=now.timestamp())
+    expected = datetime.datetime(2026, 3, 8, 7, 0, tzinfo=datetime.timezone.utc)
+    assert nxt == expected.timestamp()
+
+
+def test_next_run_honours_timezone_across_fall_back():
+    """03:00 New York stays 03:00 local after the autumn DST change."""
+    now = datetime.datetime(2026, 11, 1, 4, 0, tzinfo=datetime.timezone.utc)
+    nxt = next_run_timestamp("0 3 * * *", "America/New_York", now=now.timestamp())
+    expected = datetime.datetime(2026, 11, 1, 8, 0, tzinfo=datetime.timezone.utc)
+    assert nxt == expected.timestamp()
+
+
+def test_schedule_timezone_survives_restart(tmp_path):
+    """The stored TZ and precomputed next_run survive a process restart."""
+    store = Store(tmp_path / "data")
+    host = store.upsert_host("h", "10.0.0.1", "u")
+    sched = store.create_schedule(
+        host["id"], "nightly", "0 3 * * *", timezone="America/New_York"
+    )
+    assert sched["timezone"] == "America/New_York"
+    persisted = sched["next_run"]
+    restarted = Store(tmp_path / "data")
+    loaded = restarted.get_schedule(sched["id"])
+    assert loaded is not None
+    assert loaded["timezone"] == "America/New_York"
+    assert loaded["next_run"] == persisted
+    updated = restarted.update_schedule(sched["id"], timezone="Europe/Berlin")
+    assert updated is not None and updated["timezone"] == "Europe/Berlin"
+    with pytest.raises(ValueError, match="bad timezone"):
+        store.create_schedule(host["id"], "bad", "* * * * *", timezone="Mars/Olympus")
+
+
 def test_next_run_includes_stable_jitter(store, monkeypatch):
     """Schedule refresh adds the deterministic offset to the cron minute."""
     import auditless.scheduler as sched_mod
@@ -123,12 +169,13 @@ def test_next_run_includes_stable_jitter(store, monkeypatch):
     monkeypatch.setattr(sched_mod, "schedule_jitter_seconds", lambda *_: 12.0)
     host = _host(store)
     sched = store.create_schedule(host["id"], "yearly", "0 0 1 1 *")
-    assert sched["next_run"] == pytest.approx(fixed.timestamp() + 12.0)
+    expected = fixed.replace(tzinfo=datetime.timezone.utc).timestamp() + 12.0
+    assert sched["next_run"] == pytest.approx(expected)
     # A refresh recomputes the same cron minute and keeps the same offset.
     store._refresh_next_run(sched["id"])
     refreshed = store.get_schedule(sched["id"])
     assert refreshed is not None
-    assert refreshed["next_run"] == pytest.approx(fixed.timestamp() + 12.0)
+    assert refreshed["next_run"] == pytest.approx(expected)
 
 
 def test_schedule_webhook_never_listed(store):
