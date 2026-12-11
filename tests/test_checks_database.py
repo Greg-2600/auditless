@@ -12,13 +12,16 @@ import pytest
 
 from auditless.checks import disable_command_cache, reset_command_cache
 from auditless.checks_database import (
+    _active_config_lines,
     _assess_datastore,
     _detect_datastores,
     _is_loopback_address,
     _listener_section,
     _normalize_host,
     _parse_elasticsearch_config,
+    _parse_listeners,
     _parse_memcached_config,
+    _parse_redis_config,
     _split_host_port,
     check_database_backup_configuration,
     check_database_service_hardening,
@@ -958,18 +961,110 @@ class TestDatabaseCheckBranches:
         assert _parse_memcached_config("-l127.0.0.1\n") == (False, False)
         assert _parse_memcached_config("-l127.0.0.1,10.0.0.1\n") == (True, False)
 
-    def test_parse_elasticsearch_config_variants(self):
-        """Elasticsearch parser handles bare keys and bracketed host lists."""
-        assert _parse_elasticsearch_config("network.host\n") == (False, False)
-        assert _parse_elasticsearch_config("network.host: [_local_]\n") == (
-            False,
-            False,
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("", (False, False)),
+            ("bind 127.0.0.1\nbind ::1\n", (False, False)),
+            ("bind 127.0.0.1 10.0.0.5\n", (True, False)),
+            ("bind 127.0.0.1\nprotected-mode no\n", (False, False)),
+            ("protected-mode no\n", (True, False)),
+            ("protected-mode yes\n", (False, False)),
+            ("appendonly no\nrequirepass hunter2\n", (False, True)),
+            ("requirepass ''\n", (False, False)),
+            ("requirepass hunter2\n", (False, True)),
+            ("user default on nopass ~* +@all\nappendonly no\n", (False, False)),
+            ("user default on >secret ~* +@all\nprotected-mode no\n", (True, True)),
+        ],
+    )
+    def test_parse_redis_config_variants(self, text, expected):
+        """Redis parser covers bind, protected-mode, requirepass, and ACL users."""
+        assert _parse_redis_config(text) == expected
+
+    @pytest.mark.parametrize(
+        ("output", "expected"),
+        [
+            ("", {}),
+            (
+                "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port\n",
+                {},
+            ),
+            (
+                "tcp LISTEN 0 128 127.0.0.1:6379 0.0.0.0:*\n",
+                {6379: ["127.0.0.1"]},
+            ),
+            (
+                "tcp LISTEN 0 128 [::1]:6379 [::]:*\n"
+                "tcp LISTEN 0 128 0.0.0.0:6379 0.0.0.0:*\n",
+                {6379: ["::1", "0.0.0.0"]},
+            ),
+            ("tcp LISTEN 0 128 *:80 *:*\n", {80: ["*"]}),
+            ("udp UNCONN 0 0 not-an-address:port\n", {}),
+        ],
+    )
+    def test_parse_listeners_variants(self, output, expected):
+        """Listener parser skips headers/malformed tokens and groups by port."""
+        assert _parse_listeners(output) == expected
+
+    def test_active_config_lines_filters_comments_and_file_markers(self):
+        """Blank lines, FILE markers, and inline comments never reach parsers."""
+        text = (
+            "bind 127.0.0.1  # loopback only\n"
+            "# full-line comment\n"
+            "\n"
+            "FILE:/etc/redis/redis.conf\n"
+            "requirepass secret\n"
+            "   \n"
         )
-        assert _parse_elasticsearch_config('network.host: ["_site_"]\n') == (
-            True,
-            False,
+
+        assert _active_config_lines(text) == [
+            "bind 127.0.0.1",
+            "requirepass secret",
+        ]
+
+    def test_detect_datastores_from_binary_and_mixed_markers(self):
+        """BIN markers, unknown binaries, and mixed marker order are handled."""
+        output = (
+            "BIN:redis-server\n"
+            "BIN:redis-cli\n"
+            "BIN:memcached\n"
+            "BIN:elasticsearch\n"
+            "BIN:postgres\n"
+            "CONF:/etc/redis/redis.conf\n"
+            "CONF:/etc/other.conf\n"
+            "unrecognized marker line\n"
+            "===LISTENERS===\n"
+            "BIN:ignored-after-listener-marker\n"
         )
-        assert _parse_elasticsearch_config("network.host: []\n") == (False, False)
+
+        assert _detect_datastores(output) == {
+            "redis",
+            "memcached",
+            "elasticsearch",
+        }
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("network.host\n", (False, False)),
+            ("network.host: [_local_]\n", (False, False)),
+            ('network.host: ["_site_"]\n', (True, False)),
+            ("network.host: []\n", (False, False)),
+            ("network.host: 0.0.0.0\nxpack.security.enabled: true\n", (True, True)),
+            (
+                "xpack.security.enabled: 'true'\nnetwork.host: [127.0.0.1, 10.0.0.1]\n",
+                (True, True),
+            ),
+            (
+                "path.data: /var/lib/elasticsearch\nxpack.security.enabled: true\n",
+                (False, True),
+            ),
+            ('network.host: "localhost"\n', (False, False)),
+        ],
+    )
+    def test_parse_elasticsearch_config_variants(self, text, expected):
+        """Elasticsearch parser handles host lists and xpack security values."""
+        assert _parse_elasticsearch_config(text) == expected
 
     def test_assess_datastore_auth_and_loopback_only_paths(self):
         """Assessor reports auth without listeners and loopback-only listeners."""
