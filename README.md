@@ -701,7 +701,7 @@ python -m auditless <hostname> <username> <password> [options]
 | `--check-timeout SECONDS` | 120.0 | Per-check ceiling for the parallel runner (WARN placeholder on expiry; ≤0 disables) |
 | `--deadline SECONDS` | 0 (off) | Global scan deadline; renders a partial report with completed checks on expiry |
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
-| `--format {text\|md\|json}` | text | Report output format (text, Markdown, or JSON) |
+| `--format {text\|md\|json\|html\|sarif\|junit}` | text | Output format |
 | `--output PATH` | stdout | Report file destination |
 | `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
@@ -3102,7 +3102,7 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
   - Avoid false positives from expected configurations
 
 - ✅ **Enhanced CLI** — New command-line arguments
-  - `--format {text|md|json}` — Choose output format
+  - `--format {text|md|json|html|sarif|junit}` — Choose output format
   - `--profile <path>` — Load YAML configuration profile
   - Backward compatible with v1.x
 
@@ -3236,3 +3236,9 @@ choice in the browser.
 Rendered reports have a **Print report** button. The print stylesheet
 hides scan controls and other panels, and prints the report on white
 paper with page-break-friendly tables.
+
+An HTML report rendered with `--format html` is a single file that opens
+without a network connection and prints cleanly from a browser. CSS is
+inline, there are no scripts or external assets, and host-controlled text
+is HTML-escaped. It includes summary, category, check and open-port
+sections plus a print stylesheet.

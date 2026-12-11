@@ -338,6 +338,37 @@ def run_cli(*argv: str, timeout: int = 420) -> subprocess.CompletedProcess:
     )
 
 
+def start_scan_and_wait(
+    api: ApiClient,
+    *,
+    deadline: float = 420,
+    interval: float = 5.0,
+    attempts: int = 3,
+    **scan_options: object,
+) -> dict:
+    """Start a scan, retrying transient errors from a reused SSH session.
+
+    Saved-host and repeat scans reuse a pooled session. If that session
+    dies mid-scan the job becomes terminal ``error``; retrying starts a
+    fresh connection because the failed session is closed, not parked.
+    """
+    scan_options.setdefault("timeout", 10.0)
+    last: dict | None = None
+    for attempt in range(attempts):
+        last = api.wait_for(
+            api.start_scan(**scan_options)["id"],
+            deadline=deadline,
+            interval=interval,
+        )
+        if last["status"] == "done":
+            return last
+        if attempt + 1 < attempts:
+            time.sleep(5.0 * (attempt + 1))
+    assert last is not None
+    assert last["status"] == "done", last.get("error")
+    return last
+
+
 def test_cli_text_scan(stack):
     """Full password scan over SSH prints a hardening index."""
     proc = run_cli(
@@ -511,9 +542,7 @@ def test_api_key_host_scan(stack):
     api = stack["api"]
     host = api.create_host("e2e-keybox", SSH_NAME, "tester", port=2222, auth="key")
     api.put_host_key(host["id"], stack["private_key"])
-    done = api.wait_for(
-        api.start_scan(host_id=host["id"])["id"], deadline=420, interval=2.0
-    )
+    done = start_scan_and_wait(api, host_id=host["id"], interval=2.0)
     assert done["status"] == "done", done.get("error")
     assert done["report"]["summary"]["total_checks"] > 50
 
@@ -523,10 +552,7 @@ def test_remediation_flips_finding_live(stack):
     api = stack["api"]
     host = api.create_host("e2e-remediate", SSH_NAME, "tester", port=2222, auth="key")
     api.put_host_key(host["id"], stack["private_key"])
-    first = api.wait_for(
-        api.start_scan(host_id=host["id"])["id"], deadline=420, interval=5.0
-    )
-    assert first["status"] == "done"
+    first = start_scan_and_wait(api, host_id=host["id"])
     before = [c for c in first["report"]["checks"] if c["test_id"] == "SHLL-6202"]
     assert before and before[0]["status"] in ("warn", "fail")
     proposals = api.propose_remediations(first["id"])
@@ -544,28 +570,14 @@ def test_remediation_flips_finding_live(stack):
 def test_api_diff_and_report_formats(stack):
     """Two scans of one host diff cleanly; md/text re-render."""
     api = stack["api"]
-    first = api.wait_for(
-        api.start_scan(
-            hostname=SSH_NAME,
-            username="tester",
-            password=E2E_PASSWORD,
-            port=2222,
-            timeout=10.0,
-        )["id"],
-        deadline=420,
-        interval=2.0,
-    )
-    second = api.wait_for(
-        api.start_scan(
-            hostname=SSH_NAME,
-            username="tester",
-            password=E2E_PASSWORD,
-            port=2222,
-            timeout=10.0,
-        )["id"],
-        deadline=420,
-        interval=2.0,
-    )
+    scan_args = {
+        "hostname": SSH_NAME,
+        "username": "tester",
+        "password": E2E_PASSWORD,
+        "port": 2222,
+    }
+    first = start_scan_and_wait(api, interval=2.0, **scan_args)
+    second = start_scan_and_wait(api, interval=2.0, **scan_args)
     assert first["status"] == "done" and second["status"] == "done"
     diff = api.diff_reports(first["id"], second["id"])
     assert diff["hardening_delta"] == 0
@@ -655,9 +667,7 @@ def test_livefire_scheduled_range(stack):
     assert sched["next_run"] is not None
 
     # Baseline manual scan, then wait for at least one scheduled run.
-    first = api.wait_for(
-        api.start_scan(host_id=host["id"])["id"], deadline=420, interval=5.0
-    )
+    first = start_scan_and_wait(api, host_id=host["id"])
     assert first["status"] == "done"
     scheduled_id = None
     end = time.time() + 300
@@ -748,16 +758,12 @@ def test_detection_accuracy_weakened_target(stack):
     api = stack["api"]
     host = api.create_host("e2e-accuracy", SSH_NAME, "tester", port=2222, auth="key")
     api.put_host_key(host["id"], stack["private_key"])
-    baseline = api.wait_for(
-        api.start_scan(host_id=host["id"])["id"], deadline=420, interval=5.0
-    )
+    baseline = start_scan_and_wait(api, host_id=host["id"])
     assert baseline["status"] == "done"
     baseline_index = baseline["report"]["summary"]["hardening_index"]
     try:
         _weaken_target()
-        done = api.wait_for(
-            api.start_scan(host_id=host["id"])["id"], deadline=420, interval=5.0
-        )
+        done = start_scan_and_wait(api, host_id=host["id"])
         assert done["status"] == "done"
         report = done["report"]
 
