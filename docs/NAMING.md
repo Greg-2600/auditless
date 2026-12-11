@@ -37,3 +37,5 @@ import path, console script and config locations are no longer supported.
 - Always write **Auditless** for the product, the package and the command.
 - Module paths are `auditless/...`; examples use `python -m auditless`.
 - Never invent new branded titles, badges, or URLs.
+- README version badges are guarded by `tests/test_docs_freshness.py`, so
+  they track `auditless.__version__` instead of drifting.

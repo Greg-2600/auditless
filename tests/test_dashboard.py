@@ -478,6 +478,8 @@ def test_openapi_spec_is_complete(client):
         "/api/scans/{job_id}/report",
         "/api/profiles",
         "/api/hosts",
+        "/api/hosts/export",
+        "/api/hosts/import",
         "/api/hosts/{host_id}",
         "/api/hosts/{host_id}/key",
         "/api/reports",

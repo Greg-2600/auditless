@@ -269,6 +269,33 @@ class ApiClient:
         result: dict[str, Any] = self._request("DELETE", f"/api/hosts/{host_id}")
         return result
 
+    def import_hosts(
+        self,
+        text: str = "",
+        format: str = "json",  # pylint: disable=redefined-builtin
+        hosts: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Import CSV or JSON hosts (POST /api/hosts/import).
+
+        Returns created hosts, updated hosts, and per-row errors. Passwords
+        and private keys are rejected and are not stored.
+        """
+        payload: dict[str, Any] = {"format": format, "text": text}
+        if hosts is not None:
+            payload["hosts"] = hosts
+        result: dict[str, Any] = self._request("POST", "/api/hosts/import", payload)
+        return result
+
+    def export_hosts(
+        self,
+        format: str = "json",  # pylint: disable=redefined-builtin
+    ) -> Any:
+        """Export saved hosts (GET /api/hosts/export).
+
+        ``json`` returns a list of inventory objects. ``csv`` returns text.
+        """
+        return self._request("GET", "/api/hosts/export", params={"format": format})
+
     def put_host_key(
         self, host_id: str, key_text: str, kind: str = "host"
     ) -> dict[str, Any]:

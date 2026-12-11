@@ -1,5 +1,10 @@
 # New Features Added for Lynis Parity
 
+> Historical note: this document records the v2.0.0 feature wave. Current
+> capabilities live in the [main README](../README.md), and numbered work
+> lives in [ROADMAP.md](../ROADMAP.md). Later additions are summarized at
+> the end of this document.
+
 ## Summary
 
 This document describes the features added to achieve **95%+ parity** with Lynis security auditing tool.
@@ -408,6 +413,18 @@ for check in failed_checks:
     print(f"  ❌ {check['test_id']}: {check['item']}")
     print(f"     → {check['recommendation']}")
 ```
+
+## Later additions (3.x–4.x)
+
+Beyond the v2.0.0 wave documented above, Auditless now also ships:
+
+- HTML, SARIF and JUnit report formats, plus CycloneDX/SPDX SBOM output
+- Executive summaries (`auditless summary`) and redacted reports (`--redact`)
+- Remediation shell export (`auditless fix export`) and the `new-check` scaffold
+- Shell completions, profile linting, and the versioned compliance catalog
+- Fleet health, heatmaps, scheduler status, encrypted secrets, and scheduler
+  digests/webhook signing
+- An offline unit suite with containerized e2e coverage kept out of default runs
 
 ## Conclusion
 

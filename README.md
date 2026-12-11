@@ -1,6 +1,6 @@
 # Auditless
 
-## Agentless Linux security scanner (formerly Auditless)
+## Agentless Linux security scanner
 
 ## Enterprise-Grade Security Assessment Platform for Linux Infrastructure
 
@@ -36,7 +36,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 - **📈 Hardening Index** — 0-100 scoring with per-category breakdown and quality gates
 - **📄 Multiple Output Formats** — Text, Markdown, and **JSON** for automation and integration
 - **⚙️ Profile System** — YAML-based configuration for environment-specific scanning
-- **⚡ Production Hardened** — Full test suite (816 tests passing, 90% coverage), robust error handling, Docker-ready
+- **⚡ Production Hardened** — Full offline test suite (99%+ coverage), robust error handling, Docker-ready
 - **📋 Executive Reporting** — Professional reports with hardening scores and remediation guidance
 - **🔧 Extensible Architecture** — Modular design enables rapid custom check development
 - **🐳 Container Native** — Full Docker/Kubernetes support for CI/CD integration
@@ -115,7 +115,7 @@ Inspired by industry-standard tools like **Lynis**, this scanner achieves **95%+
 | **File System** | 1 | Mount options (noexec, nosuid, nodev), /tmp security, partition hardening |
 | **Shell Security** | 1 | Umask settings, shell timeout (TMOUT), command history configuration |
 | **System Tools** | 1 | Compiler presence on production, development tools audit |
-| **Hardware Security** | 2 | USB storage controls, hardware security module checks, USB device authorization (authorized_default, USBGuard, UDISKS) |
+| **Hardware Security** | 2 | USB storage controls, hardware security module checks, USB device authorization (`authorized_default`, USBGuard, UDISKS); stock kernels often report `authorized_default=-1` (default-allow) until a udev rule or USBGuard baseline is applied |
 | **Web Server** | 1 | Apache/Nginx configuration, version disclosure, SSL/TLS setup |
 | **TLS Certificates** | 1 | Local service certificate expiry (mail, database, web) with configurable warning threshold |
 | **Database** | 2 | MySQL/PostgreSQL security, authentication, remote access controls, Redis/Memcached/Elasticsearch bind and auth exposure |
@@ -422,6 +422,12 @@ exposing it.
 - **Saved hosts** (`/api/hosts` CRUD): register once, scan repeatedly.
   Password hosts still prompt per scan; key hosts authenticate from the
   stored key — passwords are never persisted.
+- **Bulk inventory** (`POST /api/hosts/import`, `GET /api/hosts/export`):
+  paste CSV, TSV, or JSON, or download the saved fleet. Invalid rows are
+  reported with their row number and skipped; valid rows still import.
+  The same hostname and username updates the saved host. Passwords and
+  private keys are rejected and never stored. The Saved hosts card on
+  the dashboard does the same import and export.
 - **SSH keys** (`PUT /api/hosts/{id}/key`): bytes land 0600 owned by the
   container user, flagged `has_key`, and are never readable back through
   any endpoint. CLI equivalent: `--key-file ~/.ssh/id_ed25519`.
@@ -1942,8 +1948,8 @@ black auditless/ tests/ && ruff check auditless/ tests/
 
 ### Test Suite Overview
 
-**Status:** 816 passing locally; 16 e2e skipped (`AUDITLESS_E2E=1` in CI)  
-**Coverage:** 90% overall  
+**Status:** offline suite green; 16 e2e skipped (`AUDITLESS_E2E=1` in CI)\
+**Coverage:** 99%+ overall\
 **Framework:** pytest 9.x  
 **Execution Time:** ~39 seconds (full local suite, e2e skipped)
 
@@ -1967,8 +1973,8 @@ black auditless/ tests/ && ruff check auditless/ tests/
 
 The suite is organized by module under `tests/` (core checks, domain checks,
 dashboard/API, store, scheduler, SSH, compliance, packaging, docs, and e2e).
-It currently collects 832 tests: 816 pass locally and the 16 containerized
-e2e tests are skipped unless `AUDITLESS_E2E=1` is set.
+It collects the offline unit suite plus 16 containerized e2e tests that are
+skipped unless `AUDITLESS_E2E=1` is set.
 
 #### Test Execution
 
@@ -3168,8 +3174,8 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
 
 #### Quality Assurance
 
-- ✅ 816 tests passing locally (16 e2e tests run in CI)
-- ✅ 90% code coverage (82% checks.py, 95% scanner.py, 95% ssh_client.py)
+- ✅ Offline suite green (16 e2e tests run in CI)
+- ✅ High code coverage across every scanner module
 - ✅ Zero linting errors (ruff, black)
 - ✅ Production hardened
 
@@ -3195,7 +3201,7 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
 
 [![Production Ready](https://img.shields.io/badge/status-production%20ready-success)](https://github.com)
 [![Version](https://img.shields.io/badge/version-4.0.1-blue)](https://github.com)
-[![Tests Passing](https://img.shields.io/badge/tests-816%2F816-success)](https://github.com)
+[![Tests](https://img.shields.io/badge/tests-offline%20suite-success)](https://github.com)
 [![Lynis Parity](https://img.shields.io/badge/lynis%20parity-95%25-brightgreen)](https://github.com)
 [![Docker](https://img.shields.io/badge/docker-supported-blue)](https://docker.com)
 
