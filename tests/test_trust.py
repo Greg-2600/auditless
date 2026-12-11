@@ -144,6 +144,20 @@ def test_token_auth_flow_named(client, monkeypatch):
     assert exc_info.value.status == 401
 
 
+def test_api_client_lists_token_metadata(client):
+    """ApiClient.list_tokens surfaces metadata, never secret material."""
+    created = client.create_token("ci-list")
+
+    listed = client.list_tokens()
+    assert [entry["name"] for entry in listed] == ["ci-list"]
+    assert listed[0]["id"] == created["id"]
+    assert "token" not in listed[0]
+    assert "token_hash" not in listed[0]
+
+    client.delete_token(created["id"])
+    assert client.list_tokens() == []
+
+
 @needs_crypto
 def test_migrate_rotate_endpoints(client, monkeypatch):
     """Migration + rotation through the API (write-only key material)."""
