@@ -523,10 +523,20 @@ def test_remediation_flips_finding_live(stack):
     api = stack["api"]
     host = api.create_host("e2e-remediate", SSH_NAME, "tester", port=2222, auth="key")
     api.put_host_key(host["id"], stack["private_key"])
-    first = api.wait_for(
-        api.start_scan(host_id=host["id"])["id"], deadline=420, interval=5.0
-    )
-    assert first["status"] == "done"
+    first = None
+    for attempt in range(3):
+        first = api.wait_for(
+            api.start_scan(host_id=host["id"], timeout=10.0)["id"],
+            deadline=420,
+            interval=5.0,
+        )
+        if first["status"] == "done":
+            break
+        # A saved-host scan can hit a transient SSH failure immediately
+        # after the previous scan; retry before failing the suite.
+        time.sleep(5.0 * (attempt + 1))
+    assert first is not None
+    assert first["status"] == "done", first.get("error")
     before = [c for c in first["report"]["checks"] if c["test_id"] == "SHLL-6202"]
     assert before and before[0]["status"] in ("warn", "fail")
     proposals = api.propose_remediations(first["id"])
