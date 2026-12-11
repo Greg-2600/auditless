@@ -701,7 +701,7 @@ python -m auditless <hostname> <username> <password> [options]
 | `--check-timeout SECONDS` | 120.0 | Per-check ceiling for the parallel runner (WARN placeholder on expiry; ≤0 disables) |
 | `--deadline SECONDS` | 0 (off) | Global scan deadline; renders a partial report with completed checks on expiry |
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
-| `--format {text\|md\|json}` | text | Report output format (text, Markdown, or JSON) |
+| `--format {text\|md\|json\|html\|sarif\|junit}` | text | Report output format (text, Markdown, JSON, standalone HTML, SARIF, or JUnit) |
 | `--output PATH` | stdout | Report file destination |
 | `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
@@ -1173,6 +1173,12 @@ return _fail(
 ### JSON Output Format
 
 Generate machine-readable JSON reports for seamless integration with security orchestration platforms, CI/CD pipelines, and custom analysis tools. Use `--format sarif` or `--format junit` for code-scanning and test-tab ingestion; see [CI outputs](docs/CI_OUTPUTS.md). To fail a pipeline on findings in selected categories, use the offline [policy gate](docs/POLICY_GATE.md) (`scripts/policy_gate.py`) or the equivalent [OPA/Rego example](examples/opa/auditless.rego).
+
+Use `--format html` for a single-file report that opens without a network
+connection and prints cleanly from a browser: CSS is inline, there are no
+scripts or external assets, and host-controlled text is HTML-escaped. This is
+the format to archive or attach when JSON is too raw and Markdown lacks the
+summary layout.
 
 #### JSON Structure
 
@@ -3102,7 +3108,7 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
   - Avoid false positives from expected configurations
 
 - ✅ **Enhanced CLI** — New command-line arguments
-  - `--format {text|md|json}` — Choose output format
+  - `--format {text|md|json|html|sarif|junit}` — Choose output format
   - `--profile <path>` — Load YAML configuration profile
   - Backward compatible with v1.x
 

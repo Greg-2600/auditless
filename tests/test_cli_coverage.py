@@ -257,6 +257,20 @@ def test_main_writes_junit_output(
     assert suite.attrib["failures"] == "1"
 
 
+def test_main_writes_standalone_html_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--format html` writes a self-contained, offline HTML report."""
+    _stub_scan(monkeypatch)
+    output = tmp_path / "report.html"
+    assert cli.main(["h", "u", "pw", "--format", "html", "--output", str(output)]) == 0
+    document = output.read_text(encoding="utf-8")
+    assert document.startswith("<!doctype html>")
+    assert "@media print" in document
+    assert "https://" not in document
+    assert "Hardening index" in document
+
+
 def test_module_entrypoint_propagates_cli_exit_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

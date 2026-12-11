@@ -49,6 +49,7 @@ from .checks_packages import run_all_package_management_checks
 from .checks_tls import run_all_tls_checks, set_tls_cert_warn_days
 from .checks_webserver import run_all_webserver_checks
 from .ci_outputs import render_junit, render_sarif
+from .html_report import render_html_report
 from .redaction import parse_redact_kinds, redact_report
 from .report import (
     build_report_json,
@@ -194,9 +195,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=["md", "text", "json", "sarif", "junit"],
+        choices=["md", "text", "json", "html", "sarif", "junit"],
         default="text",
-        help="Report format (md, text, json, sarif, or junit)",
+        help="Report format (md, text, json, html, sarif, or junit)",
     )
     parser.add_argument(
         "--redact",
@@ -576,6 +577,11 @@ def main(argv: list[str] | None = None) -> int:
         report = render_report_json(
             system_info, check_results, port_results, detailed_security
         )
+    elif args.format == "html":
+        payload = build_report_json(
+            system_info, check_results, port_results, detailed_security
+        )
+        report = render_html_report(payload)
     elif args.format in ("sarif", "junit"):
         payload = build_report_json(
             system_info, check_results, port_results, detailed_security
