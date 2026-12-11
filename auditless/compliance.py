@@ -1,7 +1,7 @@
 """Compliance mapping and scoring across frameworks (best effort).
 
-Ships CIS mappings for Ubuntu 22.04, Debian 12/13, RHEL 9, Rocky Linux 9
-and AlmaLinux OS 9 plus a PCI-DSS 4.0 overlay. Mappings carry a level
+Ships CIS mappings for Ubuntu 22.04/24.04, Debian 12/13, RHEL 9, Rocky
+Linux 9 and AlmaLinux OS 9 plus a PCI-DSS 4.0 overlay. Mappings carry a level
 (direct = the check validates the control, partial = adjacent coverage);
 checks with no corresponding control land in the "extended" bucket and
 neither help nor hurt the score. Coverage is always reported alongside
@@ -230,6 +230,21 @@ def _to_sections(
 
 RHEL_MAPPING = _to_sections(TEST_CIS)
 
+# Ubuntu 24.04 (noble) keeps the six-section structure but its v1.0.0
+# benchmark renumbers many controls. Reusing the 22.04 check coverage at
+# section granularity is an explicit, conservative delta; the titles call
+# out 24.04's service defaults (nftables, systemd-timesyncd, journald).
+UBUNTU24_SECTION_NAMES = dict(SECTION_NAMES)
+UBUNTU24_CONTROL_TITLES = {
+    "1": "Filesystem, bootloader, package and USB hardening",
+    "2": "Unnecessary services disabled; systemd-timesyncd in use",
+    "3": "Secure kernel networking and nftables host firewall",
+    "4": "System auditing (auditd) and journald logging",
+    "5": "SSH, sudo, account and password hardening",
+    "6": "File permissions and integrity monitoring",
+}
+UBUNTU24_MAPPING = _to_sections(TEST_CIS)
+
 # Rocky Linux 9 and AlmaLinux OS 9 inherit the RHEL 9 control numbering, so
 # they reuse the section-level mapping. Keep separate aliases so a future
 # distro-specific delta has a stable place to land without touching RHEL.
@@ -311,6 +326,15 @@ FRAMEWORKS: dict[str, Framework] = {
         sections=SECTION_NAMES,
         titles=CONTROL_TITLES,
         mapping=TEST_CIS,
+        unmapped=UNMAPPED_REASONS,
+    ),
+    "cis-ubuntu24": Framework(
+        id="cis-ubuntu24",
+        title="CIS Ubuntu Linux 24.04 LTS Benchmark",
+        version="v1.0.0",
+        sections=UBUNTU24_SECTION_NAMES,
+        titles=UBUNTU24_CONTROL_TITLES,
+        mapping=UBUNTU24_MAPPING,
         unmapped=UNMAPPED_REASONS,
     ),
     "cis-debian12": Framework(
@@ -413,6 +437,8 @@ def _detect_framework(os_string: str) -> tuple[str, bool]:
         if marker in text:
             return "cis-rhel9", True
     if "ubuntu" in text:
+        if "noble" in text or re.search(r"(?<!\d)24\.04(?!\d)", text):
+            return "cis-ubuntu24", True
         return "cis-ubuntu22", True
     return "cis-ubuntu22", False
 

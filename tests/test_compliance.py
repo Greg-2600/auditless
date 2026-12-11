@@ -87,6 +87,8 @@ def test_detect_framework():
     from auditless.compliance import detect_framework
 
     assert detect_framework("Ubuntu 22.04.5 LTS") == "cis-ubuntu22"
+    assert detect_framework("Ubuntu 24.04.1 LTS") == "cis-ubuntu24"
+    assert detect_framework("Ubuntu noble") == "cis-ubuntu24"
     assert detect_framework("Debian GNU/Linux 12 (bookworm)") == "cis-debian12"
     assert detect_framework("Debian GNU/Linux 13 (trixie)") == "cis-debian13"
     assert detect_framework("Debian GNU/Linux 13.1") == "cis-debian13"
@@ -155,6 +157,7 @@ def test_frameworks_all_registered():
 
     assert set(FRAMEWORKS) == {
         "cis-ubuntu22",
+        "cis-ubuntu24",
         "cis-debian12",
         "cis-debian13",
         "cis-rhel9",
@@ -174,6 +177,8 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     by_id = {entry["id"]: entry for entry in catalog}
     assert by_id["cis-ubuntu22"]["version"] == "v2.0.0"
     assert by_id["cis-ubuntu22"]["benchmark"].endswith("v2.0.0")
+    assert by_id["cis-ubuntu24"]["version"] == "v1.0.0"
+    assert by_id["cis-ubuntu24"]["benchmark"].endswith("v1.0.0")
     assert by_id["cis-rocky9"]["version"] == "v3.0.1"
     assert by_id["cis-almalinux9"]["version"] == "v3.0.1"
     assert by_id["pci-dss4"]["version"] == "v4.0"
@@ -223,6 +228,51 @@ def test_debian13_auto_detection_and_scoring():
     explicit = compliance_summary(report, "cis-debian13")
     assert explicit["framework"] == "cis-debian13"
     assert explicit["controls"] == summary["controls"]
+
+
+def test_ubuntu24_is_a_section_level_delta_from_ubuntu22():
+    """Ubuntu 24.04 reuses 22.04 coverage but pins its own title/version."""
+    from auditless.compliance import FRAMEWORKS, _to_sections
+
+    ubuntu22 = FRAMEWORKS["cis-ubuntu22"]
+    ubuntu24 = FRAMEWORKS["cis-ubuntu24"]
+    assert ubuntu24.title == "CIS Ubuntu Linux 24.04 LTS Benchmark"
+    assert ubuntu24.version == "v1.0.0"
+    assert ubuntu24.mapping == _to_sections(TEST_CIS)
+    assert ubuntu24.sections == ubuntu22.sections
+    assert ubuntu24.unmapped == ubuntu22.unmapped
+    assert set(ubuntu24.mapping) == set(TEST_CIS)
+    assert {
+        level for mappings in ubuntu24.mapping.values() for _control, level in mappings
+    } == {"partial"}
+    assert "timesyncd" in ubuntu24.titles["2"]
+    assert "nftables" in ubuntu24.titles["3"]
+
+
+def test_ubuntu24_auto_detection_and_scoring():
+    for os_string in ("Ubuntu 24.04.1 LTS", "Ubuntu noble"):
+        report = {
+            "system": {"os": os_string},
+            "summary": {},
+            "checks": [
+                {
+                    "test_id": "SSH-7408",
+                    "item": "SSH",
+                    "status": "pass",
+                    "recommendation": "",
+                },
+            ],
+        }
+        summary = compliance_summary(report)
+        assert summary["framework"] == "cis-ubuntu24"
+        assert summary["detection"]["matched"] is True
+        assert summary["detection"]["fallback"] is False
+        assert summary["coverage"]["mapped_checks"] == 1
+        ssh = next(c for c in summary["controls"] if c["control"] == "5")
+        assert ssh["status"] == "pass"
+        explicit = compliance_summary(report, "cis-ubuntu24")
+        assert explicit["framework"] == "cis-ubuntu24"
+        assert explicit["controls"] == summary["controls"]
 
 
 def test_rocky_and_alma_reuse_rhel_control_numbering():
