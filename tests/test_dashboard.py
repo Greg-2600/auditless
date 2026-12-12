@@ -315,6 +315,19 @@ def test_index_supports_light_dark_and_report_printing(client):
     assert "window.print()" in html
 
 
+def test_index_host_trend_points_open_reports(client):
+    """Trend points and timeline rows drill down to the stored report."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert "Open report ${rid(i)} with index ${vals[i]}" in html
+    assert "onkeydown=\"if(event.key==='Enter'||event.key===' ')" in html
+    assert "t.slice().reverse().map(x=>" in html
+    assert "viewReport('${esc(x.report_id||\"\")}');return false" in html
+    assert 'index <b>${x.hardening_index??"&ndash;"}</b>' in html
+
+
 def test_swagger_ui_available(client):
     import urllib.request
 
@@ -924,6 +937,9 @@ def test_trend_and_fleet(client, monkeypatch):
     assert len(trend) == 2
     assert [t["hardening_index"] for t in trend] == [50, 50]
     assert trend[0]["created_at"] <= trend[1]["created_at"]
+    for point in trend:
+        stored = client.get_stored_report(point["report_id"])
+        assert stored["report"]["summary"]["hardening_index"] == 50
     fleet = client.fleet()
     entry = next(f for f in fleet if f["host_id"] == host["id"])
     assert entry["latest_index"] == 50
