@@ -576,6 +576,11 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   in that window (completed/failed counts, latest/min/max/average
   hardening index, plus the latest fixed/regressed checks); the delivery
   marker lives in the audit trail so a restart does not resend it.
+- Webhook URLs are adapted automatically: Slack incoming webhooks get
+  `{"text": ...}`, Microsoft Teams gets a MessageCard, and PagerDuty
+  Events API v2 gets a trigger with a stable dedup key. Any other URL
+  keeps the raw Auditless JSON. See
+  [docs/NOTIFIERS.md](docs/NOTIFIERS.md) for setup details.
 - Each schedule's `next_run` carries a stable per-schedule jitter of up
   to 30 seconds, so many hosts on the same cron do not all start at
   once. The overlap guard still skips a schedule that is already

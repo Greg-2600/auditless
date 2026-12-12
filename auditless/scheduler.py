@@ -20,6 +20,8 @@ import time
 import urllib.request
 from typing import Any
 
+from .notifiers import notifier_payload
+
 WEBHOOK_SECRET_ENV = "AUDITLESS_WEBHOOK_SECRET"
 WEBHOOK_SIGNATURE_HEADER = "X-Auditless-Signature"
 DIGEST_INTERVAL_SECONDS = 24 * 60 * 60
@@ -163,10 +165,14 @@ def post_webhook(
     ``AUDITLESS_WEBHOOK_SECRET``), deliveries carry an HMAC-SHA256
     signature header. Secrets never logged. Returns True on delivery,
     False after exhausting retries (delivery failure never fails the scan).
+
+    Slack, Microsoft Teams and PagerDuty URLs receive their native envelope
+    (see :mod:`auditless.notifiers`); every other URL receives ``payload``
+    unchanged. Signatures always cover the exact body that is sent.
     """
     if not url:
         return False
-    body = json.dumps(payload).encode("utf-8")
+    body = json.dumps(notifier_payload(url, payload)).encode("utf-8")
     signing_secret = (
         os.environ.get(WEBHOOK_SECRET_ENV, "") if secret is None else secret
     )
