@@ -69,3 +69,14 @@ def asgi_client(tmp_path, monkeypatch):
     dashboard.reset_store()
     dashboard._jobs.clear()
     dashboard._jobs_order.clear()
+
+
+def pytest_collection_modifyitems(items):
+    """Pin the shared-target e2e mutation test last inside its module.
+
+    Imported lazily so unit-test collection does not pay for it up front,
+    and so this file does not import the docker suite at module import.
+    """
+    import test_e2e
+
+    test_e2e.order_e2e_items(items)

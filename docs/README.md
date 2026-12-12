@@ -1,7 +1,7 @@
 # 📚 Auditless - Documentation
 
 Welcome to the comprehensive documentation for **Auditless**
-(agentless Linux security scanner; formerly Auditless).
+(agentless Linux security scanner).
 
 ## Quick Navigation
 

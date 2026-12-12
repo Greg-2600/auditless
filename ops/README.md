@@ -38,6 +38,13 @@ Only `name` and `hostname` are required; `port` defaults to `22`. A row
 with no `username` is skipped. Passwords can come from (in order): the row,
 `--password`, `--password-file`, or `AUDITLESS_FLEET_PASSWORD`.
 
+The same CSV or TSV can be imported directly, without this helper:
+`POST /api/hosts/import` with `{"format":"csv","text":"..."}`, or paste it
+into the dashboard Saved hosts card. That path requires `username` on every
+row, reports invalid rows individually, and refuses non-empty password or
+key columns so credentials are not stored. `GET /api/hosts/export?format=csv`
+downloads the saved hosts in the same shape.
+
 **Never commit a populated inventory.** Add your local path to
 `.git/info/exclude` (for example `ops/inventory.tsv`) or use
 `--password-file` with a 0600 file outside the repo. Baseline summaries

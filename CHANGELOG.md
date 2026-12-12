@@ -5,6 +5,19 @@ All notable changes to Auditless are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Bulk host import and export (`POST /api/hosts/import`,
+  `GET /api/hosts/export`) for CSV, TSV, and JSON. Invalid rows are
+  reported and skipped; passwords and private keys are not stored.
+  The dashboard Saved hosts card uses the same endpoints (roadmap 27).
+- Scheduled-scan webhooks now adapt to the receiver: Slack incoming
+  webhooks, Microsoft Teams MessageCards, and PagerDuty Events API v2
+  triggers with stable dedup keys. Generic URLs keep the raw JSON
+  payload (roadmap 109). See `docs/NOTIFIERS.md`.
+
 ## [4.0.0] - 2026-11-21
 
 ### BREAKING

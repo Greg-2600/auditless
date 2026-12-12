@@ -38,9 +38,13 @@ on green.
 | 0.6 | Nightly schedules + `regression` webhook | Schedule fires and alert payload arrives |
 | 0.7 | Weekly backup and a restore drill | Backup restored into a scratch data dir |
 
-The operational work maps to upstream items such as bulk host import, SSH
-reachability pre-checks, host groups/tags and rate limiting. Land Track 0
-first; those items then automate what was done by hand.
+The same inventory can be imported without the helper:
+`POST /api/hosts/import` (CSV, TSV, or JSON) and the Saved hosts card.
+`GET /api/hosts/export` downloads it back. Invalid rows are reported
+per row; passwords and private keys are rejected. SSH reachability
+pre-checks, host groups/tags and rate limiting are still separate
+upstream items. Land Track 0 first; those items then automate what was
+done by hand.
 
 ## Track 1 — Next backlog, in canonical order
 
@@ -66,9 +70,9 @@ enabling schedules that store webhook URLs:
 7. Streaming scan progress (SSE/WebSocket) to replace polling.
 8. Per-host timeline and first-class report comparison in the UI.
 
-Bulk import and host groups should land early: they productise
-`ops/onboard_fleet.py` and let hosts be modelled as
-`core / infrastructure / edge / workstations`.
+Bulk import is `POST /api/hosts/import` and `GET /api/hosts/export`
+(also on the Saved hosts card). Host groups should land next so hosts
+can be modelled as `core / infrastructure / edge / workstations`.
 
 ## Track 3 — Fleet automation
 

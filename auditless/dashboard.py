@@ -36,6 +36,7 @@ import uuid
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -50,6 +51,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .discovery import parse_network, probe_hosts
 from .fastapi_app import build_fastapi
 from .heatmap import build_heatmap
+from .host_import import (
+    RowIssue,
+    parse_inventory,
+    plan_import,
+    render_csv,
+    render_json,
+)
 from .store import Store
 
 MAX_JOBS = 50
@@ -372,6 +380,39 @@ class HostPublic(BaseModel):
     has_jump_key: int = 0
     created_at: float
     updated_at: float
+
+
+class HostImportRequest(BaseModel):
+    """CSV text, JSON text, or a JSON list of host objects."""
+
+    format: str = Field(
+        default="json",
+        description="csv or json. A hosts list is only accepted for json.",
+        examples=["csv"],
+    )
+    text: str = Field(
+        default="",
+        description="Raw CSV/TSV (header required) or JSON (a list, or {hosts: [...]}).",
+    )
+    hosts: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="Host objects. Mutually exclusive with text.",
+    )
+
+
+class HostImportError(BaseModel):
+    """One inventory row that was skipped."""
+
+    row: int = Field(description="1-based record number. CSV row 1 is the header.")
+    detail: str
+
+
+class HostImportResult(BaseModel):
+    """Hosts written plus the rows that were skipped."""
+
+    created: list[HostPublic]
+    updated: list[HostPublic]
+    errors: list[HostImportError]
 
 
 class KeyUpload(BaseModel):
@@ -1149,6 +1190,11 @@ justify-content:center;color:var(--dim)}
 session storage only &mdash; never persisted.</div>
 </div>
 <div class="card">
+<h3 style="margin-top:0">Search <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts, reports, check IDs &amp; CVEs (Ctrl+K)</span></h3>
+<div class="toolbar"><input id="searchq" placeholder="web-01, FIRE-4512, CVE-2024-&hellip;" oninput="runSearch()"></div>
+<div id="searchres" class="hist"></div>
+</div>
+<div class="card">
 <h3 style="margin-top:0">New scan</h3>
 <div style="margin-bottom:8px"><label>Saved host (optional &mdash; overrides manual fields)</label><select id="hostsel" onchange="hostPick()"><option value="">manual entry</option></select></div>
 <div class="row">
@@ -1248,6 +1294,16 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 </div>
 <button onclick="addHost()">Add host</button>
 <div id="hosts" class="hist" style="margin-top:10px">loading&hellip;</div>
+<div style="margin-top:14px"><label for="hostimp">Bulk import (CSV, TSV, or JSON)</label>
+<textarea id="hostimp" rows="5" style="width:100%;background:#0d1117;border:1px solid var(--line);color:var(--txt);border-radius:6px" placeholder="name,hostname,username,port,auth&#10;web-01,192.0.2.10,admin,22,key"></textarea>
+<div class="toolbar">
+<select id="hostfmt" aria-label="Inventory format"><option value="csv">CSV / TSV</option><option value="json">JSON</option></select>
+<button style="margin:0" onclick="importHosts()">Import</button>
+<button style="margin:0" onclick="exportHosts('csv')">Export CSV</button>
+<button style="margin:0" onclick="exportHosts('json')">Export JSON</button>
+</div>
+<div class="note">Header: name, hostname, username, port, auth. Invalid rows are listed and skipped; valid rows still import. The same hostname and username updates the saved host. Passwords and private keys are rejected.</div>
+<div id="hostimpstat" class="hist"></div></div>
 <div style="margin-top:10px"><label>Private key for selected host (write-only, stored 0600, never readable back)</label>
 <div class="toolbar"><select id="keyhost"></select></div>
 <textarea id="keytext" rows="4" style="width:100%;background:#0d1117;border:1px solid var(--line);color:var(--txt);border-radius:6px" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
@@ -1454,6 +1510,36 @@ async function addHost(){
   body:JSON.stringify(b)});
   hname.value=hhost.value=huser.value="";loadHosts();}
  catch(e){status('<span class="err">'+esc(e.message)+"</span>")}}
+async function importHosts(){
+ const text=document.getElementById("hostimp").value;
+ const format=document.getElementById("hostfmt").value;
+ const stat=document.getElementById("hostimpstat");
+ stat.textContent="importing\u2026";
+ try{
+  const r=await api("/api/hosts/import",{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({format:format,text:text})});
+  const errs=(r.errors||[]).map(function(e){return "row "+e.row+": "+esc(e.detail)}).join("<br>");
+  stat.innerHTML="created "+(r.created||[]).length+", updated "+(r.updated||[]).length+
+   (errs?'<br><span class="err">'+errs+"</span>":"");
+  loadHosts();loadFleet();
+ }catch(e){stat.innerHTML='<span class="err">'+esc(e.message)+"</span>"}}
+async function exportHosts(fmt){
+ const stat=document.getElementById("hostimpstat");
+ try{
+  const o={headers:{}};
+  if(TOK)o.headers.Authorization="Bearer "+TOK;
+  const r=await fetch("/api/hosts/export?format="+encodeURIComponent(fmt),o);
+  if(r.status===401){tokbar(true);throw new Error("API token required")}
+  if(!r.ok){let j=null;try{j=await r.json()}catch(e){j=null}
+   throw new Error((j&&j.detail)||("export failed ("+r.status+")"))}
+  const blob=await r.blob();
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download=fmt==="csv"?"auditless-hosts.csv":"auditless-hosts.json";
+  document.body.appendChild(a);a.click();a.remove();
+  URL.revokeObjectURL(a.href);
+  stat.textContent="downloaded "+a.download;
+ }catch(e){stat.innerHTML='<span class="err">'+esc(e.message)+"</span>"}}
 async function delHost(id){await api("/api/hosts/"+id,{method:"DELETE"});loadHosts()}
 async function scanHost(id){hostsel.value=id;hostPick();window.scrollTo(0,0)}
 async function putKey(){
@@ -1793,6 +1879,32 @@ function flt(){const f=(document.getElementById("f")||{}).value||"";
 function dl(){const b=new Blob([JSON.stringify(window._rep,null,2)],
  {type:"application/json"});const a=document.createElement("a");
  a.href=URL.createObjectURL(b);a.download="auditless-report.json";a.click()}
+let searchTimer=null;
+function runSearch(){clearTimeout(searchTimer);
+ searchTimer=setTimeout(doSearch,200)}
+async function doSearch(){
+ const q=(document.getElementById("searchq").value||"").trim();
+ const el=document.getElementById("searchres");
+ if(!q){el.innerHTML="";return}
+ try{const r=await api("/api/search?q="+encodeURIComponent(q));
+  const parts=[];
+  if(r.hosts.length)parts.push("<b>Hosts</b><br>"+r.hosts.map(x=>
+   `<a href="#" onclick="showTrend('${x.id}',this.textContent);return false">${esc(x.name)}</a> `+
+   `<span style="color:var(--dim)">${esc(x.hostname)}</span>`).join("<br>"));
+  if(r.reports.length)parts.push("<b>Reports</b><br>"+r.reports.map(x=>
+   `<a href="#" onclick="viewReport('${x.id}');return false">${esc(x.hostname)}</a> `+
+   `<span style="color:var(--dim)">${esc(x.status)} `+
+   `${x.created_at?new Date(x.created_at*1000).toLocaleString():""}</span>`+
+   (x.checks&&x.checks.length?" &mdash; "+
+    x.checks.map(c=>esc(c.test_id||"")+" "+esc(c.item||"")).join(", "):"")).join("<br>"));
+  if(r.checks.length)parts.push("<b>Checks</b><br>"+r.checks.map(c=>
+   `<code>${esc(c.test_id)}</code> ${esc(c.name)}`).join("<br>"));
+  el.innerHTML=parts.length?parts.join("<br><br>"):"no matches";}
+ catch(e){el.innerHTML='<span class="err">'+esc(e.message)+"</span>"}}
+document.addEventListener("keydown",e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){
+  const el=document.getElementById("searchq");
+  if(el){e.preventDefault();el.focus();el.select()}}});
 initTheme();
 loadHist();
 loadHosts();
@@ -2533,6 +2645,104 @@ def api_list_hosts(
     return [_host_public(row) for row in rows]
 
 
+@app.get(
+    "/api/hosts/export",
+    dependencies=_guarded,
+    summary="Export saved hosts as CSV or JSON",
+)
+def api_export_hosts(
+    format: str = "json",  # pylint: disable=redefined-builtin
+) -> Response:
+    """Inventory of saved hosts. Keys and passwords are never included."""
+    kind = format.strip().lower()
+    rows = sorted(
+        get_store().list_hosts(),
+        key=lambda row: (
+            str(row["name"]).lower(),
+            str(row["hostname"]),
+            str(row["username"]),
+        ),
+    )
+    if kind == "csv":
+        return Response(
+            content=render_csv(rows),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="auditless-hosts.csv"'
+            },
+        )
+    if kind == "json":
+        return JSONResponse(
+            content=render_json(rows),
+            headers={
+                "Content-Disposition": 'attachment; filename="auditless-hosts.json"'
+            },
+        )
+    raise HTTPException(status_code=400, detail="format must be csv or json")
+
+
+@app.post(
+    "/api/hosts/import",
+    dependencies=_guarded,
+    response_model=HostImportResult,
+    summary="Import hosts from CSV or JSON",
+)
+def api_import_hosts(
+    data: HostImportRequest, actor: str = Depends(require_token)
+) -> HostImportResult:
+    """Create or update hosts from an inventory.
+
+    Each invalid row is reported and skipped. Valid rows still apply.
+    Re-importing a hostname and username updates that saved host.
+    Passwords and private keys are rejected and never stored.
+    """
+    try:
+        parsed, issues = parse_inventory(data.format, data.text, data.hosts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    planned, conflicts = plan_import(parsed, get_store().list_hosts())
+    issues.extend(conflicts)
+    created: list[HostPublic] = []
+    updated: list[HostPublic] = []
+    for host_id, row in planned:
+        try:
+            saved = get_store().upsert_host(
+                row.name,
+                row.hostname,
+                row.username,
+                row.port,
+                row.auth,
+                host_id=host_id,
+                jump_hostname=row.jump_hostname,
+                jump_port=row.jump_port,
+                jump_username=row.jump_username,
+                jump_auth=row.jump_auth,
+            )
+        except ValueError as exc:
+            issues.append(RowIssue(row.row, str(exc)))
+            continue
+        public = _host_public(saved)
+        if host_id:
+            updated.append(public)
+            _audit(actor, "host.update", "host", host_id, saved["hostname"])
+        else:
+            created.append(public)
+            _audit(actor, "host.create", "host", saved["id"], saved["hostname"])
+    issues.sort(key=lambda item: item.row)
+    _audit(
+        actor,
+        "host.import",
+        "host",
+        "",
+        f"created={len(created)} updated={len(updated)} errors={len(issues)}",
+    )
+    return HostImportResult(
+        created=created,
+        updated=updated,
+        errors=[HostImportError(row=item.row, detail=item.detail) for item in issues],
+    )
+
+
 @app.post(
     "/api/hosts",
     dependencies=_guarded,
@@ -2936,6 +3146,101 @@ def api_host_trend(host_id: str, limit: int = 100) -> list[dict]:
         }
         for r in reversed(rows)
     ]
+
+
+@app.get(
+    "/api/search",
+    summary="Search hosts, reports, check IDs and CVE strings",
+    dependencies=_guarded,
+)
+def api_search(
+    q: str = Query(..., min_length=1, max_length=200),
+    limit: int = Query(default=20, ge=1, le=50),
+) -> dict:
+    """Global search over saved hosts, stored report metadata and checks.
+
+    Report bodies are scanned only to identify matching checks; raw
+    details, credentials and command output never leave the server. This
+    keeps CVE lookups useful without turning search into an evidence dump.
+    """
+    from .test_ids import CHECK_TEST_IDS
+
+    needle = q.strip().lower()
+    if not needle:
+        raise HTTPException(status_code=400, detail="query is required")
+    store = get_store()
+    hosts = [
+        {
+            "id": str(row["id"]),
+            "name": str(row["name"]),
+            "hostname": str(row["hostname"]),
+        }
+        for row in store.list_hosts()
+        if needle
+        in " ".join(
+            str(row.get(key, "")) for key in ("name", "hostname", "username")
+        ).lower()
+    ][:limit]
+
+    reports: list[dict[str, Any]] = []
+    for row in store.list_reports(limit=200):
+        if len(reports) >= limit:
+            break
+        hostname = str(row.get("hostname") or "")
+        matched_checks: list[dict[str, str]] = []
+        if needle not in hostname.lower() and needle not in str(row["id"]).lower():
+            stored = store.get_report(str(row["id"]))
+            payload = (stored or {}).get("report_json") or ""
+            if needle not in payload.lower():
+                continue
+            try:
+                parsed = json.loads(payload)
+            except ValueError:
+                parsed = {}
+            for check in parsed.get("checks", []):
+                haystack = " ".join(
+                    str(check.get(key, ""))
+                    for key in (
+                        "test_id",
+                        "category",
+                        "item",
+                        "status",
+                        "details",
+                        "recommendation",
+                    )
+                ).lower()
+                if needle in haystack:
+                    matched_checks.append(
+                        {
+                            "test_id": str(check.get("test_id", "")),
+                            "item": str(check.get("item", "")),
+                            "status": str(check.get("status", "")),
+                        }
+                    )
+                    if len(matched_checks) >= 5:
+                        break
+        reports.append(
+            {
+                "id": str(row["id"]),
+                "hostname": hostname,
+                "status": str(row.get("status") or ""),
+                "created_at": row.get("created_at"),
+                "hardening_index": row.get("hardening_index"),
+                "checks": matched_checks,
+            }
+        )
+
+    checks = [
+        {"test_id": test_id, "name": function}
+        for function, test_id in CHECK_TEST_IDS.items()
+        if needle in test_id.lower() or needle in function.lower()
+    ]
+    return {
+        "query": q,
+        "hosts": hosts,
+        "reports": reports,
+        "checks": checks[:limit],
+    }
 
 
 @app.post(

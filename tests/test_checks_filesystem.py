@@ -253,6 +253,30 @@ class TestCheckMountOptionsSecurity:
         assert result.status == "pass"
         assert "appropriate security options" in result.details.lower()
 
+    @pytest.mark.parametrize(
+        ("mount_line", "expected_status", "expected_detail"),
+        [
+            (
+                "/dev/sda3 on /var/tmp type ext4 (rw,noexec,nodev,nosuid)",
+                "pass",
+                "appropriate security options",
+            ),
+            (
+                "/dev/sda3 on /var/tmp type ext4 (rw,nodev,nosuid)",
+                "warn",
+                "/var/tmp mounted without noexec",
+            ),
+        ],
+    )
+    def test_vartmp_noexec_branch(self, mount_line, expected_status, expected_detail):
+        """/var/tmp is only flagged when it lacks noexec."""
+        ssh = mock_ssh_exec([(0, mount_line, "")])
+
+        result = check_mount_options_security(ssh)
+
+        assert result.status == expected_status
+        assert expected_detail in result.details
+
 
 class TestCheckTmpNoexec:
     """Test check_tmp_noexec function (FS-3011)."""
@@ -412,6 +436,29 @@ class TestCheckVarPermissions:
 
         assert result.status == "pass"
         assert "secure" in result.details.lower()
+
+    @pytest.mark.parametrize(
+        ("ls_output", "expected_status"),
+        [
+            (
+                "malformed line\n"
+                "drwxr-xr-x 14 root root 4096 Jan  1 12:00 /var\n"
+                "drwxr-xr-x  8 root root 4096 Jan  1 12:00 /var/log",
+                "pass",
+            ),
+            (
+                "too-short\ndrwxrwxrwx  8 root root 4096 Jan  1 12:00 /var/log",
+                "warn",
+            ),
+        ],
+    )
+    def test_var_permissions_skips_malformed_lines(self, ls_output, expected_status):
+        """Short ls lines are ignored without hiding real permission issues."""
+        ssh = mock_ssh_exec([(0, ls_output, "")])
+
+        result = check_var_permissions(ssh)
+
+        assert result.status == expected_status
 
 
 class TestCheckFilesystemIntegrityTools:
