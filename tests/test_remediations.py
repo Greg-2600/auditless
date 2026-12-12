@@ -1,9 +1,19 @@
 """Tests for the remediation catalog, propose/approve flow, and apply."""
 
+import os
+import subprocess
+
 import pytest
 
 from auditless.client import ApiError
-from auditless.remediations import REMEDIATIONS, Remediation, propose_for_report
+from auditless.remediations import (
+    PREFLIGHT_DISK,
+    PREFLIGHT_SSHD_SYNTAX,
+    REMEDIATIONS,
+    Remediation,
+    dangerous_commands,
+    propose_for_report,
+)
 
 SENTINEL = "apply-pw-SENTINEL"
 
@@ -30,6 +40,56 @@ def test_catalog_has_five_safe_starting_fixes():
     assert {r.risk for r in REMEDIATIONS} <= {"safe", "service"}
     assert all(r.script and r.preconditions for r in REMEDIATIONS)
     assert all(r.id and r.title for r in REMEDIATIONS)
+
+
+def test_catalog_declares_read_only_preflight_checks():
+    """Every fix has a disk go/no-go; service fixes validate sshd first."""
+    for entry in REMEDIATIONS:
+        assert PREFLIGHT_DISK in entry.preflight, entry.id
+        assert not dangerous_commands(entry.preflight), entry.id
+    service = [entry for entry in REMEDIATIONS if entry.risk == "service"]
+    assert service
+    for entry in service:
+        assert PREFLIGHT_SSHD_SYNTAX in entry.preflight, entry.id
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting")
+def test_disk_preflight_passes_fourth_column_through_nested_shell(tmp_path):
+    """The disk probe survives the ``sudo -S sh -c`` layer.
+
+    Regression: the awk program is double-quoted inside the sudo command,
+    so an unescaped ``$4`` was expanded by the inner shell to an empty
+    positional parameter and busybox awk aborted before checking the disk.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "sudo").write_text(
+        '#!/bin/sh\n[ "$1" = "-S" ] && shift\nexec "$@"\n', encoding="utf-8"
+    )
+    (bindir / "df").write_text(
+        "#!/bin/sh\n"
+        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+        'echo "overlay 1000 1 ${FAKE_AVAILABLE_KB} 10% /"\n',
+        encoding="utf-8",
+    )
+    for name in ("sudo", "df"):
+        (bindir / name).chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+    }
+
+    env["FAKE_AVAILABLE_KB"] = str(60 * 1024)
+    enough = subprocess.run(
+        ["sh", "-c", PREFLIGHT_DISK], env=env, capture_output=True, timeout=10
+    )
+    assert enough.returncode == 0, enough.stderr
+
+    env["FAKE_AVAILABLE_KB"] = "1024"
+    too_little = subprocess.run(
+        ["sh", "-c", PREFLIGHT_DISK], env=env, capture_output=True, timeout=10
+    )
+    assert too_little.returncode == 1, too_little.stderr
 
 
 def test_catalog_conforms_to_authoring_guide():
@@ -179,6 +239,8 @@ def test_catalog_endpoint_lists_scripts(client):
     by_id = {c["id"]: c for c in catalog}
     assert "sshd -t" in " ".join(by_id["ssh-password-auth"]["script"])
     assert by_id["ssh-password-auth"]["services"] == ["sshd", "ssh"]
+    assert PREFLIGHT_SSHD_SYNTAX in by_id["ssh-password-auth"]["preflight"]
+    assert PREFLIGHT_DISK in by_id["usb-storage"]["preflight"]
 
 
 def test_propose_and_apply_flow(client, monkeypatch):
@@ -240,7 +302,8 @@ def test_propose_and_apply_flow(client, monkeypatch):
     monkeypatch.setattr("auditless.checks._run", fake_run)
     monkeypatch.setattr(dash, "run_scan", fake_scan)
     result = client.apply_remediation(usb["proposal_id"], host["id"], password=SENTINEL)
-    assert commands == usb["script"]
+    assert commands == usb["preflight"] + usb["script"]
+    assert [row["command"] for row in result["preflight"]] == usb["preflight"]
     assert result["results"][0]["exit_code"] == 0
     assert result["verification_job_id"]
     client.wait_for(result["verification_job_id"])
@@ -269,6 +332,56 @@ def test_propose_and_apply_flow(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.apply_remediation("missing", host["id"], password="x")
     assert exc_info.value.status == 404
+
+
+def test_apply_aborts_when_preflight_fails(client, monkeypatch):
+    """A failing preflight (for example a full disk) runs no fix commands."""
+    import auditless.dashboard as dash
+
+    report = _report(("USB-1000", "USB storage", "warn"))
+    stored_id = "remediation-preflight-r1"
+    dash.get_store().save_report(
+        stored_id, "h", "u", "done", report, None, None, 1.0, 2.0
+    )
+    proposal = client.propose_remediations(stored_id)[0]
+    host = client.create_host("preflight-target", "10.9.9.7", "root", auth="password")
+    commands = []
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_run(ssh, command, password="", **kwargs):
+        assert kwargs.get("use_cache") is False
+        commands.append(command)
+        if command in proposal["preflight"]:
+            return 1, "", "not enough free space"
+        return 0, "ok", ""
+
+    def fail_scan(_params):
+        raise AssertionError("verification scan must not start")
+
+    monkeypatch.setattr("auditless.ssh_client.SSHSession", FakeSession)
+    monkeypatch.setattr("auditless.checks._run", fake_run)
+    monkeypatch.setattr(dash, "run_scan", fail_scan)
+    with pytest.raises(ApiError) as exc_info:
+        client.apply_remediation(proposal["proposal_id"], host["id"], password=SENTINEL)
+    assert exc_info.value.status == 409
+    assert "preflight failed" in exc_info.value.body
+    assert commands == [proposal["preflight"][0]]
+
+    events = [
+        (row["action"], row["target_id"])
+        for row in dash.get_store().list_audit(limit=50)
+    ]
+    assert ("remediation.preflight_failed", proposal["proposal_id"]) in events
+    assert ("remediation.verify", proposal["proposal_id"]) not in events
 
 
 def test_apply_needs_credential_for_password_host(client):

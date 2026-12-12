@@ -18,6 +18,11 @@ every apply is followed by an automatic verification rescan.
    ends with a config test (`sshd -t`). Prefer `systemctl reload <svc>`,
    fall back to `service <svc> reload` or `kill -HUP`, and never restart.
    Declare every touched service in `services`; safe fixes leave it empty.
+   Add read-only `preflight` probes that run before the script: disk space
+   is mandatory, and service fixes also check the binary exists and the
+   current config passes `sshd -t`. A sudoers edit would add a
+   `visudo -cf <file>` probe instead. A non-zero probe aborts the apply
+   with `409` before any fix command runs (the shell export stops too).
 4. **Narrow matching.** `test_ids` + `match_item` must select exactly the
    finding the script fixes — never a sibling finding under a shared ID.
 5. **Honest risk.** `safe` = file writes with no service impact.
@@ -53,6 +58,11 @@ Remediation(
         "sudo cp -n /etc/ssh/sshd_config /etc/ssh/sshd_config.auditless.bak",
         "...",
     ],
+    preflight=[                     # read-only go/no-go probes (disk mandatory)
+        PREFLIGHT_DISK,
+        PREFLIGHT_SSHD_BINARY,
+        PREFLIGHT_SSHD_SYNTAX,
+    ],
 )
 ```
 
@@ -60,9 +70,13 @@ Remediation(
 
 - [ ] Entry has `risk`, an `idempotence` proof, and a `test_ids` + `match_item`
       verify mapping (enforced by `test_catalog_conforms_to_authoring_guide`).
-- [ ] Dry-run (`GET /api/remediations`, propose endpoint) shows the script.
-- [ ] Unit test: propose matches the finding; apply executes lines in
-      order with `use_cache=False` (see `tests/test_remediations.py`).
+- [ ] `preflight` is read-only, includes `PREFLIGHT_DISK`, and service fixes
+      also validate the current config before touching it.
+- [ ] Dry-run (`GET /api/remediations`, propose endpoint) shows the script
+      and preflight probes.
+- [ ] Unit test: propose matches the finding; preflight failures abort; apply
+      executes lines in order with `use_cache=False` (see
+      `tests/test_remediations.py`).
 - [ ] Live-fire: apply against the throwaway SSH target, rescan, and
       show the finding flip warn/fail → pass.
 - [ ] `services` lists every touched service; reloads prefer systemctl and

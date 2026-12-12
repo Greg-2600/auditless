@@ -3263,6 +3263,7 @@ def api_remediation_catalog() -> list[dict]:
             "services": list(r.services),
             "test_ids": r.test_ids,
             "script": list(r.script),
+            "preflight": list(r.preflight),
             "dangerous_patterns": r.dangerous_patterns,
             "requires_confirmation": r.requires_confirmation,
         }
@@ -3366,7 +3367,9 @@ def api_apply_remediation(
         proposal["remediation_id"],
     )
     password = run_params.get("password", "")
+    preflight_results = []
     results = []
+    failed_preflight = ""
     try:
         with SSHSession(
             hostname=base["hostname"],
@@ -3377,9 +3380,9 @@ def api_apply_remediation(
             key_path=base.get("key_path") or None,
         ) as ssh:
             reset_command_cache()
-            for line in proposal["script"]:
+            for line in proposal.get("preflight", []):
                 code, out, err = _run(ssh, line, password, use_cache=False)
-                results.append(
+                preflight_results.append(
                     {
                         "command": line,
                         "exit_code": code,
@@ -3387,8 +3390,39 @@ def api_apply_remediation(
                         "stderr": err[-500:],
                     }
                 )
+                if code != 0:
+                    failed_preflight = line
+                    break
+            if not failed_preflight:
+                for line in proposal["script"]:
+                    code, out, err = _run(ssh, line, password, use_cache=False)
+                    results.append(
+                        {
+                            "command": line,
+                            "exit_code": code,
+                            "stdout": out[-500:],
+                            "stderr": err[-500:],
+                        }
+                    )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"apply failed: {exc}") from exc
+
+    if failed_preflight:
+        _audit(
+            actor,
+            "remediation.preflight_failed",
+            "remediation",
+            proposal_id,
+            proposal["remediation_id"],
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "preflight failed; no fix commands were run",
+                "command": failed_preflight,
+                "results": preflight_results,
+            },
+        )
 
     # The fix may restart services (sshd); drop pooled sessions so the
     # verification rescan redials instead of racing a dying connection.
@@ -3414,7 +3448,11 @@ def api_apply_remediation(
     )
     worker.daemon = True
     worker.start()
-    return {"results": results, "verification_job_id": job.id}
+    return {
+        "preflight": preflight_results,
+        "results": results,
+        "verification_job_id": job.id,
+    }
 
 
 class FleetScanRequest(BaseModel):

@@ -529,8 +529,12 @@ curl -X POST http://127.0.0.1:8080/api/remediations/<proposal>/apply \
 
 The UI "fix" link on any saved report shows proposals with risk badges
 (`safe` = file writes; `service` = touches sshd + reload) and an
-Approve & apply button with live results. Operators add fixes by
-appending a `Remediation` entry (see `docs/REMEDIATION_AUTHORING.md`).
+Approve & apply button with live results. Before any fix command runs,
+read-only preflight probes check free disk space (50 MB minimum) and,
+for service fixes, that `sshd` exists and its current config passes
+`sshd -t`; a failed probe returns `409` and leaves the host untouched.
+Operators add fixes by appending a `Remediation` entry (see
+`docs/REMEDIATION_AUTHORING.md`).
 
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
@@ -548,8 +552,9 @@ auditless fix export --id ssh-password-auth --id usb-storage --output fixes.sh
 sudo sh fixes.sh
 ```
 
-Exported lines keep their own `sudo -S` prefix, so ordering, validation
-and reload behaviour match an approved apply.
+Exported lines keep their own `sudo -S` prefix, and each section runs the
+same preflight probes with a fail-fast guard, so ordering, validation and
+reload behaviour match an approved apply.
 
 ### Unattended schedules, trends & drift alerts
 
