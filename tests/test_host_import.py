@@ -10,6 +10,7 @@ from auditless import dashboard
 from auditless.host_import import (
     MAX_IMPORT_CHARS,
     MAX_IMPORT_ROWS,
+    export_record,
     parse_inventory,
     plan_import,
     render_csv,
@@ -426,3 +427,106 @@ def test_client_import_and_export_requests(monkeypatch) -> None:
     assert exported == "name,hostname\n"
     assert seen["method"] == "GET"
     assert seen["url"] == "http://example.test/api/hosts/export?format=csv"
+
+
+@pytest.mark.parametrize(
+    ("fmt", "text"),
+    [
+        ("json", ""),
+        ("json", "[]"),
+        ("csv", ""),
+        ("csv", " \n"),
+    ],
+)
+def test_empty_inventory_documents_are_rejected(fmt: str, text: str) -> None:
+    with pytest.raises(ValueError, match="no host rows"):
+        parse_inventory(fmt, text=text)
+
+
+@pytest.mark.parametrize("payload", ["42", '"hosts"', "{}", '{"hosts": 42}'])
+def test_json_inventory_requires_list_shape(payload: str) -> None:
+    with pytest.raises(ValueError, match="list of hosts"):
+        parse_inventory("json", text=payload)
+
+
+def test_empty_hosts_list_is_rejected() -> None:
+    with pytest.raises(ValueError, match="no host rows"):
+        parse_inventory("json", hosts=[])
+
+
+def test_csv_skips_blank_rows_and_keeps_row_numbers() -> None:
+    rows, issues = parse_inventory(
+        "csv", "name,hostname,username\n,,\nweb,192.0.2.1,root\n"
+    )
+    assert issues == []
+    assert [(row.row, row.hostname) for row in rows] == [(3, "192.0.2.1")]
+
+
+@pytest.mark.parametrize(
+    ("port", "expected"),
+    [("  ", 22), (" 2222 ", 2222), (1, 1), (65535, 65535)],
+)
+def test_port_accepts_integer_strings_and_blank_defaults(
+    port: object, expected: int
+) -> None:
+    rows, issues = parse_inventory(
+        "json",
+        hosts=[{"name": "a", "hostname": "h", "username": "u", "port": port}],
+    )
+    assert issues == []
+    assert rows[0].port == expected
+
+
+@pytest.mark.parametrize("value", [True, 1.5, [], {}])
+def test_auth_rejects_non_text_values(value: object) -> None:
+    rows, issues = parse_inventory(
+        "json",
+        hosts=[
+            {
+                "name": "a",
+                "hostname": "h",
+                "username": "u",
+                "auth": value,
+                "jump_auth": value,
+            }
+        ],
+    )
+    assert rows == []
+    assert issues[0].detail == "auth must be text; jump auth must be text"
+
+
+@pytest.mark.parametrize("secret", [123, 1.5, ["x"]])
+def test_non_text_secret_columns_are_still_rejected(secret: object) -> None:
+    rows, issues = parse_inventory(
+        "json",
+        hosts=[{"name": "a", "hostname": "h", "username": "u", "token": secret}],
+    )
+    assert rows == []
+    assert "not imported" in issues[0].detail
+
+
+def test_non_string_keys_are_ignored() -> None:
+    rows, issues = parse_inventory(
+        "json",
+        hosts=[{1: "ignored", "name": "a", "hostname": "h", "username": "u"}],
+    )
+    assert issues == []
+    assert rows[0].name == "a"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2222", 2222),
+        (" 2222 ", 2222),
+        ("not-a-port", 22),
+        ("", 22),
+        (True, 22),
+        (None, 22),
+        (1.5, 22),
+    ],
+)
+def test_export_port_normalizes_values(value: object, expected: int) -> None:
+    record = export_record({"port": value, "jump_port": value})
+    assert record["port"] == expected
+    assert record["jump_port"] == expected
