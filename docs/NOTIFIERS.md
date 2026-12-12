@@ -8,10 +8,13 @@ need no new configuration.
 
 | Receiver | URL pattern | Envelope |
 | --- | --- | --- |
-| Slack incoming webhook | `https://hooks.slack.com/services/...` | `{"text": "..."}` |
-| Microsoft Teams | `https://<tenant>.webhook.office.com/...` or `https://outlook.office.com/webhook/...` | MessageCard |
-| PagerDuty Events API v2 | `https://events.pagerduty.com/v2/enqueue?routing_key=...` | trigger event |
+| Slack incoming webhook | `hooks.slack.com/services/...` | `{"text": ...}` |
+| Microsoft Teams | `*.webhook.office.com` | MessageCard |
+| PagerDuty Events API v2 | `events.pagerduty.com/v2` | trigger |
 | Anything else | any other URL | raw Auditless JSON |
+
+Teams webhooks on `outlook.office.com` are detected too. PagerDuty URLs
+must carry a `routing_key` query parameter; see below.
 
 ## Slack
 
