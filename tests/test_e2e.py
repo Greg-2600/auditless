@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -105,11 +106,252 @@ def docker_available() -> bool:
     return proc.returncode == 0
 
 
-def free_port() -> int:
-    """Ephemeral loopback port for publishing container services."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def reserve_ports(count: int) -> list[int]:
+    """Reserve ``count`` distinct loopback ports, then release them.
+
+    The sockets stay open together so the kernel cannot hand the same
+    ephemeral port out twice. Callers still have to retry ``docker run``:
+    the ports are free again before Docker binds them.
+    """
+    sockets: list[socket.socket] = []
+    try:
+        for _ in range(count):
+            sock = socket.socket()
+            sock.bind(("127.0.0.1", 0))
+            sockets.append(sock)
+        return [int(sock.getsockname()[1]) for sock in sockets]
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def port_already_allocated(exc: BaseException) -> bool:
+    """True when Docker lost the race for a host port we just released."""
+    if not isinstance(exc, subprocess.CalledProcessError):
+        return False
+    text = f"{exc.stderr or ''}\n{exc.stdout or ''}".lower()
+    return "address already in use" in text or "port is already allocated" in text
+
+
+def parse_published_port(text: str) -> int:
+    """Parse ``docker port`` output into the host port Docker actually bound.
+
+    Loopback wins when Docker prints more than one address. An explicit
+    ``-p 127.0.0.1:PORT:PORT`` mapping is what survives ``docker restart``;
+    an ephemeral ``-p 127.0.0.1::PORT`` publish is renumbered on restart
+    and every later client keeps talking to the dead port.
+    """
+    bindings: list[tuple[str, int]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        host, separator, port = line.rpartition(":")
+        if separator and port.isdigit():
+            bindings.append((host, int(port)))
+    if not bindings:
+        raise AssertionError(f"docker port returned no binding: {text!r}")
+    for host, port in bindings:
+        if host.startswith("127.0.0.1"):
+            return port
+    return bindings[0][1]
+
+
+def published_port(container: str, private: int) -> int:
+    """Host port Docker published for ``private`` on ``container``."""
+    proc = docker("port", container, str(private))
+    return parse_published_port(proc.stdout)
+
+
+def run_published(private: int, *run_args: str) -> int:
+    """Start a container with a host port that ``docker restart`` keeps.
+
+    An ephemeral publish (``-p 127.0.0.1::PORT``) is renumbered on restart,
+    so clients that saved the old port get connection refused. The host
+    port is reserved and passed explicitly, and a stolen port is retried.
+    """
+    name = run_args[run_args.index("--name") + 1]
+    last: BaseException | None = None
+    for attempt in range(5):
+        host_port = reserve_ports(1)[0]
+        try:
+            docker("run", "-p", f"127.0.0.1:{host_port}:{private}", *run_args)
+        except subprocess.CalledProcessError as exc:
+            last = exc
+            if attempt == 4 or not port_already_allocated(exc):
+                raise
+            continue
+        mapped = published_port(name, private)
+        if mapped != host_port:
+            raise AssertionError(f"docker published {mapped}, not {host_port}")
+        return host_port
+    assert last is not None
+    raise last
+
+
+def _assign_run_names() -> None:
+    """Give this run its own containers, networks, and volume.
+
+    Fixed names collide with a leftover stack from a killed run and with
+    a second pytest process. A suffix keeps those fixtures from sharing
+    a bridge, a published port, or the SQLite volume.
+    """
+    global NETWORK, SSH_NAME, APP_NAME, HOOK_NAME, ISO_NETWORK, ISO_TARGET, VOLUME
+    suffix = uuid.uuid4().hex[:8]
+    NETWORK = f"auditless-e2e-net-{suffix}"
+    SSH_NAME = f"auditless-e2e-ssh-{suffix}"
+    APP_NAME = f"auditless-e2e-app-{suffix}"
+    HOOK_NAME = f"auditless-e2e-hook-{suffix}"
+    ISO_NETWORK = f"auditless-e2e-iso-{suffix}"
+    ISO_TARGET = f"auditless-e2e-target-{suffix}"
+    VOLUME = f"auditless-e2e-data-{suffix}"
+
+
+def _container_listens(name: str, port: int) -> bool:
+    """True when ``name`` has ``port`` in the TCP LISTEN state."""
+    proc = docker(
+        "exec",
+        name,
+        "sh",
+        "-c",
+        "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null",
+        check=False,
+    )
+    needle = f":{port:04X}"
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        # local_address is field 1 (``0100007F:08AE``); state 0A is LISTEN.
+        if (
+            len(fields) >= 4
+            and fields[1].upper().endswith(needle)
+            and fields[3] == "0A"
+        ):
+            return True
+    return False
+
+
+def wait_for_container_listen(name: str, port: int, deadline: float = 120) -> None:
+    """Poll until a container is listening, instead of sleeping a fixed time."""
+    end = time.time() + deadline
+    while time.time() < end:
+        if _container_listens(name, port):
+            return
+        time.sleep(1)
+    raise AssertionError(f"{name} never listened on {port}")
+
+
+_FORWARD_SCRIPT = """
+cfg=/config/sshd/sshd_config
+if grep -q '^AllowTcpForwarding' "$cfg"; then
+  sed -i 's/^AllowTcpForwarding.*/AllowTcpForwarding yes/' "$cfg"
+else
+  echo 'AllowTcpForwarding yes' >> "$cfg"
+fi
+grep -q '^AllowTcpForwarding yes' "$cfg"
+pid=$(pgrep -f 'sshd.pam.*listener' | head -1)
+test -n "$pid"
+kill -HUP "$pid"
+"""
+
+
+def enable_tcp_forwarding() -> None:
+    """Turn on AllowTcpForwarding and reload sshd, retrying early boot.
+
+    The lab image writes sshd_config and forks the listener after the
+    container is already "up". A single sed/HUP there races that startup
+    and fails the whole module before any test runs.
+    """
+    end = time.time() + 60
+    last = ""
+    while time.time() < end:
+        proc = docker(
+            "exec",
+            "-u",
+            "root",
+            SSH_NAME,
+            "sh",
+            "-c",
+            _FORWARD_SCRIPT,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return
+        last = (proc.stderr or proc.stdout)[-300:]
+        time.sleep(1)
+    raise AssertionError(f"could not enable TCP forwarding: {last}")
+
+
+def wait_for_hook(deadline: float = 90) -> None:
+    """Wait until the webhook container accepts TCP from the app network.
+
+    ``docker run -d`` returns when the process starts, not when it listens.
+    A scan that finishes in that window posts into a refused connection
+    and the delivery is gone.
+    """
+    script = (
+        "import socket,sys\n"
+        "try:\n"
+        f"    s=socket.create_connection(({HOOK_NAME!r},8080),2)\n"
+        "    s.close()\n"
+        "except Exception as exc:\n"
+        "    sys.stderr.write(str(exc))\n"
+        "    sys.exit(1)\n"
+    )
+    end = time.time() + deadline
+    last = ""
+    while time.time() < end:
+        proc = docker("exec", APP_NAME, "python", "-c", script, check=False, timeout=15)
+        if proc.returncode == 0:
+            return
+        last = (proc.stderr or proc.stdout)[-300:]
+        time.sleep(1)
+    raise AssertionError(f"hook server never accepted connections: {last}")
+
+
+DESTRUCTIVE_E2E_TEST = "test_detection_accuracy_weakened_target"
+
+
+def _is_e2e_item(item: object) -> bool:
+    path = getattr(item, "path", None)
+    if getattr(path, "name", "") == "test_e2e.py":
+        return True
+    module = getattr(item, "module", None)
+    return getattr(module, "__name__", "") in {"test_e2e", "tests.test_e2e"}
+
+
+def order_e2e_items(items: list) -> None:
+    """Run the shared-target mutation test after the other e2e tests.
+
+    Pytest's default is definition order, which is not a contract: a
+    random-order plugin or an explicit node list can put the test that
+    plants root, SUID, and miner artifacts ahead of scans that expect a
+    clean host. The move stays inside the contiguous e2e block so the
+    module fixture is not held open across unrelated tests.
+    """
+    positions = [index for index, item in enumerate(items) if _is_e2e_item(item)]
+    if len(positions) < 2:
+        return
+    start, end = positions[0], positions[-1]
+    block = items[start : end + 1]
+    if any(not _is_e2e_item(item) for item in block):
+        return
+    destructive = [item for item in block if item.name == DESTRUCTIVE_E2E_TEST]
+    rest = [item for item in block if item.name != DESTRUCTIVE_E2E_TEST]
+    items[start : end + 1] = rest + destructive
+
+
+def scored_trend(rows: list[dict]) -> list[dict]:
+    """Completed trend points that carry a hardening index.
+
+    A failed scheduled scan is stored with status ``error`` and a null
+    index. That row is a real history point, not a missing score, so
+    callers asserting on scores have to select the done rows.
+    """
+    return [
+        row
+        for row in rows
+        if row.get("status") == "done" and row.get("hardening_index") is not None
+    ]
 
 
 def wait_for_ssh(
@@ -147,18 +389,28 @@ def keyscan_app_host() -> None:
     """Trust the lab sshd inside the app container (strict is default-on).
 
     Idempotent: clears then re-adds the entry, so it is safe to call
-    again after a container restart wipes ~/.ssh/known_hosts.
+    again after a container restart wipes ~/.ssh/known_hosts. ssh-keyscan
+    often returns before sshd will answer on the docker bridge, so this
+    retries until ``known_hosts`` actually contains the lab host.
     """
-    docker(
-        "exec",
-        APP_NAME,
-        "sh",
-        "-c",
+    # Port 2222 is stored as ``[host]:2222``. Overwrite the file each try so a
+    # partial keyscan cannot satisfy the grep, and so a restart's empty
+    # known_hosts is replaced rather than appended to.
+    script = (
         "mkdir -p ~/.ssh && chmod 700 ~/.ssh"
-        " && ssh-keygen -R auditless-e2e-ssh 2>/dev/null || true"
-        " && ssh-keyscan -p 2222 auditless-e2e-ssh >> ~/.ssh/known_hosts"
-        " && chmod 600 ~/.ssh/known_hosts",
+        f" && ssh-keyscan -p 2222 {SSH_NAME} > ~/.ssh/known_hosts"
+        " && chmod 600 ~/.ssh/known_hosts"
+        f" && grep -q {SSH_NAME} ~/.ssh/known_hosts"
     )
+    end = time.time() + 60
+    last = ""
+    while time.time() < end:
+        proc = docker("exec", APP_NAME, "sh", "-c", script, check=False)
+        if proc.returncode == 0:
+            return
+        last = (proc.stderr or proc.stdout)[-300:]
+        time.sleep(1)
+    raise AssertionError(f"app container never trusted {SSH_NAME}: {last}")
 
 
 @pytest.fixture(scope="module")
@@ -190,21 +442,17 @@ def stack(tmp_path_factory):
     private_key = key_path.read_text()
     public_key = (workdir / "e2e_ed25519.pub").read_text().strip()
 
-    ssh_port = free_port()
-    app_port = free_port()
-
+    _assign_run_names()
     docker("network", "create", NETWORK, check=False)
     try:
         docker_pull(SSH_IMAGE)
-        docker(
-            "run",
+        ssh_port = run_published(
+            2222,
             "-d",
             "--name",
             SSH_NAME,
             "--network",
             NETWORK,
-            "-p",
-            f"127.0.0.1:{ssh_port}:2222",
             "-e",
             "USER_NAME=tester",
             "-e",
@@ -221,15 +469,13 @@ def stack(tmp_path_factory):
 
         docker("build", "-t", "auditless:e2e", str(REPO_ROOT))
         docker("volume", "create", VOLUME, check=False)
-        docker(
-            "run",
+        app_port = run_published(
+            8080,
             "-d",
             "--name",
             APP_NAME,
             "--network",
             NETWORK,
-            "-p",
-            f"127.0.0.1:{app_port}:8080",
             "-e",
             "PYTHONUNBUFFERED=1",
             "-e",
@@ -258,6 +504,7 @@ def stack(tmp_path_factory):
         # inside the app container before any scan runs.
         keyscan_app_host()
 
+        docker_pull("python:3.14-slim")
         docker(
             "run",
             "-d",
@@ -270,6 +517,7 @@ def stack(tmp_path_factory):
             "-c",
             HOOK_SERVER,
         )
+        wait_for_hook()
         # Isolated target: no published ports, reachable only via the
         # gateway container (attached to both networks below).
         docker("network", "create", ISO_NETWORK, check=False)
@@ -290,19 +538,10 @@ def stack(tmp_path_factory):
             f"PUBLIC_KEY={public_key}",
             SSH_IMAGE,
         )
+        wait_for_container_listen(ISO_TARGET, 2222)
         docker("network", "connect", ISO_NETWORK, SSH_NAME)
         # Real bastions need AllowTcpForwarding; the lab image ships it off.
-        docker(
-            "exec",
-            "-u",
-            "root",
-            SSH_NAME,
-            "sh",
-            "-c",
-            "sed -i 's/^AllowTcpForwarding.*/AllowTcpForwarding yes/'"
-            " /config/sshd/sshd_config"
-            " && kill -HUP $(pgrep -f 'sshd.pam.*listener' | head -1)",
-        )
+        enable_tcp_forwarding()
 
         yield {
             "api": api,
@@ -391,6 +630,68 @@ def start_scan_and_wait(
     assert last is not None
     assert last["status"] == "done", last.get("error")
     return last
+
+
+def wait_for_scored_scheduled(
+    api: ApiClient,
+    host_id: str,
+    baseline_id: str,
+    deadline: float = 300,
+) -> str:
+    """Poll until a scheduled run is stored done and scored.
+
+    Status ``done`` alone is not enough: a transient SSH failure on an
+    earlier cron tick is stored as ``error`` with a null hardening index,
+    and a later tick can still succeed. Returning the first scored id
+    lets the caller stop the schedule before another tick lands.
+    """
+    end = time.time() + deadline
+    while time.time() < end:
+        rows = api.list_reports(host_id=host_id)
+        extra = [
+            row
+            for row in rows
+            if row["id"] != baseline_id
+            and row.get("status") == "done"
+            and row.get("hardening_index") is not None
+        ]
+        if extra:
+            return str(extra[0]["id"])
+        time.sleep(2)
+    raise AssertionError("no scored scheduled run accumulated")
+
+
+def wait_for_webhook(host_id: str, deadline: float = 60) -> dict:
+    """Poll hook logs until this host's scan.completed delivery arrives.
+
+    The report row is persisted before the webhook POST, so reading the
+    logs once at the moment the row appears races the delivery.
+    """
+    end = time.time() + deadline
+    while time.time() < end:
+        logs = docker("logs", HOOK_NAME, check=False).stdout
+        for line in logs.splitlines():
+            if "HOOKPOST:" not in line:
+                continue
+            try:
+                payload = json.loads(line.split("HOOKPOST:", 1)[1])
+            except json.JSONDecodeError:
+                continue
+            if (
+                payload.get("event") == "scan.completed"
+                and payload.get("host_id") == host_id
+            ):
+                return payload
+        time.sleep(1)
+    raise AssertionError("no webhook deliveries captured")
+
+
+def _delete_schedule(api: ApiClient, schedule_id: str) -> None:
+    """Best-effort schedule removal so a cron cannot outlive its test."""
+    try:
+        api.delete_schedule(schedule_id)
+    except Exception:
+        pass
 
 
 def test_cli_text_scan(stack):
@@ -552,12 +853,25 @@ def test_api_password_scan_persisted(stack):
     )
     assert job["status"] in ("queued", "running", "done")
     done = api.wait_for(job["id"], deadline=420, interval=2.0)
+    # The first attempt can lose the session the same way a one-shot CLI
+    # scan does. Retry only that transport failure; a real scan error stays.
+    if done["status"] != "done" and any(
+        hint in (done.get("error") or "") for hint in _CLI_TRANSIENT_SSH_ERRORS
+    ):
+        done = start_scan_and_wait(
+            api,
+            hostname=SSH_NAME,
+            username="tester",
+            password=E2E_PASSWORD,
+            port=2222,
+            interval=2.0,
+        )
     assert done["status"] == "done", done.get("error")
     assert done["report"]["summary"]["hardening_index"] is not None
     assert E2E_PASSWORD not in json.dumps(done)
     stored = api.list_reports()
-    assert any(r["id"] == job["id"] for r in stored)
-    full = api.get_stored_report(job["id"])
+    assert any(r["id"] == done["id"] for r in stored)
+    full = api.get_stored_report(done["id"])
     assert full["report"]["summary"]["total_checks"] > 50
 
 
@@ -576,19 +890,30 @@ def test_remediation_flips_finding_live(stack):
     api = stack["api"]
     host = api.create_host("e2e-remediate", SSH_NAME, "tester", port=2222, auth="key")
     api.put_host_key(host["id"], stack["private_key"])
-    first = start_scan_and_wait(api, host_id=host["id"])
-    before = [c for c in first["report"]["checks"] if c["test_id"] == "SHLL-6202"]
-    assert before and before[0]["status"] in ("warn", "fail")
-    proposals = api.propose_remediations(first["id"])
-    shell = next(p for p in proposals if p["remediation_id"] == "shell-timeout")
-    applied = api.apply_remediation(
-        shell["proposal_id"], host["id"], password=E2E_PASSWORD
-    )
-    assert all(s["exit_code"] == 0 for s in applied["results"])
-    verify = api.wait_for(applied["verification_job_id"], deadline=420, interval=5.0)
-    assert verify["status"] == "done"
-    after = [c for c in verify["report"]["checks"] if c["test_id"] == "SHLL-6202"]
-    assert after and after[0]["status"] == "pass"
+    try:
+        first = start_scan_and_wait(api, host_id=host["id"])
+        before = [c for c in first["report"]["checks"] if c["test_id"] == "SHLL-6202"]
+        assert before and before[0]["status"] in ("warn", "fail")
+        proposals = api.propose_remediations(first["id"])
+        shell = next(p for p in proposals if p["remediation_id"] == "shell-timeout")
+        applied = api.apply_remediation(
+            shell["proposal_id"], host["id"], password=E2E_PASSWORD
+        )
+        assert all(s["exit_code"] == 0 for s in applied["results"])
+        verify = api.wait_for(
+            applied["verification_job_id"], deadline=420, interval=5.0
+        )
+        if verify["status"] != "done" and any(
+            hint in (verify.get("error") or "") for hint in _CLI_TRANSIENT_SSH_ERRORS
+        ):
+            verify = start_scan_and_wait(api, host_id=host["id"], interval=5.0)
+        assert verify["status"] == "done"
+        after = [c for c in verify["report"]["checks"] if c["test_id"] == "SHLL-6202"]
+        assert after and after[0]["status"] == "pass"
+    finally:
+        # The fix appends TMOUT to the shared image. Later scans, including
+        # the accuracy baseline, must see the original profile.
+        _revert_shell_timeout()
 
 
 def test_api_diff_and_report_formats(stack):
@@ -677,10 +1002,17 @@ def test_livefire_scheduled_range(stack):
     Mirrors the manual live-fire sessions: a saved key host scanned on a
     cron schedule, webhook deliveries captured from the hook container's
     logs, trend growth, and diffing across real accumulated reports.
+
+    The baseline scan finishes before the schedule exists, so the cron
+    cannot overlap it and burn an SSH session. The schedule is deleted as
+    soon as one scored run is stored, so later tests do not share the
+    target with a still-firing cron.
     """
     api = stack["api"]
     host = api.create_host("e2e-livefire", SSH_NAME, "tester", port=2222, auth="key")
     api.put_host_key(host["id"], stack["private_key"])
+    first = start_scan_and_wait(api, host_id=host["id"])
+    assert first["status"] == "done"
     sched = api.create_schedule(
         host["id"],
         "e2e-minutely",
@@ -689,37 +1021,35 @@ def test_livefire_scheduled_range(stack):
         notify_on="always",
     )
     assert sched["next_run"] is not None
+    schedule_id: str | None = sched["id"]
+    try:
+        scheduled_id = wait_for_scored_scheduled(api, host["id"], first["id"])
+        _delete_schedule(api, schedule_id)
+        schedule_id = None
 
-    # Baseline manual scan, then wait for at least one scheduled run.
-    first = start_scan_and_wait(api, host_id=host["id"])
-    assert first["status"] == "done"
-    scheduled_id = None
-    end = time.time() + 300
-    while time.time() < end:
-        rows = api.list_reports(host_id=host["id"])
-        done = [r for r in rows if r["status"] == "done" and r["id"] != first["id"]]
-        if done:
-            scheduled_id = done[0]["id"]
-            break
-        time.sleep(10)
-    assert scheduled_id is not None, "no scheduled run accumulated"
+        trend = api.host_trend(host["id"])
+        scored = scored_trend(trend)
+        assert len(scored) >= 2, trend
+        assert any(row["report_id"] == first["id"] for row in scored)
+        assert any(row["report_id"] == scheduled_id for row in scored)
 
-    trend = api.host_trend(host["id"])
-    assert len(trend) >= 2
-    assert all(t["hardening_index"] is not None for t in trend)
+        diff = api.diff_reports(first["id"], scheduled_id)
+        assert diff["hardening_delta"] == 0
+        assert set(diff) >= {
+            "fixed",
+            "regressed",
+            "hardening_before",
+            "hardening_after",
+        }
 
-    diff = api.diff_reports(first["id"], scheduled_id)
-    assert diff["hardening_delta"] == 0
-    assert set(diff) >= {"fixed", "regressed", "hardening_before", "hardening_after"}
-
-    logs = docker("logs", HOOK_NAME, check=False).stdout
-    posts = [line for line in logs.splitlines() if "HOOKPOST:" in line]
-    assert posts, "no webhook deliveries captured"
-    payload = json.loads(posts[-1].split("HOOKPOST:", 1)[1])
-    assert payload["event"] == "scan.completed"
-    assert payload["host_id"] == host["id"]
-    assert E2E_PASSWORD not in json.dumps(payload)
-    assert E2E_KEY_COMMENT not in json.dumps(payload)
+        payload = wait_for_webhook(host["id"])
+        assert payload["event"] == "scan.completed"
+        assert payload["host_id"] == host["id"]
+        assert E2E_PASSWORD not in json.dumps(payload)
+        assert E2E_KEY_COMMENT not in json.dumps(payload)
+    finally:
+        if schedule_id is not None:
+            _delete_schedule(api, schedule_id)
 
 
 def _weaken_target():
@@ -748,13 +1078,73 @@ def _weaken_target():
     docker("exec", "-d", SSH_NAME, "/tmp/xmrig", check=False)
 
 
-def _repair_target():
-    """Best-effort cleanup so later runs start from a sane target."""
+def _wait_for_miner(deadline: float = 20) -> None:
+    """Wait until the planted miner is visible to ``ps``.
+
+    ``docker exec -d`` returns before the process is in the table. A scan
+    that starts in that gap misses MALW-3292 and fails the matrix.
+    """
+    end = time.time() + deadline
+    while time.time() < end:
+        proc = docker(
+            "exec",
+            SSH_NAME,
+            "sh",
+            "-c",
+            "ps | grep -v grep | grep -F xmrig",
+            check=False,
+        )
+        if proc.returncode == 0 and "xmrig" in proc.stdout:
+            return
+        time.sleep(0.25)
+    raise AssertionError("planted miner never appeared in the process table")
+
+
+def _read_remote_file(container: str, path: str) -> str:
+    proc = docker("exec", "-u", "root", container, "cat", path, check=False)
+    if proc.returncode != 0:
+        raise AssertionError(f"could not read {path}: {proc.stderr[-200:]}")
+    return proc.stdout
+
+
+def _write_remote_file(container: str, path: str, content: str) -> None:
+    subprocess.run(
+        ["docker", "exec", "-i", "-u", "root", container, "sh", "-c", f"cat > {path}"],
+        input=content,
+        text=True,
+        check=False,
+        timeout=60,
+        capture_output=True,
+    )
+
+
+def _revert_shell_timeout() -> None:
+    """Drop the TMOUT line the shell-timeout remediation appends."""
+    docker(
+        "exec",
+        "-u",
+        "root",
+        SSH_NAME,
+        "sh",
+        "-c",
+        "sed -i '/TMOUT=900/d' /etc/profile",
+        check=False,
+    )
+
+
+def _repair_target(sshd_config: str | None = None):
+    """Put the shared target back, including the original sshd_config.
+
+    Forcing ``PasswordAuthentication no`` on the way out changes the image
+    default (the lab sshd allows passwords). Restoring the snapshot keeps
+    later scans, or an out-of-order rerun, on the same host the baseline saw.
+    """
+    if sshd_config is not None:
+        _write_remote_file(SSH_NAME, "/etc/ssh/sshd_config", sshd_config)
     for cmd in [
         "userdel -r evilroot 2>/dev/null || true",
         "rm -f /usr/bin/evil-writable /usr/local/bin/evil-suid-* /tmp/xmrig",
         "pkill -f '/tmp/xmrig' 2>/dev/null || true",
-        "sed -i -E 's/^PasswordAuthentication yes/PasswordAuthentication no/' /etc/ssh/sshd_config",
     ]:
         docker("exec", "-u", "root", SSH_NAME, "sh", "-c", cmd, check=False)
 
@@ -773,8 +1163,9 @@ def _finding(report, test_id, item_part):
 def test_detection_accuracy_weakened_target(stack):
     """Verdict matrix: planted weaknesses must be detected, clean must pass.
 
-    Runs LAST (file order): it deliberately weakens the shared target.
-    Expected verdicts were established by measurement and are locked here.
+    Runs last in the e2e module (see order_e2e_items): it weakens the
+    shared target, then restores the snapshotted sshd_config. Expected
+    verdicts were established by measurement and are locked here.
     A clean baseline scan first proves the planted findings move the
     hardening index (guards the scoring pipeline, not just detection):
     locally measured delta is 3 points, gated at >= 2 for noise margin.
@@ -785,8 +1176,10 @@ def test_detection_accuracy_weakened_target(stack):
     baseline = start_scan_and_wait(api, host_id=host["id"])
     assert baseline["status"] == "done"
     baseline_index = baseline["report"]["summary"]["hardening_index"]
+    sshd_config = _read_remote_file(SSH_NAME, "/etc/ssh/sshd_config")
     try:
         _weaken_target()
+        _wait_for_miner()
         done = start_scan_and_wait(api, host_id=host["id"])
         assert done["status"] == "done"
         report = done["report"]
@@ -813,4 +1206,4 @@ def test_detection_accuracy_weakened_target(stack):
             delta >= 2
         ), f"index delta too small: {baseline_index} -> {weakened_index}"
     finally:
-        _repair_target()
+        _repair_target(sshd_config)
