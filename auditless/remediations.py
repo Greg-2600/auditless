@@ -60,8 +60,12 @@ DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # apply without touching the host, so a full disk or a broken sshd config is
 # reported instead of making the target worse. Keep these read-only.
 DISK_SPACE_MIN_KB = 50 * 1024
+# The awk program sits in double quotes inside the nested ``sh -c``, so the
+# backslash before ``$4`` is required: without it the inner shell expands the
+# field reference to an empty positional parameter and awk aborts instead of
+# checking the disk.
 PREFLIGHT_DISK = (
-    f"sudo -S sh -c 'df -Pk / | awk \"NR==2 {{exit ($4 < {DISK_SPACE_MIN_KB})}}\"'"
+    f"sudo -S sh -c 'df -Pk / | awk \"NR==2 {{exit (\\$4 < {DISK_SPACE_MIN_KB})}}\"'"
 )
 PREFLIGHT_SSHD_BINARY = "sudo -S sh -c 'command -v sshd >/dev/null'"
 PREFLIGHT_SSHD_SYNTAX = "sudo -S sshd -t"

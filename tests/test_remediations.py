@@ -1,5 +1,8 @@
 """Tests for the remediation catalog, propose/approve flow, and apply."""
 
+import os
+import subprocess
+
 import pytest
 
 from auditless.client import ApiError
@@ -48,6 +51,45 @@ def test_catalog_declares_read_only_preflight_checks():
     assert service
     for entry in service:
         assert PREFLIGHT_SSHD_SYNTAX in entry.preflight, entry.id
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting")
+def test_disk_preflight_passes_fourth_column_through_nested_shell(tmp_path):
+    """The disk probe survives the ``sudo -S sh -c`` layer.
+
+    Regression: the awk program is double-quoted inside the sudo command,
+    so an unescaped ``$4`` was expanded by the inner shell to an empty
+    positional parameter and busybox awk aborted before checking the disk.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "sudo").write_text(
+        '#!/bin/sh\n[ "$1" = "-S" ] && shift\nexec "$@"\n', encoding="utf-8"
+    )
+    (bindir / "df").write_text(
+        "#!/bin/sh\n"
+        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+        'echo "overlay 1000 1 ${FAKE_AVAILABLE_KB} 10% /"\n',
+        encoding="utf-8",
+    )
+    for name in ("sudo", "df"):
+        (bindir / name).chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+    }
+
+    env["FAKE_AVAILABLE_KB"] = str(60 * 1024)
+    enough = subprocess.run(
+        ["sh", "-c", PREFLIGHT_DISK], env=env, capture_output=True, timeout=10
+    )
+    assert enough.returncode == 0, enough.stderr
+
+    env["FAKE_AVAILABLE_KB"] = "1024"
+    too_little = subprocess.run(
+        ["sh", "-c", PREFLIGHT_DISK], env=env, capture_output=True, timeout=10
+    )
+    assert too_little.returncode == 1, too_little.stderr
 
 
 def test_catalog_conforms_to_authoring_guide():
