@@ -2,8 +2,9 @@
 
 Each entry maps (test_id, item text) to an idempotent shell script.
 Nothing executes on proposal — dry-run rendering only. Execution happens
-exclusively through the approve step (API/UI), line by line over the
-target SSH session, followed by an automatic verification rescan.
+exclusively through the approve step (API/UI): read-only preflight probes
+run first, then the fix line by line over the target SSH session, followed
+by an automatic verification rescan.
 
 Risk levels:
     safe     file writes with no service impact (verified by rescan).
@@ -55,6 +56,17 @@ DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+# Pre-flight probes run before any approved fix. A non-zero exit aborts the
+# apply without touching the host, so a full disk or a broken sshd config is
+# reported instead of making the target worse. Keep these read-only.
+DISK_SPACE_MIN_KB = 50 * 1024
+PREFLIGHT_DISK = (
+    f"sudo -S sh -c 'df -Pk / | awk \"NR==2 {{exit ($4 < {DISK_SPACE_MIN_KB})}}\"'"
+)
+PREFLIGHT_SSHD_BINARY = "sudo -S sh -c 'command -v sshd >/dev/null'"
+PREFLIGHT_SSHD_SYNTAX = "sudo -S sshd -t"
+
+
 def dangerous_commands(script: Iterable[str]) -> list[str]:
     """Return the blocklist labels matched by a remediation script."""
     found: set[str] = set()
@@ -79,6 +91,7 @@ class Remediation:
     test_ids: list[str] = field(default_factory=list)
     match_item: str = ""  # case-insensitive substring of the check item
     script: list[str] = field(default_factory=list)
+    preflight: list[str] = field(default_factory=list)  # read-only go/no-go probes
 
     def matches(self, test_id: str, item: str) -> bool:
         """Whether this remediation addresses the given finding."""
@@ -123,6 +136,11 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sh -c 'command -v sshd >/dev/null && sshd -t && echo VALIDATED || echo VALIDATION-SKIPPED'",
             "sudo -S sh -c 'systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) 2>/dev/null || true'",
         ],
+        preflight=[
+            PREFLIGHT_DISK,
+            PREFLIGHT_SSHD_BINARY,
+            PREFLIGHT_SSHD_SYNTAX,
+        ],
     ),
     Remediation(
         id="ssh-root-login",
@@ -147,6 +165,11 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sh -c 'command -v sshd >/dev/null && sshd -t && echo VALIDATED || echo VALIDATION-SKIPPED'",
             "sudo -S sh -c 'systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || kill -HUP $(cat /run/sshd.pid 2>/dev/null) || true'",
         ],
+        preflight=[
+            PREFLIGHT_DISK,
+            PREFLIGHT_SSHD_BINARY,
+            PREFLIGHT_SSHD_SYNTAX,
+        ],
     ),
     Remediation(
         id="shell-timeout",
@@ -164,6 +187,7 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sh -c \"grep -q '^TMOUT=900' /etc/profile || echo 'TMOUT=900; export TMOUT' >> /etc/profile\"",
             "sudo -S sh -c \"grep -q '^HISTSIZE=' /etc/profile || echo 'HISTSIZE=5000; HISTFILESIZE=10000; export HISTSIZE HISTFILESIZE' >> /etc/profile\"",
         ],
+        preflight=[PREFLIGHT_DISK],
     ),
     Remediation(
         id="kernel-sysctl",
@@ -186,6 +210,7 @@ REMEDIATIONS: list[Remediation] = [
             'sudo -S sh -c \'for kv in net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1 net.ipv4.conf.all.accept_source_route=0 net.ipv4.conf.default.accept_source_route=0 net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.default.send_redirects=0 net.ipv4.icmp_echo_ignore_broadcasts=1 net.ipv4.icmp_ignore_bogus_error_responses=1 fs.suid_dumpable=0 kernel.dmesg_restrict=1 kernel.kptr_restrict=2 kernel.yama.ptrace_scope=1; do if sysctl -w "$kv" >/dev/null 2>&1; then echo "OK $kv"; else echo "SKIP $kv (read-only?)"; fi; done\'',
             "sudo -S sh -c \"printf '%s\\n' 'net.ipv4.conf.all.rp_filter=1' 'net.ipv4.conf.default.rp_filter=1' 'net.ipv4.conf.all.accept_source_route=0' 'net.ipv4.conf.default.accept_source_route=0' 'net.ipv4.conf.all.send_redirects=0' 'net.ipv4.conf.default.send_redirects=0' 'net.ipv4.icmp_echo_ignore_broadcasts=1' 'net.ipv4.icmp_ignore_bogus_error_responses=1' 'fs.suid_dumpable=0' 'kernel.dmesg_restrict=1' 'kernel.kptr_restrict=2' 'kernel.yama.ptrace_scope=1' > /etc/sysctl.d/99-auditless.conf\"",
         ],
+        preflight=[PREFLIGHT_DISK],
     ),
     Remediation(
         id="usb-storage",
@@ -202,6 +227,7 @@ REMEDIATIONS: list[Remediation] = [
         script=[
             "sudo -S sh -c \"echo 'install usb-storage /bin/true' > /etc/modprobe.d/disable-usb-storage.conf\"",
         ],
+        preflight=[PREFLIGHT_DISK],
     ),
 ]
 
@@ -244,6 +270,10 @@ def render_shell_export(entries: Iterable[Remediation] | None = None) -> str:
             lines.append('  echo "auditless: dangerous fix not confirmed; aborted" >&2')
             lines.append("  exit 1")
             lines.append("fi")
+        for check in entry.preflight:
+            lines.append(
+                f'{check} || {{ echo "auditless: preflight failed; aborted" >&2; exit 1; }}'
+            )
         lines.extend(entry.script)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
@@ -273,6 +303,7 @@ def propose_for_report(report: dict) -> list[dict]:
                         "item": check.get("item", ""),
                         "status": check.get("status", ""),
                         "script": list(entry.script),
+                        "preflight": list(entry.preflight),
                         "dangerous_patterns": hazards,
                         "requires_confirmation": bool(hazards),
                     }
