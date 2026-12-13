@@ -1233,6 +1233,14 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="covsum" class="hist">loading&hellip;</div>
 <div id="covunmapped" class="hist"></div>
 </div>
+<div class="card"><h3 style="margin-top:0">Compliance trend <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; score over time, section deltas</span></h3>
+<div class="toolbar"><select id="cthost" onchange="loadComplianceTrend()"></select>
+<select id="ctfw" onchange="loadComplianceTrend()"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select>
+<button style="margin:0" onclick="loadComplianceTrend()">Refresh</button></div>
+<div id="ctsum" class="hist">select a host</div>
+<div id="ctdelta" class="hist"></div>
+<div id="ctpoints" class="hist"></div>
+</div>
 <div class="card"><h3 style="margin-top:0">Heatmap <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts / issues at a glance</span></h3>
 <div class="toolbar">
 <select id="hmmode" onchange="loadHeatmap()" style="max-width:180px"><option value="host">by host</option><option value="issue">by issue</option></select>
@@ -1599,6 +1607,39 @@ async function loadCoverage(){
    unmapped.map(([tid,why])=>`<tr><td><code>${esc(tid)}</code></td><td>${esc(why)}</td></tr>`).join("")+
    "</table>"):"<p class='hist'>no unmapped checks for this framework</p>";}
  catch(e){sum.textContent="unavailable";un.textContent=""}}
+async function loadTrendHosts(){
+ const sel=document.getElementById("cthost");
+ if(!sel)return;
+ try{const hs=await api("/api/hosts");
+  sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)}</option>`).join(""):"";
+  if(hs.length)loadComplianceTrend();else document.getElementById("ctsum").textContent="no saved hosts";}
+ catch(e){document.getElementById("ctsum").textContent="unavailable"}}
+async function loadComplianceTrend(){
+ const host=(document.getElementById("cthost")||{}).value||"";
+ const fw=(document.getElementById("ctfw")||{}).value||"auto";
+ const sum=document.getElementById("ctsum"),delta=document.getElementById("ctdelta"),
+  pts=document.getElementById("ctpoints");
+ if(!host){sum.textContent="select a host";delta.textContent="";pts.textContent="";return}
+ try{const t=await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+
+   "/trend?framework="+encodeURIComponent(fw)+"&limit=20");
+  const p=t.points||[];
+  if(!p.length){sum.textContent="no completed reports for this host";delta.textContent="";pts.textContent="";return}
+  const last=p[p.length-1],d=t.delta||{};
+  const overall=d.overall;
+  const tag=overall==null?"":` <span class="${overall>=0?"pass":"err"}">${overall>=0?"+":""}${overall}</span>`;
+  sum.innerHTML=`<b>${esc(last.framework)}</b> &mdash; ${p.length} report${p.length===1?"":"s"}, latest score ${last.overall_score??"&ndash;"}${tag}`;
+  const titles=t.section_titles||{};
+  const secs=Object.entries(d.sections||{}).sort((a,b)=>a[0].localeCompare(b[0]));
+  delta.innerHTML=secs.length?("<table><tr><th>Section</th><th>Change</th></tr>"+
+   secs.map(([k,v])=>`<tr><td>${esc(titles[k]||k)}</td>`+
+    `<td class="${v==null?"":(v>=0?"pass":"err")}">${v==null?"&ndash;":(v>=0?"+":"")+v}</td></tr>`).join("")+
+   "</table>"):"";
+  pts.innerHTML="<table><tr><th>Report</th><th>When</th><th>Score</th></tr>"+
+   p.slice().reverse().map(x=>`<tr><td><a onclick="viewReport('${esc(x.report_id||"")}');return false">${esc(x.report_id)}</a></td>`+
+    `<td>${new Date((x.created_at||0)*1000).toLocaleString()}</td>`+
+    `<td class="${lvl(x.overall_score||0)}">${x.overall_score??"&ndash;"}</td></tr>`).join("")+
+   "</table>";}
+ catch(e){sum.textContent="unavailable";delta.textContent="";pts.textContent=""}}
 async function showTrend(id,name){
  const t=await api("/api/hosts/"+id+"/trend?limit=100");
  const el=document.getElementById("trend");
@@ -1908,6 +1949,7 @@ restoreReportFilters();
 loadReports();
 loadFleet();
 loadCoverage();
+loadTrendHosts();
 loadHeatmap();
 loadScheds();
 loadTokens();
@@ -2541,6 +2583,71 @@ def _host_compliance_payload(host_id: str, framework: str) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
     return result
+
+
+def _host_compliance_trend_payload(host_id: str, framework: str, limit: int) -> dict:
+    """Score a host's recent completed reports, oldest first, with deltas."""
+    import json as _json
+
+    from .compliance import compliance_trend, framework_by_ref
+
+    if framework != "auto":
+        try:
+            framework_by_ref(framework)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="unknown framework") from exc
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    entries = []
+    for row in get_store().list_reports(host_id, limit=min(500, limit * 2)):
+        if row["status"] != "done":
+            continue
+        full = get_store().get_report(row["id"])
+        if full and full.get("report_json"):
+            entries.append(
+                {
+                    "report_id": row["id"],
+                    "created_at": row["created_at"],
+                    "report": _json.loads(full["report_json"]),
+                }
+            )
+        if len(entries) >= limit:
+            break
+    if not entries:
+        raise HTTPException(status_code=409, detail="no completed report")
+    return compliance_trend(entries, framework, limit)
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}/trend",
+    summary="Compliance score trend for a host's recent reports (API v1)",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host_trend(
+    host_id: str,
+    framework: str = "auto",
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """Score-over-time points and per-section deltas under the v1 namespace."""
+    return {
+        "api_version": "v1",
+        "host_id": host_id,
+        **_host_compliance_trend_payload(host_id, framework, limit),
+    }
+
+
+@app.get(
+    "/api/hosts/{host_id}/compliance/trend",
+    summary="Compliance score trend for a host's recent reports (legacy alias)",
+    dependencies=_guarded,
+)
+def api_host_compliance_trend(
+    host_id: str,
+    framework: str = "auto",
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """Legacy alias for the versioned host compliance trend route."""
+    return _host_compliance_trend_payload(host_id, framework, limit)
 
 
 @app.get(

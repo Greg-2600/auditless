@@ -501,8 +501,17 @@ unversioned routes remain as aliases for backward compatibility.
 
 The dashboard's **Compliance coverage** card lists the mapped test-ID
 count and the reason every extended (non-CIS) check is unmapped for the
-selected framework, so coverage gaps stay visible instead of silent.
+selected framework, so coverage gaps stay visible instead of silent. The
+**Compliance trend** card selects a saved host and scores its recent
+completed reports, showing the overall score over time plus per-section
+deltas between the oldest and newest report in the window (unknown scores
+stay blank instead of inventing a change).
 
+- `GET /api/compliance/v1/hosts/{id}/trend?framework=auto&limit=20`
+  returns oldest-first score points (`report_id`, `created_at`,
+  `overall_score`, per-section scores), an `overall` and per-section
+  `delta`, and section titles for rendering. The unversioned alias is
+  `GET /api/hosts/{id}/compliance/trend`.
 - `GET /api/hosts/{id}/compliance?framework=auto` scores the host's
   latest report (auto-detects the distro from the report, `auto` is the
   default; pass an explicit id to override): per-control verdicts

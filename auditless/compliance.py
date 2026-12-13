@@ -765,3 +765,62 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
         "sections": section_summary,
         "extended": extended,
     }
+
+
+def _score_delta(current: int | None, previous: int | None) -> int | None:
+    """Difference between two optional scores; unknown never invents a delta."""
+    if current is None or previous is None:
+        return None
+    return current - previous
+
+
+def compliance_trend(
+    entries: list[dict[str, Any]], framework: str = "auto", limit: int = 20
+) -> dict[str, Any]:
+    """Score a host's recent reports over time and diff the sections.
+
+    ``entries`` are newest-first dicts with ``report_id``, ``created_at`` and
+    a decoded ``report`` payload (as stored by the dashboard). Points are
+    returned oldest-first so charts can plot them directly. Only the newest
+    ``limit`` entries are scored. ``delta`` compares the oldest point in the
+    window with the newest; a section missing a score on either side reports
+    ``None`` instead of guessing.
+    """
+    if limit < 1:
+        raise ValueError("limit must be >= 1")
+    points: list[dict[str, Any]] = []
+    section_titles: dict[str, str] = {}
+    for entry in entries[:limit]:
+        summary = compliance_summary(entry.get("report") or {}, framework)
+        for key, data in summary["sections"].items():
+            section_titles[key] = data["section"]
+        points.append(
+            {
+                "report_id": entry.get("report_id", ""),
+                "created_at": float(entry.get("created_at") or 0.0),
+                "framework": summary["framework"],
+                "overall_score": summary["overall_score"],
+                "sections": {
+                    key: data["score"] for key, data in summary["sections"].items()
+                },
+            }
+        )
+    points.reverse()
+    if len(points) < 2:
+        delta: dict[str, Any] = {"overall": None, "sections": {}}
+    else:
+        first, last = points[0], points[-1]
+        section_keys = sorted(set(first["sections"]) | set(last["sections"]))
+        delta = {
+            "overall": _score_delta(last["overall_score"], first["overall_score"]),
+            "sections": {
+                key: _score_delta(last["sections"].get(key), first["sections"].get(key))
+                for key in section_keys
+            },
+        }
+    return {
+        "framework": points[-1]["framework"] if points else framework,
+        "points": points,
+        "delta": delta,
+        "section_titles": section_titles,
+    }

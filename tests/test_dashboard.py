@@ -211,6 +211,77 @@ def test_scheduler_status_endpoint(client):
     assert status["worker_saturation"] == 0.0
 
 
+def test_compliance_trend_endpoint_scores_history(client):
+    """Host trend scores newest reports oldest-first and diffs sections."""
+    from auditless import dashboard
+
+    host = client.create_host("ctrend", "10.44.0.1", "u")
+
+    def score_report(status: str) -> dict:
+        return {"checks": [{"test_id": "BOOT-5122", "status": status}]}
+
+    store = dashboard.get_store()
+    store.save_report(
+        "ct-old",
+        "ctrend",
+        "u",
+        "done",
+        score_report("fail"),
+        None,
+        host["id"],
+        100.0,
+        101.0,
+    )
+    store.save_report(
+        "ct-new",
+        "ctrend",
+        "u",
+        "done",
+        score_report("pass"),
+        None,
+        host["id"],
+        200.0,
+        201.0,
+    )
+    trend = client.compliance_v1_host_trend(host["id"], framework="cis-ubuntu22")
+    assert trend["api_version"] == "v1"
+    assert trend["host_id"] == host["id"]
+    assert [point["report_id"] for point in trend["points"]] == ["ct-old", "ct-new"]
+    assert [point["overall_score"] for point in trend["points"]] == [0, 100]
+    assert trend["delta"]["overall"] == 100
+    assert trend["delta"]["sections"] == {"1": 100}
+    assert trend["section_titles"]["1"] == "Initial Setup"
+    limited = client.compliance_v1_host_trend(
+        host["id"], framework="cis-ubuntu22", limit=1
+    )
+    assert [point["report_id"] for point in limited["points"]] == ["ct-new"]
+    legacy = client.host_compliance_trend(host["id"], framework="cis-ubuntu22")
+    assert legacy["points"] == trend["points"]
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_trend(host["id"], framework="not-a-framework")
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_trend("missing")
+    assert exc_info.value.status == 404
+    empty_host = client.create_host("empty-trend", "10.44.0.2", "u")
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_trend(empty_host["id"])
+    assert exc_info.value.status == 409
+
+
+def test_index_compliance_trend_card(client):
+    """The dashboard renders a per-host score trend with section deltas."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("cthost", "ctfw", "ctsum", "ctdelta", "ctpoints"):
+        assert f'id="{control}"' in html
+    assert '"/trend?framework="' in html
+    assert "loadComplianceTrend();" in html
+    assert "loadTrendHosts();" in html
+
+
 def test_index_serves_spa(client):
     import urllib.request
 
@@ -249,25 +320,25 @@ def test_index_compliance_coverage_surfaces_unmapped(client):
 
 
 def test_index_offers_debian13_compliance_framework(client):
-    """Both compliance selectors expose the Debian 13 benchmark."""
+    """All three compliance selectors expose the Debian 13 benchmark."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
-    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 2
+    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 3
 
 
 def test_index_offers_ubuntu24_compliance_framework(client):
-    """Both compliance selectors expose the Ubuntu 24.04 benchmark."""
+    """All three compliance selectors expose the Ubuntu 24.04 benchmark."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
-    assert html.count('<option value="cis-ubuntu24">CIS Ubuntu 24.04</option>') == 2
+    assert html.count('<option value="cis-ubuntu24">CIS Ubuntu 24.04</option>') == 3
 
 
 def test_index_offers_rocky_and_alma_compliance_frameworks(client):
-    """Both selectors expose the RHEL-family reuse benchmarks."""
+    """All three selectors expose the RHEL-family reuse benchmarks."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
@@ -276,7 +347,7 @@ def test_index_offers_rocky_and_alma_compliance_frameworks(client):
         '<option value="cis-rocky9">CIS Rocky 9</option>',
         '<option value="cis-almalinux9">CIS AlmaLinux 9</option>',
     ):
-        assert html.count(option) == 2
+        assert html.count(option) == 3
 
 
 def test_index_saved_report_views_are_shareable(client):
@@ -509,7 +580,9 @@ def test_openapi_spec_is_complete(client):
         "/api/compliance/v1/frameworks",
         "/api/compliance/v1/controls",
         "/api/compliance/v1/hosts/{host_id}",
+        "/api/compliance/v1/hosts/{host_id}/trend",
         "/api/hosts/{host_id}/compliance",
+        "/api/hosts/{host_id}/compliance/trend",
         "/api/remediations",
         "/api/reports/{report_id}/remediations",
         "/api/remediations/{proposal_id}/apply",
