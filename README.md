@@ -3299,13 +3299,21 @@ auditless web.example.com admin --ask-password \
   --format md --redact ips,users --output shared-report.md
 ```
 
-- `ips` replaces valid IPv4/IPv6 literals with `[REDACTED-IP]` while
-  leaving version numbers, timestamps, CIDR suffixes and MACs intact.
+- `ips` replaces valid IPv4/IPv6 literals, including IPv6-mapped IPv4
+  (such as `::ffff:192.0.2.1`) as one placeholder, with
+  `[REDACTED-IP]` while leaving version numbers, timestamps, CIDR
+  suffixes and MACs intact.
 - `users` replaces usernames in the logged-in and SSH-login fields with
   `[REDACTED-USER]`.
 
 Unknown kinds are rejected with a clear CLI error; redaction never changes
 the stored report or the hardening index.
+
+Redaction is a best-effort text transform, not a guarantee that no
+identifying data remains. Non-standard IPv4 spellings (octal or integer
+forms), addresses hidden in hostnames or encoded payloads, and usernames
+outside the recognised login phrases are not rewritten. Review a report
+before sharing it outside your team.
 
 ---
 

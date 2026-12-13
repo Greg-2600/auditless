@@ -48,6 +48,40 @@ def test_redact_ips_only_keeps_non_ip_lookalikes() -> None:
         assert unchanged in out
 
 
+def test_redact_ips_mapped_ipv4_is_one_placeholder() -> None:
+    """IPv6-mapped IPv4 literals leave no partial ``::ffff:`` prefix behind."""
+    text = (
+        "short ::ffff:192.0.2.128 "
+        "expanded 0:0:0:0:0:ffff:198.51.100.7 "
+        "link-local fe80::192.0.2.9"
+    )
+    out = redact_report(text, ["ips"])
+    assert out == (
+        "short [REDACTED-IP] expanded [REDACTED-IP] link-local [REDACTED-IP]"
+    )
+    for literal in (
+        "::ffff:",
+        "192.0.2.128",
+        "198.51.100.7",
+        "fe80::192.0.2.9",
+    ):
+        assert literal not in out
+
+
+def test_redact_ips_keeps_cidr_suffixes_and_mac_addresses() -> None:
+    """CIDR prefix lengths and MACs are documentation, not identifiers."""
+    text = (
+        "v4 192.0.2.0/24 v6 2001:db8::1/64 "
+        "mapped ::ffff:198.51.100.0/120 mac de:ad:be:ef:00:01"
+    )
+    out = redact_report(text, ["ips"])
+    assert out.count(IP_PLACEHOLDER) == 3
+    for literal in ("192.0.2.0", "2001:db8::1", "198.51.100.0"):
+        assert literal not in out
+    for unchanged in ("/24", "/64", "/120", "de:ad:be:ef:00:01"):
+        assert unchanged in out
+
+
 def test_redact_users_handles_login_forms_and_all_formats() -> None:
     text = "\n".join(
         [

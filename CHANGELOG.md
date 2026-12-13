@@ -64,6 +64,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   five small follow-ups (160–164) were added. A roadmap test now keeps
   the summary counts, item shape and in-flight annotations honest.
 
+### Fixed
+
+- Report redaction (`--redact ips`) now replaces an IPv6-mapped IPv4
+  literal such as `::ffff:192.0.2.128` as one `[REDACTED-IP]`
+  placeholder instead of leaving the `::ffff:` prefix visible.
+  Regression fixtures cover mapped addresses, CIDR suffix preservation
+  and MAC addresses, and the README records the remaining best-effort
+  limitations (roadmap 163).
+
 ## [4.0.0] - 2026-11-21
 
 ### BREAKING
