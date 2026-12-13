@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-host scan timeline drill-down: fleet trend points and the report
+  history list below the sparkline open the archived report, with
+  keyboard support (roadmap 30).
 - Bulk host import and export (`POST /api/hosts/import`,
   `GET /api/hosts/export`) for CSV, TSV, and JSON. Invalid rows are
   reported and skipped; passwords and private keys are not stored.

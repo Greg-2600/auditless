@@ -1605,12 +1605,16 @@ async function showTrend(id,name){
  if(!t.length){el.innerHTML="<p class='hist'>no reports yet for "+esc(name)+"</p>";return}
  const W=520,H=160,P=28,vals=t.map(x=>x.hardening_index??0);
  const pts=vals.map((v,i)=>[P+i*(W-2*P)/Math.max(1,vals.length-1),H-P-v/100*(H-2*P)]);
+ const rid=i=>esc(t[i].report_id||"");
  el.innerHTML=`<h4>${esc(name)} hardening trend</h4>`+
   `<svg width="${W}" height="${H}" style="background:#0d1117;border:1px solid var(--line);border-radius:6px">`+
   `<line x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}" stroke="#30363d"/>`+
   `<polyline fill="none" stroke="#58a6ff" stroke-width="2" points="${pts.map(p=>p.join(",")).join(" ")}"/>`+
-  pts.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="3" fill="${vals[i]>=75?"#3fb950":vals[i]>=60?"#d29922":"#f85149"}"><title>${vals[i]} @ ${esc(t[i].report_id||"")}</title></circle>`).join("")+
-  `</svg>`}
+  pts.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="3" fill="${vals[i]>=75?"#3fb950":vals[i]>=60?"#d29922":"#f85149"}" style="cursor:pointer" role="button" tabindex="0" aria-label="Open report ${rid(i)} with index ${vals[i]}" onclick="viewReport('${rid(i)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();viewReport('${rid(i)}')}"><title>${vals[i]} @ ${rid(i)}</title></circle>`).join("")+
+  `</svg>`+
+  `<div class="hist" style="margin-top:8px">`+
+  t.slice().reverse().map(x=>`<div><a href="#" onclick="viewReport('${esc(x.report_id||"")}');return false">${esc(x.created_at?new Date(x.created_at*1000).toLocaleString():"unknown time")}</a> &mdash; index <b>${x.hardening_index??"&ndash;"}</b> &mdash; ${esc(x.status||"")}</div>`).join("")+
+  `</div>`}
 let hmData=null,hmMode="host";
 function hmTreemap(items,x,y,w,h,out){
  items=(items||[]).filter(i=>i&&i.value>0).slice().sort((a,b)=>b.value-a.value);
