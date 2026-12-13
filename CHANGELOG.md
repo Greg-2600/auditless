@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Live scan progress via Server-Sent Events
+  (`GET /api/scans/{id}/events`): the endpoint streams sanitized status
+  frames until the scan finishes, and the dashboard uses `EventSource`
+  with automatic fallback to the existing poll loop (roadmap 26).
 - Per-host compliance trend (`GET /api/compliance/v1/hosts/{id}/trend`,
   legacy alias `/api/hosts/{id}/compliance/trend`): scores recent
   completed reports oldest-first with overall and per-section deltas,

@@ -22,7 +22,7 @@ Usage:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import contextlib
 import dataclasses
@@ -42,7 +42,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, SecretStr
 from starlette.middleware.base import RequestResponseEndpoint
@@ -69,6 +69,8 @@ REPORT_STATUSES = {"done", "error"}
 HEALTH_CACHE_TTL = 60.0
 HEALTH_PROBE_TIMEOUT = 1.0
 HEALTH_PROBE_CONCURRENCY = 16
+SCAN_EVENT_POLL_SECONDS = 0.5
+SCAN_EVENT_MAX_SECONDS = 60 * 60
 
 _auth_scheme = HTTPBearer(auto_error=False)
 
@@ -962,6 +964,58 @@ def _queue_depth() -> int:
         )
 
 
+def _sse_event(event: str, payload: dict) -> str:
+    """Render one Server-Sent Events frame with a JSON data line."""
+    return f"event: {event}\ndata: " f"{json.dumps(payload, separators=(',', ':'))}\n\n"
+
+
+def _scan_event_stream(
+    job_id: str,
+    poll_seconds: float = SCAN_EVENT_POLL_SECONDS,
+    max_seconds: float = SCAN_EVENT_MAX_SECONDS,
+) -> Iterator[str]:
+    """Yield SSE status frames for a scan until it reaches a terminal state.
+
+    Emits a ``status`` frame whenever the public job summary changes and a
+    final ``done`` (or ``timeout``) frame before closing. The payload is the
+    same sanitized summary as ``GET /api/scans/{id}``; the full report is
+    never streamed, so callers fetch it once the scan is done.
+    """
+    deadline = time.time() + max_seconds
+    last: tuple[str, str, int] | None = None
+    while True:
+        job = get_job(job_id)
+        if job is None:
+            yield _sse_event("error", {"id": job_id, "error": "unknown scan id"})
+            return
+        summary = job.summary()
+        current = (summary["status"], summary["progress"], len(summary["log"]))
+        if current != last:
+            yield _sse_event("status", summary)
+            last = current
+        if job.status in {"done", "error"}:
+            # The job may have advanced while the previous frame was being
+            # written, so take a fresh terminal snapshot for the last frames.
+            final = job.summary()
+            final_key = (final["status"], final["progress"], len(final["log"]))
+            if final_key != last:
+                yield _sse_event("status", final)
+            yield _sse_event(
+                "done",
+                {
+                    "id": job_id,
+                    "status": final["status"],
+                    "hardening_index": final["hardening_index"],
+                    "error": final["error"],
+                },
+            )
+            return
+        if time.time() >= deadline:
+            yield _sse_event("timeout", {"id": job_id})
+            return
+        time.sleep(max(0.0, poll_seconds))
+
+
 def _prom_number(value: float) -> str:
     """Render a finite number in Prometheus text format without noise."""
     rendered = f"{float(value):.6f}".rstrip("0").rstrip(".")
@@ -1313,7 +1367,7 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="result"></div>
 </div>
 <script>
-let cur=null,timer=null,rangeTimer=null,rangeJobs=[],rangeReports={},rangeSummary="";
+let cur=null,timer=null,scanES=null,rangeTimer=null,rangeJobs=[],rangeReports={},rangeSummary="";
 let TOK=sessionStorage.getItem("auditless_tok")||"";
 const THEME_KEY="auditless_theme";
 function applyTheme(mode){document.documentElement.dataset.theme=mode;
@@ -1420,7 +1474,27 @@ async function showRangeLog(i){
 }
 function hostPick(){const d=!!hostsel.value;
  [host,user,port].forEach(i=>i.disabled=d)}
-async function poll(){
+function poll(){
+ if(scanES){scanES.close();scanES=null}
+ clearInterval(timer);
+ if(!window.EventSource){pollFallback();return}
+ const q=TOK?"?token="+encodeURIComponent(TOK):"";
+ scanES=new EventSource("/api/scans/"+cur+"/events"+q);
+ scanES.addEventListener("status",e=>{const j=JSON.parse(e.data);
+  status(esc(j.progress||j.status)+"&hellip;", j.log||"", true)});
+ scanES.addEventListener("done",async e=>{const j=JSON.parse(e.data);
+  if(scanES){scanES.close();scanES=null}
+  go.disabled=false;
+  if(j.status==="done"){
+   try{const full=await api("/api/scans/"+j.id);
+    status("done", full.log||"", false);render(full.report)}
+   catch(err){status('<span class="err">'+esc(err.message)+"</span>")}
+  }else{status('<span class="err">'+esc(j.error||"failed")+"</span>", "", true)}
+  loadHist();});
+ scanES.onerror=()=>{const wasOpen=!!scanES;if(scanES){scanES.close();scanES=null}
+  if(wasOpen)pollFallback()};
+}
+function pollFallback(){
  clearInterval(timer);
  timer=setInterval(async()=>{
   try{const j=await api("/api/scans/"+cur);
@@ -2457,6 +2531,28 @@ def api_get_scan(job_id: str) -> ScanJobPublic:
     if job is None:
         raise HTTPException(status_code=404, detail="unknown scan id")
     return _public_job(job, include_report=True)
+
+
+@app.get(
+    "/api/scans/{job_id}/events",
+    dependencies=_guarded,
+    summary="Live scan progress as Server-Sent Events",
+)
+def api_scan_events(job_id: str) -> StreamingResponse:
+    """Stream ``status`` frames until the scan finishes.
+
+    Clients that can use ``EventSource`` should connect here instead of
+    polling ``GET /api/scans/{id}`` every second. Pass the bearer token as
+    ``?token=...`` because browser EventSource cannot set headers. The
+    stream never includes credentials or the report body.
+    """
+    if get_job(job_id) is None:
+        raise HTTPException(status_code=404, detail="unknown scan id")
+    return StreamingResponse(
+        _scan_event_stream(job_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.delete(

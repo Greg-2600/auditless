@@ -386,6 +386,20 @@ def test_index_supports_light_dark_and_report_printing(client):
     assert "window.print()" in html
 
 
+def test_index_streams_live_scan_progress(client):
+    """The UI prefers EventSource for live progress and keeps poll fallback."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert 'new EventSource("/api/scans/"+cur+"/events"+q)' in html
+    assert 'addEventListener("status"' in html
+    assert 'addEventListener("done"' in html
+    assert "encodeURIComponent(TOK)" in html
+    assert "function pollFallback()" in html
+    assert 'const j=await api("/api/scans/"+cur);' in html
+
+
 def test_index_host_trend_points_open_reports(client):
     """Trend points and timeline rows drill down to the stored report."""
     import urllib.request
@@ -436,6 +450,69 @@ def test_unknown_scan_id_404(client):
     with pytest.raises(ApiError) as exc_info:
         client.get_scan("nope123")
     assert exc_info.value.status == 404
+
+
+def test_scan_events_stream_status_and_done(client):
+    """The SSE endpoint streams sanitized status frames, never the report."""
+    dashboard._register_job(
+        dashboard.ScanJob(
+            id="sse-done",
+            hostname="web-01",
+            username="root",
+            status="done",
+            progress="complete",
+            log="scan complete\n",
+        )
+    )
+    try:
+        events = client.scan_events("sse-done")
+    finally:
+        dashboard.delete_job("sse-done")
+
+    assert events.startswith("event: status\n")
+    assert '"status":"done"' in events
+    assert "event: done" in events
+    assert '"report"' not in events
+    assert events.count("data:") >= 2
+
+
+def test_scan_events_unknown_id_404(client):
+    with pytest.raises(ApiError) as exc_info:
+        client.scan_events("missing-scan")
+    assert exc_info.value.status == 404
+
+
+def test_scan_event_stream_emits_progress_changes():
+    """Status frames follow the live job until it reaches a terminal state."""
+    dashboard._register_job(
+        dashboard.ScanJob(
+            id="sse-live",
+            hostname="db-01",
+            username="root",
+            status="running",
+            progress="connecting",
+        )
+    )
+    try:
+        stream = dashboard._scan_event_stream(
+            "sse-live", poll_seconds=0.0, max_seconds=5.0
+        )
+        first = next(stream)
+        assert '"status":"running"' in first
+        assert '"progress":"connecting"' in first
+        job = get_job("sse-live")
+        assert job is not None
+        job.status = "done"
+        job.progress = "complete"
+        job.report = canned_report()
+        job.finished_at = time.time()
+        rest = list(stream)
+    finally:
+        dashboard.delete_job("sse-live")
+
+    assert any("event: status" in frame for frame in rest)
+    assert any("event: done" in frame for frame in rest)
+    assert any('"hardening_index":50' in frame for frame in rest)
 
 
 def test_full_scan_flow_hides_password(client, monkeypatch):
@@ -560,6 +637,7 @@ def test_openapi_spec_is_complete(client):
         "/api/scans/range",
         "/api/scans/{job_id}",
         "/api/scans/{job_id}/report",
+        "/api/scans/{job_id}/events",
         "/api/profiles",
         "/api/hosts",
         "/api/hosts/export",
