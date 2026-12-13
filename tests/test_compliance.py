@@ -8,6 +8,7 @@ from auditless.compliance import (
     FRAMEWORKS,
     TEST_CIS,
     UNMAPPED_REASONS,
+    compliance_evidence,
     compliance_summary,
     compliance_trend,
     framework_by_ref,
@@ -76,6 +77,81 @@ def test_compliance_warn_halves_control():
     summary = compliance_summary(_report(("SSH-7408", "warn")))
     assert summary["controls"][0]["score"] == 50
     assert summary["overall_score"] == 50
+
+
+def test_compliance_evidence_traces_control_verdicts():
+    """Every control carries the detail that proved each contributing check."""
+    report = {
+        "checks": [
+            {
+                "test_id": "BOOT-5122",
+                "item": "Bootloader password",
+                "status": "pass",
+                "details": "grub password set on 10.1.2.3",
+            },
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "invalid user alice from 192.0.2.10 port 22",
+            },
+            {
+                "test_id": "STOR-6310",
+                "item": "Disk capacity",
+                "status": "pass",
+                "details": "disk usage 12%",
+            },
+        ]
+    }
+    evidence = compliance_evidence(report, "cis-ubuntu22")
+    assert evidence["framework"] == "cis-ubuntu22"
+    assert evidence["overall_score"] == 50
+    assert [e["test_id"] for e in evidence["extended"]] == ["STOR-6310"]
+    by_control = {c["control"]: c for c in evidence["controls"]}
+    assert by_control["1.4.1"]["evidence"] == [
+        {
+            "test_id": "BOOT-5122",
+            "item": "Bootloader password",
+            "status": "pass",
+            "detail": "grub password set on 10.1.2.3",
+        }
+    ]
+    assert by_control["5.2"]["status"] == "fail"
+    assert by_control["5.2"]["evidence"][0]["detail"].startswith("invalid user")
+
+
+def test_compliance_evidence_redacts_identifiers():
+    """The same ips/users policy as report redaction applies to evidence."""
+    report = {
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "invalid user alice from 192.0.2.10 port 22",
+            }
+        ]
+    }
+    evidence = compliance_evidence(report, redact=["ips", "users"])
+    assert evidence["redaction"] == ["ips", "users"]
+    detail = evidence["controls"][0]["evidence"][0]["detail"]
+    assert "alice" not in detail
+    assert "192.0.2.10" not in detail
+    assert "[REDACTED-USER]" in detail
+    assert "[REDACTED-IP]" in detail
+
+
+def test_compliance_evidence_rejects_unknown_redaction():
+    with pytest.raises(ValueError, match="unknown redaction kind"):
+        compliance_evidence({"checks": []}, "cis-ubuntu22", redact=["hostnames"])
+
+
+def test_compliance_evidence_defaults_missing_details_to_empty():
+    report = {
+        "checks": [{"test_id": "BOOT-5122", "item": "Bootloader", "status": "pass"}]
+    }
+    evidence = compliance_evidence(report)
+    assert evidence["controls"][0]["evidence"][0]["detail"] == ""
 
 
 def test_compliance_empty_report():
@@ -584,7 +660,7 @@ def _canned_compliance_report():
                 "item": "Bootloader",
                 "category": "Boot",
                 "status": "pass",
-                "details": "",
+                "details": "grub password set on 10.1.2.3",
                 "recommendation": "",
             },
             {
@@ -592,7 +668,7 @@ def _canned_compliance_report():
                 "item": "SSH",
                 "category": "Auth",
                 "status": "warn",
-                "details": "",
+                "details": "invalid user alice from 192.0.2.10 port 22",
                 "recommendation": "",
             },
             {
@@ -619,6 +695,9 @@ def test_host_compliance_endpoint(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.host_compliance(host["id"])
     assert exc_info.value.status == 409  # no completed report yet
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence(host["id"])
+    assert exc_info.value.status == 409
     done = client.wait_for(client.start_scan(host_id=host["id"], password="x")["id"])
     assert done["status"] == "done"
     comp = client.host_compliance(host["id"])
@@ -635,11 +714,32 @@ def test_host_compliance_endpoint(client, monkeypatch):
     pinned = client.compliance_v1_host(host["id"], framework="cis-ubuntu22@v2.0.0")
     assert pinned["framework_ref"] == "cis-ubuntu22@v2.0.0"
     assert pinned["controls"] == comp["controls"]
+    evidence = client.compliance_v1_host_evidence(host["id"])
+    assert evidence["api_version"] == "v1"
+    assert evidence["host_id"] == host["id"]
+    ev_by_control = {c["control"]: c for c in evidence["controls"]}
+    assert ev_by_control["1.4.1"]["evidence"][0]["detail"] == (
+        "grub password set on 10.1.2.3"
+    )
+    redacted = client.compliance_v1_host_evidence(host["id"], redact="ips,users")
+    detail = redacted["controls"][0]["evidence"][0]["detail"]
+    assert redacted["redaction"] == ["ips", "users"]
+    assert "10.1.2.3" not in detail
+    assert "[REDACTED-IP]" in detail
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence(host["id"], redact="hostnames")
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence(host["id"], framework="soc2")
+    assert exc_info.value.status == 400
     with pytest.raises(ApiError) as exc_info:
         client.host_compliance("missing")
     assert exc_info.value.status == 404
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_host("missing")
+    assert exc_info.value.status == 404
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence("missing")
     assert exc_info.value.status == 404
 
 

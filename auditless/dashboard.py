@@ -2651,26 +2651,39 @@ def _compliance_controls_payload(framework: str) -> dict:
     }
 
 
-def _host_compliance_payload(host_id: str, framework: str) -> dict:
-    """Shared host-score payload for legacy and v1 compliance routes."""
+def _latest_completed_report(host_id: str) -> dict | None:
+    """Newest completed stored report payload for a host, if any."""
     import json as _json
 
-    from .compliance import compliance_summary, framework_by_ref
-
-    if framework != "auto":
-        try:
-            framework_by_ref(framework)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="unknown framework") from exc
-    if not get_store().get_host(host_id):
-        raise HTTPException(status_code=404, detail="unknown host")
-    latest = None
     for row in get_store().list_reports(host_id, limit=20):
         if row["status"] == "done":
             full = get_store().get_report(row["id"])
             if full and full.get("report_json"):
-                latest = _json.loads(full["report_json"])
-                break
+                parsed: dict = _json.loads(full["report_json"])
+                return parsed
+    return None
+
+
+def _check_compliance_framework(framework: str) -> None:
+    """Reject an unknown framework id before loading a report."""
+    from .compliance import framework_by_ref
+
+    if framework == "auto":
+        return
+    try:
+        framework_by_ref(framework)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="unknown framework") from exc
+
+
+def _host_compliance_payload(host_id: str, framework: str) -> dict:
+    """Shared host-score payload for legacy and v1 compliance routes."""
+    from .compliance import compliance_summary
+
+    _check_compliance_framework(framework)
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    latest = _latest_completed_report(host_id)
     if latest is None:
         raise HTTPException(status_code=409, detail="no completed report")
     try:
@@ -2681,17 +2694,38 @@ def _host_compliance_payload(host_id: str, framework: str) -> dict:
     return result
 
 
+def _host_compliance_evidence_payload(
+    host_id: str, framework: str, redact: str
+) -> dict:
+    """Per-control evidence payload with optional redaction."""
+    from .compliance import compliance_evidence
+    from .redaction import parse_redact_kinds
+
+    _check_compliance_framework(framework)
+    try:
+        kinds = parse_redact_kinds(redact)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    latest = _latest_completed_report(host_id)
+    if latest is None:
+        raise HTTPException(status_code=409, detail="no completed report")
+    try:
+        result = compliance_evidence(latest, framework, kinds)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result["host_id"] = host_id
+    return result
+
+
 def _host_compliance_trend_payload(host_id: str, framework: str, limit: int) -> dict:
     """Score a host's recent completed reports, oldest first, with deltas."""
     import json as _json
 
-    from .compliance import compliance_trend, framework_by_ref
+    from .compliance import compliance_trend
 
-    if framework != "auto":
-        try:
-            framework_by_ref(framework)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="unknown framework") from exc
+    _check_compliance_framework(framework)
     if not get_store().get_host(host_id):
         raise HTTPException(status_code=404, detail="unknown host")
     entries = []
@@ -2744,6 +2778,27 @@ def api_host_compliance_trend(
 ) -> dict:
     """Legacy alias for the versioned host compliance trend route."""
     return _host_compliance_trend_payload(host_id, framework, limit)
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}/evidence",
+    summary="Per-control evidence for a host's latest report (API v1)",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host_evidence(
+    host_id: str,
+    framework: str = "auto",
+    redact: str = "",
+) -> dict:
+    """Export the evidence behind each control verdict (optionally redacted).
+
+    ``redact`` accepts the same comma-separated kinds as the CLI
+    ``--redact`` flag (``ips``, ``users``).
+    """
+    return {
+        "api_version": "v1",
+        **_host_compliance_evidence_payload(host_id, framework, redact),
+    }
 
 
 @app.get(

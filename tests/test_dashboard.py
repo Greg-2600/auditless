@@ -668,6 +668,7 @@ def test_openapi_spec_is_complete(client):
         "/api/compliance/v1/controls",
         "/api/compliance/v1/hosts/{host_id}",
         "/api/compliance/v1/hosts/{host_id}/trend",
+        "/api/compliance/v1/hosts/{host_id}/evidence",
         "/api/hosts/{host_id}/compliance",
         "/api/hosts/{host_id}/compliance/trend",
         "/api/remediations",

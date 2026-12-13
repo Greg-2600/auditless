@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-control compliance evidence export
+  (`GET /api/compliance/v1/hosts/{id}/evidence`): every contributing
+  test ID, status and human-readable detail behind a control verdict,
+  with the same `ips`/`users` redaction kinds as the CLI `--redact`
+  flag for safe sharing (roadmap 73).
 - Live scan progress via Server-Sent Events
   (`GET /api/scans/{id}/events`): the endpoint streams sanitized status
   frames until the scan finishes, and the dashboard uses `EventSource`
