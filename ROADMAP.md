@@ -112,7 +112,11 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 66 — [P2] DISA STIG (RHEL 9) overlay, partial/best-effort with explicit gaps. `compliance` (effort: L)
 - [ ] 67 — [P2] NIST 800-53 rev5 overlay (control → test-ID traceability matrix). `compliance` (effort: L)
 - [x] 68 — [P2] SOC 2 CC7 overlay (change/logging/availability evidence mapping). `compliance` (effort: M) (done: `soc2-cc7` pins the 2017 TSC CC7 overlay, maps configuration drift to CC7.1, anomaly/integrity monitoring to CC7.2, audit evidence to CC7.3 and recovery/availability to CC7.5, and explicitly leaves CC7.4 incident response as a process control with no automated check)
-- [ ] 69 — [P2] ISO 27001:2022 Annex A overlay. `compliance` (effort: M)
+- [x] 69 — [P2] ISO 27001:2022 Annex A overlay. `compliance` (effort: M)
+  (done: `iso27001@2022` maps every registry ID to Annex A access,
+  authentication, records, configuration, logging, monitoring, cryptography
+  and application controls or an explicit gap; both dashboard selectors and
+  offline catalog/scoring tests cover it)
 - [ ] 70 — [P2] HIPAA technical-safeguards overlay. `compliance` (effort: M)
 - [ ] 71 — [P2] PCI-DSS 4.0 overlay expansion (today focused subset → full Req 1,2,5,10,11 coverage statement). `compliance` (effort: M)
 - [ ] 72 — [P2] Custom-framework authoring (`docs/COMPLIANCE_AUTHORING.md` + YAML schema + `auditless compliance lint`). `compliance` (effort: M)

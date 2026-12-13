@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integrity monitoring (CC7.2), audit evidence (CC7.3) and
   recovery/availability (CC7.5), with explicit unmapped reasons
   (roadmap 68).
+- ISO/IEC 27001:2022 Annex A overlay (`iso27001@2022`): maps shipped
+  checks to access, authentication, records, capacity, malware,
+  vulnerability, configuration, logging, monitoring, cryptography and
+  application controls, while leaving organizational, people and
+  physical controls as explicit gaps (roadmap 69).
 
 ## [4.0.0] - 2026-11-21
 

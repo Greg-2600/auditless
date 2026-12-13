@@ -1,7 +1,8 @@
 """Compliance mapping and scoring across frameworks (best effort).
 
 Ships CIS mappings for Ubuntu 22.04/24.04, Debian 12/13, RHEL 9, Rocky
-Linux 9 and AlmaLinux OS 9 plus PCI-DSS 4.0 and SOC 2 CC7 overlays.
+Linux 9 and AlmaLinux OS 9 plus PCI-DSS 4.0, SOC 2 CC7 and ISO/IEC
+27001:2022 Annex A overlays.
 Mappings carry a level (direct = the check validates the control, partial =
 adjacent coverage);
 checks with no corresponding control land in the "extended" bucket and
@@ -456,6 +457,155 @@ SOC2_UNMAPPED.update(
     }
 )
 
+ISO_SECTION_NAMES = {
+    "A.5": "Organizational controls",
+    "A.6": "People controls",
+    "A.7": "Physical controls",
+    "A.8": "Technological controls",
+}
+
+ISO_CONTROL_TITLES = {
+    "A.5.7": "Threat intelligence",
+    "A.5.15": "Access control",
+    "A.5.17": "Authentication information",
+    "A.5.33": "Protection of records",
+    "A.7.4": "Physical security monitoring",
+    "A.8.1": "User endpoint devices",
+    "A.8.2": "Privileged access rights",
+    "A.8.3": "Information access restriction",
+    "A.8.4": "Access to source code",
+    "A.8.5": "Secure authentication",
+    "A.8.6": "Capacity management",
+    "A.8.7": "Protection against malware",
+    "A.8.8": "Management of technical vulnerabilities",
+    "A.8.9": "Configuration management",
+    "A.8.13": "Information backup",
+    "A.8.15": "Logging",
+    "A.8.16": "Monitoring activities",
+    "A.8.17": "Clock synchronization",
+    "A.8.18": "Use of privileged utility programs",
+    "A.8.20": "Networks security",
+    "A.8.21": "Security of network services",
+    "A.8.22": "Segregation of networks",
+    "A.8.24": "Use of cryptography",
+    "A.8.26": "Application security requirements",
+    "A.8.28": "Secure coding",
+    "A.8.29": "Security testing in development and acceptance",
+    "A.8.32": "Change management",
+    "A.8.34": "Protection of information systems during audit testing",
+}
+
+# Best-effort Annex A overlay: only controls with direct or adjacent
+# technical evidence are mapped. Organizational, people and physical
+# controls (A.6, A.7, and most of A.5) are process controls with no
+# automated check, so they stay out of the mapping instead of inflating
+# coverage. Everything else gets an explicit unmapped reason below.
+ISO_MAPPING: dict[str, list[tuple[str, str]]] = {
+    # A.5 — organizational access, authentication and record controls.
+    "AUTH-9234": [("A.5.15", "partial"), ("A.8.2", "partial")],
+    "AUTH-9328": [("A.5.15", "partial")],
+    "AUTH-9340": [("A.5.15", "partial"), ("A.8.16", "partial")],
+    "AUTH-9341": [("A.5.15", "partial"), ("A.8.2", "partial")],
+    "AUTH-9230": [("A.5.17", "direct"), ("A.8.5", "direct")],
+    "AUTH-9252": [("A.5.17", "partial"), ("A.8.5", "partial")],
+    "AUTH-9350": [("A.5.17", "partial"), ("A.8.5", "partial")],
+    "AUTH-9408": [("A.5.17", "partial"), ("A.8.5", "partial")],
+    "SSH-7408": [
+        ("A.5.17", "partial"),
+        ("A.8.5", "direct"),
+        ("A.8.9", "partial"),
+        ("A.8.24", "partial"),
+    ],
+    "ACCT-5000": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "ACCT-5001": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "ACCT-5002": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "ACCT-5003": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "ACCT-5004": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "ACCT-5005": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "ACCT-5006": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "ACCT-5007": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "LOGG-2138": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    "LOGG-2154": [("A.5.33", "partial"), ("A.8.15", "partial")],
+    # A.8 — technological controls.
+    "USB-1000": [("A.8.1", "direct")],
+    "FILE-6310": [("A.8.3", "partial")],
+    "FILE-6311": [("A.8.3", "partial")],
+    "FILE-6312": [("A.8.3", "partial")],
+    "FILE-6362": [("A.8.3", "partial")],
+    "FILE-7524": [("A.8.3", "partial")],
+    "FILE-7525": [("A.8.3", "partial"), ("A.8.18", "partial")],
+    "TOOL-5002": [("A.8.4", "partial")],
+    "HRDN-7220": [("A.8.4", "partial")],
+    "CPU-1620": [("A.8.6", "partial")],
+    "MEM-2914": [("A.8.6", "partial")],
+    "STOR-6310": [("A.8.6", "direct")],
+    "MALW-3280": [("A.8.7", "partial")],
+    "MALW-3288": [("A.8.7", "partial")],
+    "MALW-3292": [("A.8.7", "partial")],
+    "KERN-5830": [("A.8.8", "partial")],
+    "KRNL-5788": [("A.8.8", "partial")],
+    "PKGS-7380": [("A.8.8", "partial")],
+    "PKGS-7388": [("A.8.8", "direct")],
+    "BOOT-5122": [("A.8.9", "partial")],
+    "FIRE-4512": [
+        ("A.8.9", "partial"),
+        ("A.8.20", "direct"),
+        ("A.8.21", "partial"),
+    ],
+    "FS-3010": [("A.8.9", "partial")],
+    "FS-3011": [("A.8.9", "partial")],
+    "FS-3012": [("A.8.9", "partial")],
+    "FS-3013": [("A.8.9", "partial")],
+    "FS-3014": [("A.8.9", "partial")],
+    "INSE-8016": [("A.8.9", "partial")],
+    "KERN-5820": [("A.8.9", "partial")],
+    "KERN-5822": [("A.8.9", "partial")],
+    "SCHD-7230": [("A.8.9", "partial")],
+    "SHLL-6202": [("A.8.9", "partial")],
+    "CONT-8104": [("A.8.16", "partial")],
+    "CONT-8107": [("A.8.16", "partial")],
+    "CONT-8108": [("A.8.16", "partial")],
+    "FILE-6374": [("A.8.16", "partial")],
+    "FINT-4316": [("A.8.16", "partial"), ("A.8.32", "partial")],
+    "FINT-4350": [("A.8.16", "partial"), ("A.8.32", "partial")],
+    "FINT-4402": [("A.8.16", "partial"), ("A.8.32", "partial")],
+    "NETW-3030": [("A.8.16", "partial"), ("A.8.20", "partial")],
+    "NETW-3032": [("A.8.16", "partial")],
+    "NETW-3035": [("A.8.16", "partial")],
+    "NETW-3200": [("A.8.16", "partial")],
+    "PROC-3602": [("A.8.16", "partial")],
+    "PROC-3612": [("A.8.16", "partial")],
+    "TIME-3104": [("A.8.17", "direct")],
+    "TIME-3105": [("A.8.17", "partial")],
+    "AUTH-9283": [("A.8.18", "partial")],
+    "NAME-4016": [("A.8.20", "partial"), ("A.8.21", "partial")],
+    "NFS-3000": [
+        ("A.8.20", "partial"),
+        ("A.8.21", "partial"),
+        ("A.8.22", "partial"),
+    ],
+    "TLS-4500": [("A.8.24", "direct")],
+    "DBS-1000": [("A.8.26", "partial")],
+    "DBS-1001": [("A.8.26", "partial")],
+    "DBS-1002": [("A.8.26", "partial")],
+    "DBS-1003": [("A.8.26", "partial")],
+    "DBS-1004": [("A.8.26", "partial")],
+    "DBS-1005": [("A.8.26", "partial")],
+    "DBS-1006": [("A.8.26", "partial")],
+    "DBS-1007": [("A.8.26", "partial")],
+    "DBS-1008": [("A.8.26", "partial")],
+    "DBS-1804": [("A.8.26", "partial")],
+    "HTTP-6622": [("A.8.26", "partial")],
+    "MAIL-8816": [("A.8.26", "partial")],
+    "PHP-2320": [("A.8.26", "partial"), ("A.8.28", "partial")],
+}
+
+ISO_UNMAPPED: dict[str, str] = {
+    tid: "no ISO/IEC 27001:2022 Annex A control maps to this check"
+    for tid in set(TEST_CIS) | set(UNMAPPED_REASONS)
+    if tid not in ISO_MAPPING
+}
+
 FRAMEWORKS: dict[str, Framework] = {
     "cis-ubuntu22": Framework(
         id="cis-ubuntu22",
@@ -537,6 +687,15 @@ FRAMEWORKS: dict[str, Framework] = {
         titles=SOC2_CONTROL_TITLES,
         mapping=SOC2_MAPPING,
         unmapped=SOC2_UNMAPPED,
+    ),
+    "iso27001": Framework(
+        id="iso27001",
+        title="ISO/IEC 27001 Annex A",
+        version="2022",
+        sections=ISO_SECTION_NAMES,
+        titles=ISO_CONTROL_TITLES,
+        mapping=ISO_MAPPING,
+        unmapped=ISO_UNMAPPED,
     ),
 }
 
@@ -629,6 +788,22 @@ def _score_of(status: str) -> float:
     return {"pass": 1.0, "warn": 0.5, "fail": 0.0}.get(status, 0.0)
 
 
+def _section_for(control: str, sections: dict[str, str]) -> str:
+    """Return the longest configured section prefix for ``control``.
+
+    Most benchmarks use the first dotted component (``1.4.1`` -> ``1``)
+    or a whole prefix (``CC7.1`` -> ``CC7``), but ISO Annex A identifiers
+    carry a leading letter (``A.8.15`` -> ``A.8``). Longest-prefix
+    matching keeps every framework's grouping intact.
+    """
+    matches = [
+        key for key in sections if control == key or control.startswith(f"{key}.")
+    ]
+    if matches:
+        return max(matches, key=len)
+    return control.split(".")[0]
+
+
 def compliance_summary(report: dict, framework: str = "auto") -> dict:
     """Score a stored report dict against a compliance framework.
 
@@ -709,7 +884,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
         else:
             worst = "unknown"
             score = None
-        section = control.split(".")[0]
+        section = _section_for(control, active.sections)
         controls.append(
             {
                 "control": control,
@@ -722,7 +897,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
             }
         )
         sec = sections.setdefault(
-            control.split(".")[0],
+            section,
             {"section": active.sections.get(section, section), "scores": []},
         )
         if score is not None:
