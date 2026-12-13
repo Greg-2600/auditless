@@ -9,6 +9,7 @@ from auditless.compliance import (
     TEST_CIS,
     UNMAPPED_REASONS,
     compliance_summary,
+    compliance_trend,
     framework_by_ref,
     framework_catalog,
 )
@@ -82,6 +83,56 @@ def test_compliance_empty_report():
     assert summary["overall_score"] == 0
     assert summary["controls"] == []
     assert summary["coverage"]["percent"] == 0
+
+
+def test_compliance_trend_orders_points_and_diffs_sections():
+    """Trend points are oldest-first and deltas compare window ends."""
+    entries = [
+        {
+            "report_id": "new",
+            "created_at": 300.0,
+            "report": _report(("BOOT-5122", "pass"), ("SSH-7408", "pass")),
+        },
+        {
+            "report_id": "mid",
+            "created_at": 200.0,
+            "report": _report(("BOOT-5122", "pass"), ("SSH-7408", "fail")),
+        },
+        {
+            "report_id": "old",
+            "created_at": 100.0,
+            "report": _report(("BOOT-5122", "fail"), ("SSH-7408", "fail")),
+        },
+    ]
+    trend = compliance_trend(entries, "cis-ubuntu22")
+    assert [point["report_id"] for point in trend["points"]] == ["old", "mid", "new"]
+    assert [point["overall_score"] for point in trend["points"]] == [0, 50, 100]
+    assert trend["framework"] == "cis-ubuntu22"
+    assert trend["delta"]["overall"] == 100
+    assert trend["delta"]["sections"] == {"1": 100, "5": 100}
+    assert trend["section_titles"]["1"] == "Initial Setup"
+    assert trend["section_titles"]["5"] == ("Access, Authentication and Authorization")
+
+
+def test_compliance_trend_limit_and_single_point():
+    """Only the newest entries are scored, and one point has no delta."""
+    entries = [
+        {"report_id": str(i), "created_at": float(i), "report": _report()}
+        for i in range(3)
+    ]
+    limited = compliance_trend(entries, limit=2)
+    assert [point["report_id"] for point in limited["points"]] == ["1", "0"]
+    assert limited["delta"] == {
+        "overall": 0,
+        "sections": {},
+    }
+    single = compliance_trend(entries[:1], limit=1)
+    assert single["delta"] == {"overall": None, "sections": {}}
+    empty = compliance_trend([])
+    assert empty["points"] == []
+    assert empty["delta"] == {"overall": None, "sections": {}}
+    with pytest.raises(ValueError):
+        compliance_trend(entries, limit=0)
 
 
 def test_detect_framework():

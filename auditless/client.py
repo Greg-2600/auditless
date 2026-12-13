@@ -601,6 +601,28 @@ class ApiClient:
         )
         return result
 
+    def compliance_v1_host_trend(
+        self, host_id: str, framework: str = "auto", limit: int = 20
+    ) -> dict[str, Any]:
+        """Compliance score trend (GET /api/compliance/v1/hosts/{id}/trend)."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}/trend",
+            params={"framework": framework, "limit": str(limit)},
+        )
+        return result
+
+    def host_compliance_trend(
+        self, host_id: str, framework: str = "auto", limit: int = 20
+    ) -> dict[str, Any]:
+        """Legacy compliance trend (GET /api/hosts/{id}/compliance/trend)."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/hosts/{host_id}/compliance/trend",
+            params={"framework": framework, "limit": str(limit)},
+        )
+        return result
+
     def wait_for(
         self, job_id: str, deadline: float = 30.0, interval: float = 0.3
     ) -> dict[str, Any]:

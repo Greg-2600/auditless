@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-host compliance trend (`GET /api/compliance/v1/hosts/{id}/trend`,
+  legacy alias `/api/hosts/{id}/compliance/trend`): scores recent
+  completed reports oldest-first with overall and per-section deltas,
+  and the dashboard Compliance trend card renders the history and
+  section changes for the selected host (roadmap 74).
 - Per-host scan timeline drill-down: fleet trend points and the report
   history list below the sparkline open the archived report, with
   keyboard support (roadmap 30).
