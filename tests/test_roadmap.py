@@ -2,10 +2,13 @@
 
 import importlib.util
 import pathlib
+import re
 import types
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "roadmap.py"
 ROADMAP = pathlib.Path(__file__).resolve().parent.parent / "ROADMAP.md"
+STATUS = re.compile(r"Status: \*\*(\d+) shipped / (\d+) pending\*\*")
+IN_FLIGHT = re.compile(r"\(in flight: PR #(\d+)\)")
 
 
 def _mod() -> types.ModuleType:
@@ -63,3 +66,35 @@ def test_milestone_report_hit() -> None:
     out = mod.milestone_report(50, 200)
     assert "milestone hit: 50/200" in out
     assert "ROADMAP-REVIEW-050.md" in out
+
+
+def test_status_line_matches_checked_and_pending_items() -> None:
+    """Guard: the summary header never drifts from the checkboxes."""
+    mod = _mod()
+    text = ROADMAP.read_text(encoding="utf-8")
+    items = mod.parse_items(text)
+    match = STATUS.search(text)
+    assert match is not None, "ROADMAP.md is missing the status summary"
+    shipped, pending = (int(group) for group in match.groups())
+    assert shipped == sum(1 for item in items if item["done"])
+    assert pending == sum(1 for item in items if not item["done"])
+    assert shipped + pending == len(items)
+
+
+def test_in_flight_annotations_are_pending_and_reference_a_pr() -> None:
+    """Guard: in-flight work stays unchecked and cites a PR number."""
+    text = ROADMAP.read_text(encoding="utf-8")
+    for line in text.splitlines():
+        if "in flight" not in line:
+            continue
+        assert line.startswith("- [ ] "), line
+        match = IN_FLIGHT.search(line)
+        assert match is not None, f"malformed in-flight annotation: {line}"
+        assert int(match.group(1)) > 0
+
+
+def test_every_item_declares_an_area_and_effort() -> None:
+    """Guard: new backlog entries keep the documented item shape."""
+    mod = _mod()
+    for item in mod.parse_items(ROADMAP.read_text(encoding="utf-8")):
+        assert re.search(r"`[^`]+` \(effort: [SML]\)", item["title"]), item["n"]

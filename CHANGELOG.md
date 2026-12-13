@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application controls, while leaving organizational, people and
   physical controls as explicit gaps (roadmap 69).
 
+### Changed
+
+- Refreshed `ROADMAP.md` against `main`: twelve delivered items are now
+  checked with verification notes, open work is marked in flight, and
+  five small follow-ups (160–164) were added. A roadmap test now keeps
+  the summary counts, item shape and in-flight annotations honest.
+
 ## [4.0.0] - 2026-11-21
 
 ### BREAKING
