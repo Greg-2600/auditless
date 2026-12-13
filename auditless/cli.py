@@ -372,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
         return _sbom_cli(list(raw[1:]))
     if raw and raw[0] == "new-check":
         return _new_check_cli(list(raw[1:]))
+    if raw and raw[0] == "report":
+        return _report_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -748,6 +750,56 @@ def _summary_cli(args: list[str]) -> int:
         print(f"Executive summary written to {opts.output}")
     else:
         print(text, end="")
+    return 0
+
+
+def _report_cli(args: list[str]) -> int:
+    """Handle `auditless report verify REPORT.json` (returns the exit code)."""
+    from .executive import load_report
+    from .report_verify import verify_report
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless report verify REPORT.json [options]")
+        print()
+        print("Validate an archived JSON report before ingest or archival.")
+        print("Checks the schema version, required sections and check results.")
+        print("Exit 0 when valid, 1 when problems are found, 2 on misuse.")
+        print()
+        print("REPORT.json may be '-' to read the report from stdin.")
+        return 0
+    if args[0] != "verify":
+        print("usage: auditless report verify REPORT.json", file=sys.stderr)
+        return 2
+
+    parser = argparse.ArgumentParser(
+        prog="auditless report verify",
+        description="Validate an Auditless JSON report.",
+    )
+    parser.add_argument("report", help="JSON report path ('-' for stdin)")
+    try:
+        opts = parser.parse_args(args[1:])
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    try:
+        data = load_report(opts.report)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    errors = verify_report(data)
+    if errors:
+        print(f"error: {opts.report}: {len(errors)} problem(s)", file=sys.stderr)
+        for error in errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
+
+    scan_info = data["scan_info"]
+    checks = data["checks"]
+    print(
+        f"report OK: {opts.report} "
+        f"(schema {scan_info['schema_version']}, {len(checks)} checks)"
+    )
     return 0
 
 
