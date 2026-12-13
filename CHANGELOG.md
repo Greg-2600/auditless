@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI exit-policy flags for scans: `--fail-on-fail`, `--fail-on-warn`
+  and `--fail-on-unknown` make the CLI exit 1 on the selected finding
+  statuses without parsing JSON. A completed scan still exits 0 by
+  default; once any flag is used FAIL findings always count, and
+  `--fail-on-warn`/`--fail-on-unknown` add WARN/UNKNOWN respectively
+  (roadmap 161).
 - `auditless report verify REPORT.json` validates an archived report
   offline before ingest or archival: it pins the schema version
   (`scan_info.schema_version`, now emitted as `1.0`), checks every
