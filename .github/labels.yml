@@ -1,0 +1,39 @@
+# Canonical GitHub label definitions for Greg-2600/auditless.
+# Apply with: python scripts/sync_labels.py --apply (dry-run by default).
+# Keep names in sync with .github/ISSUE_TEMPLATE labels and dependabot.yml.
+- name: bug
+  color: d73a4a
+  description: Something is not working
+- name: enhancement
+  color: a2eeef
+  description: New feature or improvement
+- name: triage
+  color: fbca04
+  description: Needs maintainer triage
+- name: good first issue
+  color: 7057ff
+  description: Newcomer-friendly task with a clear, small scope
+- name: help wanted
+  color: 008672
+  description: Maintainers would welcome community help
+- name: documentation
+  color: 0075ca
+  description: Documentation-only change
+- name: roadmap
+  color: 5319e7
+  description: Implements a numbered ROADMAP.md item
+- name: security
+  color: b60205
+  description: Security-sensitive change; avoid public exploit detail
+- name: dependencies
+  color: 0366d6
+  description: Dependency update
+- name: python
+  color: 2b67c6
+  description: Python dependency or runtime
+- name: docker
+  color: 2496ed
+  description: Container image or Dockerfile
+- name: github-actions
+  color: 2088ff
+  description: GitHub Actions workflow or action update
