@@ -5,7 +5,7 @@
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
 > Last refreshed 2026-12-13 against `main`; delivered items were verified
 > in code and tests, not just by merge history.
-> Status: **82 shipped / 82 pending** (164 items). Suite: **1624 passed / 16 skipped** (e2e in CI).
+> Status: **83 shipped / 81 pending** (164 items). Suite: **1626 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -250,7 +250,11 @@ one loop can deliver each end to end.
   every status and combination, and the counted violation summary goes to
   stderr)
 - [ ] 162 — [P3] `auditless checks list --format json` to expose test IDs, categories, severities and remediation links to inventory tooling. `cli` (effort: S)
-- [ ] 163 — [P4] Regression fixtures for report redaction edge cases (IPv6-mapped IPv4, MAC addresses, CIDR suffixes) plus a short limitations note. `tests` (effort: S)
+- [x] 163 — [P4] Regression fixtures for report redaction edge cases (IPv6-mapped IPv4, MAC addresses, CIDR suffixes) plus a short limitations note. `tests` (effort: S)
+  (done: `--redact ips` replaces an IPv6-mapped IPv4 literal as one
+  placeholder instead of leaving its `::ffff:` prefix, offline fixtures
+  lock mapped/CIDR/MAC behaviour, and the README notes the best-effort
+  limitations)
 - [ ] 164 — [P4] Dashboard empty-state audit: every card explains the next action when no hosts, reports, schedules or tokens exist. `ui` (effort: S)
 
 ---
