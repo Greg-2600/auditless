@@ -29,7 +29,10 @@ from dataclasses import dataclass, field
 # A fix that matches any of these is still reviewable but never runs without
 # the approver typing its id, both in the API and in the shell export.
 DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("recursive delete", re.compile(r"\brm\s+(?:-[^\s]*r[^\s]*|--recursive)\b", re.I)),
+    (
+        "recursive delete",
+        re.compile(r"\brm\b[^;\n|]*?\s(?:-[A-Za-z]*r[A-Za-z]*|--recursive)\b", re.I),
+    ),
     ("filesystem format", re.compile(r"\bmkfs(?:\.[a-z0-9]+)?\b", re.I)),
     ("raw device write", re.compile(r"\bdd\b[^;\n]*\bof=/dev/", re.I)),
     (

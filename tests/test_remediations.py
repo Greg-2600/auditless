@@ -147,6 +147,44 @@ def test_authoring_guide_documents_reload_discipline():
     assert "never restart" in guide
 
 
+def test_render_joins_script_lines_for_dry_run():
+    entry = Remediation(
+        id="x",
+        title="t",
+        risk="safe",
+        description="d",
+        preconditions="p",
+        script=["sudo -S true", "echo done"],
+    )
+    assert entry.render() == "sudo -S true\necho done"
+
+
+def test_render_empty_script_is_empty():
+    entry = Remediation(
+        id="x",
+        title="t",
+        risk="safe",
+        description="d",
+        preconditions="p",
+    )
+    assert entry.render() == ""
+
+
+def test_dangerous_commands_finds_recursion_in_separate_short_flags():
+    """rm -f -r is still recursive and must require typed confirmation."""
+    assert dangerous_commands(["rm -f -r /var/tmp/x"]) == ["recursive delete"]
+    assert dangerous_commands(["sudo rm -f -R /var/tmp/x"]) == ["recursive delete"]
+
+
+def test_dangerous_commands_ignores_non_recursive_long_options():
+    """Long options containing an 'r' are not recursive on their own."""
+    assert dangerous_commands(["rm --force /var/tmp/x"]) == []
+    assert dangerous_commands(["rm --interactive /var/tmp/x"]) == []
+    assert dangerous_commands(["rm --force --recursive /var/tmp/x"]) == [
+        "recursive delete"
+    ]
+
+
 def test_match_is_case_insensitive():
     entry = Remediation(
         id="x",
