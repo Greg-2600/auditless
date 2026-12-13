@@ -165,6 +165,7 @@ def test_frameworks_all_registered():
         "cis-rocky9",
         "cis-almalinux9",
         "pci-dss4",
+        "soc2-cc7",
     }
     for fw in FRAMEWORKS.values():
         assert fw.title and fw.version and fw.sections and fw.titles
@@ -184,6 +185,8 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     assert by_id["cis-rocky9"]["version"] == "v3.0.1"
     assert by_id["cis-almalinux9"]["version"] == "v3.0.1"
     assert by_id["pci-dss4"]["version"] == "v4.0"
+    assert by_id["soc2-cc7"]["version"] == "2017"
+    assert by_id["soc2-cc7"]["ref"] == "soc2-cc7@2017"
     for entry in catalog:
         assert entry["controls"] >= 1
         assert entry["ref"] == f"{entry['id']}@{entry['version']}"
@@ -397,6 +400,67 @@ def test_pci_scoring_and_auto_detection():
         compliance_summary(report, "soc2")
 
 
+def test_soc2_cc7_mapping_is_conformant_and_honest():
+    """Every registry ID has a CC7 stance and every control has a title."""
+    from auditless.compliance import (
+        SOC2_CONTROL_TITLES,
+        SOC2_MAPPING,
+        SOC2_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(SOC2_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(SOC2_MAPPING) | set(SOC2_UNMAPPED)
+    assert "CC7.4" not in SOC2_MAPPING  # process control, no automated check
+    for mappings in SOC2_MAPPING.values():
+        for control, level in mappings:
+            assert control in SOC2_CONTROL_TITLES
+            assert level in ("direct", "partial")
+    assert not set(SOC2_MAPPING) & set(SOC2_UNMAPPED)
+
+
+def test_soc2_cc7_scoring_and_coverage():
+    report = {
+        "system": {"os": "Ubuntu 22.04"},
+        "summary": {"hardening_index": 60},
+        "checks": [
+            {
+                "test_id": "BOOT-5122",
+                "item": "Bootloader",
+                "status": "pass",
+                "recommendation": "",
+            },
+            {
+                "test_id": "LOGG-2154",
+                "item": "Log tampering",
+                "status": "fail",
+                "recommendation": "",
+            },
+            {
+                "test_id": "TOOL-5002",
+                "item": "Security tools",
+                "status": "pass",
+                "recommendation": "",
+            },
+        ],
+    }
+    summary = compliance_summary(report, "soc2-cc7")
+    assert summary["framework"] == "soc2-cc7"
+    assert summary["framework_ref"] == "soc2-cc7@2017"
+    assert summary["benchmark"] == ("SOC 2 Trust Services Criteria CC7 2017")
+    assert summary["detection"]["mode"] == "explicit"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["CC7.1"]["status"] == "pass"
+    assert by_control["CC7.2"]["status"] == "fail"
+    assert summary["overall_score"] == 50
+    assert summary["coverage"] == {
+        "mapped_checks": 2,
+        "total_checks": 3,
+        "percent": 67,
+    }
+    assert [entry["test_id"] for entry in summary["extended"]] == ["TOOL-5002"]
+
+
 def _canned_compliance_report():
     return {
         "summary": {"hardening_index": 75},
@@ -475,6 +539,9 @@ def test_compliance_controls_catalog(client):
     pci = client.compliance_controls(framework="pci-dss4")
     assert pci["framework"] == "pci-dss4"
     assert "10.4" in pci["controls"]
+    soc2 = client.compliance_controls(framework="soc2-cc7")
+    assert soc2["framework"] == "soc2-cc7"
+    assert "CC7.1" in soc2["controls"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_controls(framework="soc2")
     assert exc_info.value.status == 400
