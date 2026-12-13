@@ -1,9 +1,11 @@
 # Auditless Roadmap — v2 (Rebuilt 2026-11-12)
 
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
-> (53 shipped, carried below as checked theme boxes; all 147 pending
-> intents preserved, plus review candidates C-01…C-05 folded in).
-> Status: **53 shipped**. Suite: **756 passed / 16 deselected** (e2e in CI).
+> (53 shipped at the time, carried below as checked theme boxes; all 147
+> pending intents preserved, plus review candidates C-01…C-05 folded in).
+> Last refreshed 2026-12-13 against `main`; delivered items were verified
+> in code and tests, not just by merge history.
+> Status: **80 shipped / 84 pending** (164 items). Suite: **1595 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -68,24 +70,24 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 32 — [P1] Host groups / tags (prod/staging, team) with group-level fleet rollups. `api` (effort: M)
 - [x] 33 — [P1] API client (`client.py`) parity audit: every new endpoint gets a client method + test on day one. `api` (effort: S) (done: added stored-report re-render client method and an offline route/client parity test)
 - [x] 34 — [P1] OpenAPI examples + error schema consistency (`application/problem+json` for all 4xx/5xx). `api` (effort: S) (done: HTTP, validation and framework errors return RFC 7807 problem+json with a shared OpenAPI Problem schema and 4XX/5XX examples on every operation)
-- [ ] 35 — [P1] Audit-trail UI viewer (hash chain, verify button mirrors `GET /api/audit/verify`). `ui` (effort: S)
-- [ ] 36 — [P1] Token management UI (mint/revoke/last-used) — today API-only. `ui` (effort: M)
+- [x] 35 — [P1] Audit-trail UI viewer (hash chain, verify button mirrors `GET /api/audit/verify`). `ui` (effort: S) (done: the dashboard Audit trail card lists recent records and a Verify chain button reports valid/broken state from the existing API)
+- [x] 36 — [P1] Token management UI (mint/revoke/last-used) — today API-only. `ui` (effort: M) (done: the API tokens card mints a token shown once, lists last-used metadata, and revokes named tokens through `/api/tokens`)
 - [ ] 37 — [P1] Secrets migration/rotation UI affordances (today curl-only `POST /api/maintenance/*`). `ui` (effort: S)
 - [ ] 38 — [P1] Dashboard accessibility pass (keyboard nav, ARIA, contrast) + mobile layout. `ui` (effort: M)
-- [ ] 39 — [P1] Dark mode + print stylesheet for reports. `ui` (effort: S)
-- [ ] 40 — [P1] CSRF + session hardening review for cookie paths (if any added); document bearer-only rationale; add CSP / `X-Frame-Options` / `X-Content-Type-Options` headers + XSS review of host-controlled rendering (hostnames, check output). `security` (effort: S)
-- [ ] 41 — [P1] Rate limiting on scan-start + auth endpoints (per-IP token bucket; `429` + `Retry-After`, covered by test). `api` (effort: S)
+- [x] 39 — [P1] Dark mode + print stylesheet for reports. `ui` (effort: S) (done: a persisted light/dark toggle follows the OS preference, and the report print button plus `@media print` stylesheet hide controls and chrome)
+- [x] 40 — [P1] CSRF + session hardening review for cookie paths (if any added); document bearer-only rationale; add CSP / `X-Frame-Options` / `X-Content-Type-Options` headers + XSS review of host-controlled rendering (hostnames, check output). `security` (effort: S) (done: ADR-0004 records the bearer-only decision, every response adds CSP, `X-Frame-Options`, `X-Content-Type-Options` and `Referrer-Policy`, and host-controlled output is escaped; `tests/test_security_headers.py` locks the headers)
+- [ ] 41 — [P1] Rate limiting on scan-start + auth endpoints (per-IP token bucket; `429` + `Retry-After`, covered by test). `api` (effort: S) (in flight: PR #136)
 
 ---
 
 ## v2.6.0 — Platform: fleet, SSH, store (42–60)
 
-- [ ] 42 — [P2] Timezone-aware cron schedules (store TZ per schedule; DST-safe next-run; persisted `next_run` survives process restart — prove with restart test). `scheduler` (effort: M)
+- [ ] 42 — [P2] Timezone-aware cron schedules (store TZ per schedule; DST-safe next-run; persisted `next_run` survives process restart — prove with restart test). `scheduler` (effort: M) (in flight: PR #233)
 - [x] 43 — [P2] Schedule jitter + overlap guard audit (already partial — prove with contention tests). `scheduler` (effort: S) (done: `next_run` gets a stable per-schedule jitter of up to 30 seconds so identical crons spread out, and the running-set lock plus contention test prove overlapping ticks are skipped, never stacked)
 - [ ] 44 — [P2] Webhook delivery log + dead-letter replay UI (today retry-only) + SSRF guard (deny private-range URLs unless explicitly allowlisted). `scheduler` (effort: M)
 - [x] 45 — [P2] Webhook signing (HMAC) + receiver verification docs. `security` (effort: S) (done: scheduled-scan deliveries carry `X-Auditless-Signature: sha256=<hex>` over the exact body when `AUDITLESS_WEBHOOK_SECRET` is set, with receiver samples and replay notes in `docs/WEBHOOK_VERIFICATION.md`)
 - [ ] 46 — [P2] Threshold policies per group (not just per host) + hysteresis (no flapping alerts). `scheduler` (effort: M)
-- [ ] 47 — [P2] Drift-alert digest mode (daily summary instead of per-run spam). `scheduler` (effort: S)
+- [x] 47 — [P2] Drift-alert digest mode (daily summary instead of per-run spam). `scheduler` (effort: S) (done: `notify_on=digest` batches a 24-hour window into one `scan.digest` event and records `digest.sent`, so restarts do not repeat the daily summary)
 - [ ] 48 — [P2] Fleet concurrency auto-tuning (bounded pool already — add load-adaptive sizing + `--fleet-jobs`). `engine` (effort: M)
 - [ ] 49 — [P2] Fleet scan queue with priorities + cancellation. `api` (effort: M)
 - [x] 50 — [P2] Host health (SSH reachability) pre-check with cached status + last-seen. `dashboard` (effort: S) (done: `/api/fleet/health` probes saved hosts per SSH port with a 60-second cache, reports last-seen from the newest stored report, and the dashboard fleet table shows cached status with a forced-refresh action)
@@ -100,7 +102,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 59 — [P2] SQLite → Postgres optional backend (fleet-scale deployments) with migration path + parity test (same scan → same score on both). `store` (effort: L)
 - [ ] 60 — [P2] Data retention policies (auto-prune old reports/snapshots/logs per policy). `store` (effort: M)
 - [ ] 61 — [P2] Fleet tagging + dynamic inventory sync (AWS/GCP/Azure/NetBox importers). `integrations` (effort: L)
-- [ ] 62 — [P2] Scheduler observability (`/api/scheduler/status`: next runs, lag, failures, worker saturation). `api` (effort: S)
+- [x] 62 — [P2] Scheduler observability (`/api/scheduler/status`: next runs, lag, failures, worker saturation). `api` (effort: S) (done: `/api/scheduler/status` returns enabled schedules, next runs, lag seconds, failures, active runs and worker saturation, with client parity and endpoint tests)
 
 ---
 
@@ -148,7 +150,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 93 — [P2] Fix-plan bundles (one approval applies N related fixes as a transaction with per-step results). `api` (effort: M)
 - [x] 94 — [P2] Pre-flight safety checks (disk space, config syntax `sshd -t`/`visudo -c`, service existence) before apply. `remediation` (effort: M) (done: every fix declares read-only `preflight` probes — 50 MB free disk plus sshd binary and `sshd -t` for service fixes — and a failing probe aborts the apply with `409` and an audit record before any fix command runs)
 - [x] 95 — [P2] Post-apply service reload discipline (only touched services, `systemctl reload` preferred over restart). `remediation` (effort: S) (done: catalog entries declare `services`, SSH fixes prefer `systemctl reload` over legacy `service`/restart, and a conformance test rejects undeclared services or restarts in every fix script)
-- [ ] 96 — [P2] Remediation audit-trail linkage (proposal/approval/apply/verify all hash-chained). `trust` (effort: S)
+- [x] 96 — [P2] Remediation audit-trail linkage (proposal/approval/apply/verify all hash-chained). `trust` (effort: S) (done: propose, approve, apply, preflight-failure and verify actions append hash-chained audit records, and the remediation test verifies the chain)
 - [ ] 97 — [P2] Ansible/Puppet/Chef export of approved fixes (take the verified fix to config management). `integrations` (effort: M)
 - [x] 98 — [P2] Shell-script export (`auditless fix export --format sh`) for air-gapped hosts. `cli` (effort: S) (done: `auditless fix export` renders every catalog fix, or a repeatable/comma-separated `--id` subset, as one reviewable POSIX shell script to stdout or `--output`, with risk/test-ID/precondition comments and tests)
 - [x] 99 — [P2] Remediation coverage matrix in docs (check → fix → risk → verify). `docs` (effort: S) (done: `docs/REMEDIATION_COVERAGE.md` is generated from the live catalog by `scripts/remediation_coverage.py`, lists every check/risk/verify mapping, and a test fails when the document is stale)
@@ -163,14 +165,14 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 103 — [P3] Standalone HTML. `reports` (effort: M) (done: `--format html`)
 - [ ] 104 — [P3] PDF report export (via HTML → print pipeline, no new runtime dep if possible). `reports` (effort: M)
 - [x] 105 — [P3] CI machine-readable outputs: SARIF (`--format sarif`) for code-scanning ingestion + JUnit XML for test-tab ingestion. `reports` (effort: M) (done: `--format sarif` emits valid SARIF 2.1.0 with test IDs, severity levels, fingerprints and rules for all checks, while `--format junit` maps fail/warn/unknown to failure/pass-with-output/skipped; both stay offline and redaction-aware)
-- [ ] 106 — [P3] CycloneDX + SPDX report artifacts alongside existing SBOM attestation. `reports` (effort: S)
+- [x] 106 — [P3] CycloneDX + SPDX report artifacts alongside existing SBOM attestation. `reports` (effort: S) (done: `auditless sbom --format cyclonedx|spdx` emits deterministic BOMs; merged in #225)
 - [x] 107 — [P3] Prometheus metrics endpoint (`/metrics`: scans, scores, durations). `api` (effort: S) (done: guarded Prometheus text exposition with report counts by status, hardening-index and scan-duration aggregates, and in-memory queue depth; only aggregate values are exposed, never hostnames or payloads)
 - [x] 108 — [P3] Grafana dashboard JSON + ELK/Splunk field mapping docs. `integrations` (effort: M) (done: `examples/grafana/auditless-dashboard.json` imports as a five-panel Grafana 10 dashboard over the aggregate `/metrics` gauges, and `docs/OBSERVABILITY.md` maps audit records and scan reports to Elastic ECS and Splunk CIM fields with guarded-scrape guidance)
 - [x] 109 — [P3] Slack/Teams/PagerDuty notifiers in addition to generic webhook. `integrations` (effort: M) (done: receiver URLs select a native envelope — Slack `text`, Teams MessageCard, PagerDuty Events API v2 trigger with dedup key — while generic URLs keep the raw payload; detection, formatting and signed body tests stay offline and `docs/NOTIFIERS.md` documents setup)
 - [ ] 110 — [P3] Jira/ServiceNow auto-ticketing for failed criticals (dedupe by test-ID + host). `integrations` (effort: M)
 - [ ] 111 — [P3] CI components pack: GitHub Action (`auditless-scan@v1`) + GitLab component + Jenkins shared library + Azure DevOps task. `integrations` (effort: L)
 - [x] 112 — [P3] OPA/Rego policy gate example (fail pipeline on FAIL in category X). `integrations` (effort: S) (done: `examples/opa/auditless.rego` plus a stdlib `scripts/policy_gate.py` fail pipelines on FAIL/WARN in selected categories or below a minimum hardening index, with docs and offline tests)
-- [ ] 113 — [P3] Report redaction mode (`--redact ips,users`) for sharing/pasting. `reports` (effort: S)
+- [x] 113 — [P3] Report redaction mode (`--redact ips,users`) for sharing/pasting. `reports` (effort: S) (done: `--redact ips,users` scrubs rendered text, Markdown and JSON reports and is reused by compliance evidence export; merged in #175)
 - [x] 114 — [P3] Executive-summary template (one-page: index, delta, top-5 risks ranked by severity × exposure, trend). `reports` (effort: S) (done: `auditless summary REPORT.json [--previous OLD.json]` renders Markdown or text from archived JSON reports, ranks FAIL/WARN findings by severity × category exposure, and requires matching hostnames for delta/trend)
 - [ ] 115 — [P3] i18n scaffolding for UI strings (en first, community locales later). `ui` (effort: M)
 - [ ] 116 — [P3] CLI interactive TUI (`auditless interactive`: pick host → scan → browse results). `cli` (effort: L)
@@ -196,7 +198,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 131 — [P3] Version-bump automation (`bumpver` config: one command bumps `__init__`+`pyproject`+changelog stub). `ci` (effort: S)
 - [ ] 132 — [P3] Docker multi-registry (GHCR + Docker Hub mirrors) with cosign signing on both. `release` (effort: M)
 - [ ] 133 — [P3] Helm chart + Kubernetes CronJob example for fleet scans. `ops` (effort: M)
-- [ ] 134 — [P3] Systemd unit + logrotate example for `--serve` on bare metal. `ops` (effort: S)
+- [x] 134 — [P3] Systemd unit + logrotate example for `--serve` on bare metal. `ops` (effort: S) (done: `ops/auditless.service` runs `--serve` as a hardened service user and `ops/auditless.logrotate` rotates its log, both covered by `tests/test_ops_examples.py`)
 - [ ] 135 — [P3] Backup/restore runbook tested quarterly in CI (restore into scratch volume, verify). `ops` (effort: M)
 - [x] 136 — [P3] Incident-response runbook (`docs/IR_RUNBOOK.md`: compromised-host scan profile + evidence capture). `docs` (effort: M) (done: `docs/IR_RUNBOOK.md` sequences volatile-evidence capture, the shipped `examples/profiles/incident-response.yaml` triage profile, provenance/hash recording, triage and handoff; a conformance test keeps the profile lint-clean and the workflow documented)
 - [ ] 137 — [P3] Scorecard remediation inbox-zero (keep score high; track deltas per release). `security` (effort: S)
@@ -207,13 +209,13 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 ## P4 — Quality, docs & community (140–158)
 
-- [ ] 140 — [P4] Coverage ratchet: hold the line from the current baseline, then push to 90%+ (exclude `dashboard.py` HTML template strings honestly; cover logic). `tests` (effort: S)
+- [x] 140 — [P4] Coverage ratchet: hold the line from the current baseline, then push to 90%+ (exclude `dashboard.py` HTML template strings honestly; cover logic). `tests` (effort: S) (done: coverage runs with `fail_under = 90` in `pyproject.toml` and the suite currently holds about 99.7% line coverage)
 - [ ] 141 — [P4] Mutation testing baseline (mutmut/cosmic-ray on `checks.py` pure parsers). `tests` (effort: M)
 - [ ] 142 — [P4] Property-based tests (Hypothesis) for parsers (sysctl, fstab, sshd_config, resolv.conf). `tests` (effort: M)
 - [ ] 143 — [P4] Windows/macOS CI parity audit — fix/flake-hunt slow tests (known flake classes: registry pull failures, Windows loopback resets, e2e timing/channel pressure; rerun-once policy for proven infra flakes). `ci` (effort: M)
 - [ ] 144 — [P4] E2E live-fire range expansion (more distros in `tests/test_e2e.py`, weakened-target matrix). `tests` (effort: L)
 - [ ] 145 — [P4] Performance regression suite (per-check timings published as artifact). `perf` (effort: M)
-- [ ] 146 — [P4] Type-strictness ratchet (mypy `disallow_untyped_defs` on new modules, grandfather old). `quality` (effort: M)
+- [x] 146 — [P4] Type-strictness ratchet (mypy `disallow_untyped_defs` on new modules, grandfather old). `quality` (effort: M) (done: mypy enforces `disallow_untyped_defs` and `disallow_incomplete_defs` across the package)
 - [ ] 147 — [P4] Pylint custom checker for check-authoring rules (every check has test ID, category, remediation link). `quality` (effort: M)
 - [ ] 148 — [P4] Docs site (MkDocs + `docs/` as source, versioned per release, hosted on GH Pages). `docs` (effort: M)
 - [x] 149 — [P4] Check-authoring cookbook (`docs/CHECK_AUTHORING.md` mirroring `REMEDIATION_AUTHORING.md`) + template generator (`auditless new-check`). `docs` (effort: M) (done: `docs/CHECK_AUTHORING.md` documents the probe, registry, runner, compliance and test workflow, and `auditless new-check NAME --test-id ID` emits a validated, copy-paste scaffold using the live registry while refusing duplicate names and IDs)
@@ -230,11 +232,25 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 ---
 
+## v2.6.x — Next up (160–164)
+
+Added during the 2026-12-13 refresh: small, offline-testable follow-ups that
+do not depend on release/CI configuration. They are intentionally scoped so
+one loop can deliver each end to end.
+
+- [ ] 160 — [P3] `auditless report verify REPORT.json`: validate the schema version and required fields before ingest or archival, with a non-zero exit on invalid input. `cli` (effort: S)
+- [ ] 161 — [P3] CI exit-policy flags (`--fail-on-warn`, `--fail-on-unknown`) so pipelines can gate on more than FAILs without parsing JSON. `cli` (effort: S)
+- [ ] 162 — [P3] `auditless checks list --format json` to expose test IDs, categories, severities and remediation links to inventory tooling. `cli` (effort: S)
+- [ ] 163 — [P4] Regression fixtures for report redaction edge cases (IPv6-mapped IPv4, MAC addresses, CIDR suffixes) plus a short limitations note. `tests` (effort: S)
+- [ ] 164 — [P4] Dashboard empty-state audit: every card explains the next action when no hosts, reports, schedules or tokens exist. `ui` (effort: S)
+
+---
+
 ## Release plan
 
 - **v2.6.0 (platform):** sections Checks wave 2 + Platform API/UI + Platform fleet/SSH/store + Reports/CLI (items 12–62, 103–120) — dashboard/API hardening, scheduler observability, machine-readable outputs. Release decision is a maintainer call, not loop work.
 - **v3.0.0 (compliance + remediation):** sections Compliance + Remediation (items 63–102) — framework expansion, bundles/approvals, attestation packs.
-- **Continuous:** Supply chain/ops (121–139) and Quality/backlog (140–159) ride every release; next milestone review at 60.
+- **Continuous:** Supply chain/ops (121–139) and Quality/backlog (140–164) ride every release; next milestone review at 90.
 
 ## Supersedes
 
