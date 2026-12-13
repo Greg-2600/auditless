@@ -16,6 +16,7 @@ findings against CIS-CAT or an assessor.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -764,6 +765,67 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
         "controls": controls,
         "sections": section_summary,
         "extended": extended,
+    }
+
+
+def compliance_evidence(
+    report: dict,
+    framework: str = "auto",
+    redact: Iterable[str] = (),
+) -> dict:
+    """Export the evidence behind every per-control verdict.
+
+    Each control lists the contributing checks with the human-readable
+    ``details`` that produced its status, so an auditor can trace a
+    verdict back to the finding instead of trusting the score. Reports
+    only store rendered details, never raw command lines. ``redact``
+    accepts the same kinds as the CLI ``--redact`` flag (``ips`` and
+    ``users``) and is applied to every exported detail string, keeping
+    shared evidence free of identifying values.
+    """
+    from .redaction import redact_report
+
+    kinds = {kind.strip().lower() for kind in redact if kind.strip()}
+    # Validate before mapping so an unknown kind fails even for an empty report.
+    redact_report("", kinds)
+    summary = compliance_summary(report, framework)
+    details = {
+        (check.get("test_id", ""), check.get("item", "")): check.get("details") or ""
+        for check in report.get("checks", [])
+    }
+    controls = [
+        {
+            "control": control["control"],
+            "title": control["title"],
+            "section": control["section"],
+            "level": control["level"],
+            "status": control["status"],
+            "score": control["score"],
+            "evidence": [
+                {
+                    "test_id": test["test_id"],
+                    "item": test["item"],
+                    "status": test["status"],
+                    "detail": redact_report(
+                        details.get((test["test_id"], test["item"]), ""), kinds
+                    ),
+                }
+                for test in control["tests"]
+            ],
+        }
+        for control in summary["controls"]
+    ]
+    return {
+        "benchmark": summary["benchmark"],
+        "framework": summary["framework"],
+        "framework_ref": summary["framework_ref"],
+        "deprecated": summary["deprecated"],
+        "superseded_by": summary["superseded_by"],
+        "detection": summary["detection"],
+        "overall_score": summary["overall_score"],
+        "redaction": sorted(kinds),
+        "controls": controls,
+        "extended": summary["extended"],
     }
 
 

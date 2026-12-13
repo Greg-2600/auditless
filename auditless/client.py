@@ -611,6 +611,23 @@ class ApiClient:
         )
         return result
 
+    def compliance_v1_host_evidence(
+        self,
+        host_id: str,
+        framework: str = "auto",
+        redact: str = "",
+    ) -> dict[str, Any]:
+        """Per-control evidence (GET /api/compliance/v1/hosts/{id}/evidence)."""
+        params = {"framework": framework}
+        if redact:
+            params["redact"] = redact
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}/evidence",
+            params=params,
+        )
+        return result
+
     def compliance_v1_host_trend(
         self, host_id: str, framework: str = "auto", limit: int = 20
     ) -> dict[str, Any]:
