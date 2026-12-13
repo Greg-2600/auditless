@@ -35,6 +35,7 @@ auditless/
 │   ├── redaction.py        # `--redact ips,users` report redaction
 │   ├── remediations.py     # Fix catalog (dry-run scripts)
 │   ├── report.py           # Report formatting (text/md/json)
+│   ├── report_verify.py    # JSON report schema validation
 │   ├── sbom.py             # CycloneDX and SPDX SBOM generation
 │   ├── scanner.py          # Port scanning functionality
 │   ├── scheduler.py        # Unattended schedule loop + webhooks

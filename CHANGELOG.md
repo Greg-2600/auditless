@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `auditless report verify REPORT.json` validates an archived report
+  offline before ingest or archival: it pins the schema version
+  (`scan_info.schema_version`, now emitted as `1.0`), checks every
+  required section, result status and open-port entry, prints all
+  problems, and exits 1 on invalid input (2 on unreadable/malformed
+  JSON). `-` reads the report from stdin (roadmap 160).
 - Per-control compliance evidence export
   (`GET /api/compliance/v1/hosts/{id}/evidence`): every contributing
   test ID, status and human-readable detail behind a control verdict,

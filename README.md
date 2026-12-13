@@ -1232,6 +1232,7 @@ Generate machine-readable JSON reports for seamless integration with security or
 ```json
 {
   "scan_info": {
+    "schema_version": "1.0",
     "generated_at": "2024-01-15T10:30:00Z",
     "scanner": "Auditless Security Scanner",
     "version": "2.0.0",
@@ -1381,6 +1382,24 @@ outranks the same failure in an otherwise healthy one. All reports must
 describe the same hostname; mismatches exit with status 2 rather than
 comparing unrelated systems. Use `--format text` for plain text and
 `--output PATH` to write the page to a file.
+
+### Report Verification
+
+Validate archived JSON before ingest or archival. The command checks the
+report schema version (`scan_info.schema_version`), required sections,
+check-result statuses and port entries, all offline:
+
+```bash
+auditless report verify current.json
+# report OK: current.json (schema 1.0, 53 checks)
+
+# Pipeline form: accept a report straight from stdin
+auditless web-01 admin --ask-password --format json | auditless report verify -
+```
+
+Exit status is 0 for a valid report, 1 for schema problems (every problem
+is printed to stderr) and 2 for unreadable or malformed JSON. Reports
+produced by this version carry `"schema_version": "1.0"` in `scan_info`.
 
 ### Scan Profiles & Configuration System
 
