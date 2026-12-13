@@ -180,6 +180,16 @@ class ApiClient:
         result: dict[str, Any] = self._request("GET", f"/api/scans/{job_id}")
         return result
 
+    def scan_events(self, job_id: str) -> str:
+        """Live scan progress as Server-Sent Events (GET /api/scans/{id}/events).
+
+        Reads the stream to completion, so this is best for finished or
+        short scans. Browser callers should use ``EventSource`` for
+        incremental frames; the response is always ``text/event-stream``.
+        """
+        result: str = self._request("GET", f"/api/scans/{job_id}/events")
+        return result
+
     def delete_scan(self, job_id: str) -> dict[str, Any]:
         """Forget a job record."""
         result: dict[str, Any] = self._request("DELETE", f"/api/scans/{job_id}")
@@ -598,6 +608,28 @@ class ApiClient:
             "GET",
             f"/api/compliance/v1/hosts/{host_id}",
             params={"framework": framework},
+        )
+        return result
+
+    def compliance_v1_host_trend(
+        self, host_id: str, framework: str = "auto", limit: int = 20
+    ) -> dict[str, Any]:
+        """Compliance score trend (GET /api/compliance/v1/hosts/{id}/trend)."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}/trend",
+            params={"framework": framework, "limit": str(limit)},
+        )
+        return result
+
+    def host_compliance_trend(
+        self, host_id: str, framework: str = "auto", limit: int = 20
+    ) -> dict[str, Any]:
+        """Legacy compliance trend (GET /api/hosts/{id}/compliance/trend)."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/hosts/{host_id}/compliance/trend",
+            params={"framework": framework, "limit": str(limit)},
         )
         return result
 
