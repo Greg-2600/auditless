@@ -166,6 +166,7 @@ def test_frameworks_all_registered():
         "cis-almalinux9",
         "pci-dss4",
         "soc2-cc7",
+        "iso27001",
     }
     for fw in FRAMEWORKS.values():
         assert fw.title and fw.version and fw.sections and fw.titles
@@ -187,6 +188,8 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     assert by_id["pci-dss4"]["version"] == "v4.0"
     assert by_id["soc2-cc7"]["version"] == "2017"
     assert by_id["soc2-cc7"]["ref"] == "soc2-cc7@2017"
+    assert by_id["iso27001"]["version"] == "2022"
+    assert by_id["iso27001"]["ref"] == "iso27001@2022"
     for entry in catalog:
         assert entry["controls"] >= 1
         assert entry["ref"] == f"{entry['id']}@{entry['version']}"
@@ -461,6 +464,66 @@ def test_soc2_cc7_scoring_and_coverage():
     assert [entry["test_id"] for entry in summary["extended"]] == ["TOOL-5002"]
 
 
+def test_section_for_prefers_longest_configured_prefix():
+    """Letter-prefixed controls group by Annex section, not the bare letter."""
+    from auditless.compliance import _section_for
+
+    assert _section_for("A.8.15", {"A": "letter", "A.8": "technical"}) == "A.8"
+    assert _section_for("9.1", {"1": "one"}) == "9"
+
+
+def test_iso27001_annex_a_mapping_is_conformant_and_honest():
+    """Every registry ID has an Annex A stance and every control has a title."""
+    from auditless.compliance import (
+        ISO_CONTROL_TITLES,
+        ISO_MAPPING,
+        ISO_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(ISO_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(ISO_MAPPING) | set(ISO_UNMAPPED)
+    for mappings in ISO_MAPPING.values():
+        for control, level in mappings:
+            assert control in ISO_CONTROL_TITLES
+            assert control.startswith(("A.5.", "A.8."))
+            assert level in ("direct", "partial")
+    assert not set(ISO_MAPPING) & set(ISO_UNMAPPED)
+    assert all("no ISO/IEC 27001:2022" in reason for reason in ISO_UNMAPPED.values())
+
+
+def test_iso27001_annex_a_scoring_groups_lettered_sections():
+    """Annex A identifiers group under A.5/A.8, not the bare letter A."""
+    report = _report(
+        ("AUTH-9230", "pass"),
+        ("LOGG-2154", "fail"),
+        ("STOR-6310", "pass"),
+        ("TOOL-5002", "pass"),
+        ("DBS-1000", "pass"),
+    )
+    summary = compliance_summary(report, "iso27001")
+    assert summary["framework"] == "iso27001"
+    assert summary["framework_ref"] == "iso27001@2022"
+    assert summary["benchmark"] == "ISO/IEC 27001 Annex A 2022"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["A.5.17"]["status"] == "pass"
+    assert by_control["A.5.33"]["status"] == "fail"
+    assert by_control["A.8.5"]["status"] == "pass"
+    assert by_control["A.8.15"]["status"] == "fail"
+    assert set(summary["sections"]) == {"A.5", "A.8"}
+    assert summary["sections"]["A.5"]["section"] == "Organizational controls"
+    assert summary["sections"]["A.8"]["section"] == "Technological controls"
+    assert summary["sections"]["A.5"]["score"] == 50
+    assert summary["sections"]["A.8"]["score"] == 80
+    assert summary["overall_score"] == 71
+    assert summary["coverage"] == {
+        "mapped_checks": 5,
+        "total_checks": 5,
+        "percent": 100,
+    }
+    assert summary["extended"] == []
+
+
 def _canned_compliance_report():
     return {
         "summary": {"hardening_index": 75},
@@ -542,6 +605,9 @@ def test_compliance_controls_catalog(client):
     soc2 = client.compliance_controls(framework="soc2-cc7")
     assert soc2["framework"] == "soc2-cc7"
     assert "CC7.1" in soc2["controls"]
+    iso = client.compliance_controls(framework="iso27001")
+    assert iso["framework"] == "iso27001"
+    assert "A.8.15" in iso["controls"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_controls(framework="soc2")
     assert exc_info.value.status == 400
