@@ -58,9 +58,14 @@ Does this PR introduce breaking changes? If yes, describe migration path:
 
 Add screenshots or example output here if relevant.
 
+## Roadmap / Backlog
+
+- Roadmap item: N/A (or `ROADMAP.md` item number and title)
+- [ ] I confirmed this work is not already shipped on `main`
+
 ## Checklist
 
-- [ ] I've read the [CONTRIBUTING.md](../CONTRIBUTING.md) guidelines
+- [ ] I've read the [CONTRIBUTING.md](CONTRIBUTING.md) guidelines
 - [ ] I've followed the project's code standards
 - [ ] I've tested thoroughly
 - [ ] I've updated documentation

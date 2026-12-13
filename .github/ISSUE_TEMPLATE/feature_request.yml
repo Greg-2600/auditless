@@ -86,5 +86,7 @@ body:
           required: true
         - label: This doesn't duplicate existing functionality
           required: true
-        - label: I searched [Discussions](../../discussions) for related conversations
+        - label: I searched [Discussions](https://github.com/Greg-2600/auditless/discussions) for related conversations
+          required: false
+        - label: I checked this is not already on [ROADMAP.md](../../ROADMAP.md)
           required: false

@@ -57,6 +57,23 @@ images, which is too heavy and flaky for a per-PR gate. Run it
 locally before fleet-scale changes; the per-PR gate is
 `bench_checks.py --check` (above).
 
+## Label sync
+
+`sync_labels.py` reads `.github/labels.yml` and creates or updates the
+repository labels with the GitHub CLI. It prints the commands by default
+and only changes GitHub when `--apply` is passed.
+
+```bash
+# Review the commands
+python scripts/sync_labels.py
+
+# Apply with an authenticated gh CLI
+python scripts/sync_labels.py --apply
+```
+
+Issue templates and `dependabot.yml` reference these labels, so update
+the YAML file rather than creating labels by hand.
+
 ## Running During Development
 
 ```bash

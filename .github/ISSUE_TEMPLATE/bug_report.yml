@@ -13,15 +13,15 @@ body:
     attributes:
       label: Target Operating System
       options:
+        - Ubuntu 24.04 LTS
         - Ubuntu 22.04 LTS
-        - Ubuntu 20.04 LTS
+        - Debian 13
         - Debian 12
-        - Debian 11
-        - CentOS 8
-        - Rocky Linux
-        - Red Hat Enterprise Linux
+        - Rocky Linux 9
+        - AlmaLinux 9
+        - Red Hat Enterprise Linux 9
         - Alpine Linux
-        - Other
+        - Other Linux
     validations:
       required: true
 
@@ -39,7 +39,7 @@ body:
     attributes:
       label: Auditless Version
       description: What version are you using? (`auditless --version` or check `__init__.py`)
-      placeholder: "2.0.0"
+      placeholder: "4.0.x (copy from `auditless --version`)"
     validations:
       required: true
 

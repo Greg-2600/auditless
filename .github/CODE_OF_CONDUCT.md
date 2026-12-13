@@ -31,7 +31,7 @@ Examples of unacceptable behavior include:
 
 Community leaders are responsible for clarifying and enforcing our standards of acceptable behavior and will take appropriate and fair corrective action in response to any behavior that they deem inappropriate, threatening, offensive, or harmful.
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported by contacting the project maintainers at [maintainer-email@example.com]. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately through the maintainers' confidential GitHub report form at [github.com/Greg-2600/auditless/security/advisories/new](https://github.com/Greg-2600/auditless/security/advisories/new). All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
@@ -51,6 +51,6 @@ This Code of Conduct is adapted from the [Contributor Covenant](https://www.cont
 
 ## Questions or Concerns?
 
-If you have questions about this Code of Conduct or wish to report a violation, please contact [maintainer-email@example.com].
+If you have questions about this Code of Conduct or wish to report a violation, please use the confidential GitHub report form at [github.com/Greg-2600/auditless/security/advisories/new](https://github.com/Greg-2600/auditless/security/advisories/new).
 
 Thank you for helping make this a welcoming, safe, and respectful community.
