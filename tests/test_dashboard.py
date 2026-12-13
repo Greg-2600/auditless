@@ -716,6 +716,19 @@ def test_wait_for_times_out(client, monkeypatch):
             client.wait_for(job["id"], deadline=0.3, interval=0.05)
     finally:
         release.set()
+    # Drain the worker before the fixture resets the store. After release the
+    # scan persists its report and audit row; letting that finish here stops a
+    # slow Windows thread from writing into the next test's data directory.
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        if any(
+            row.get("action") == "scan.completed" and row.get("target_id") == job["id"]
+            for row in client.list_audit(limit=100)
+        ):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("scan worker did not persist its audit row")
 
 
 def test_client_refuses_non_http_scheme():
