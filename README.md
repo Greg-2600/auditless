@@ -310,6 +310,10 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
 - `POST /api/scans` starts a scan (same CLI pipeline — same checks,
   same reports); poll `GET /api/scans/{id}`; `GET .../report?format=md`
   re-renders finished reports; `GET /api/profiles` lists scan profiles
+- `GET /api/scans/{id}/events` streams live progress as Server-Sent
+  Events (`status` frames until a final `done`/`error`), so the UI can
+  update without polling; browser `EventSource` clients pass the bearer
+  token as `?token=...` because the API cannot set request headers
 - `GET /api/scheduler/status` reports scheduler queue health: next runs,
   lag, recent failures, and whether the scheduler worker is busy
 - `GET /api/search?q=...` searches saved hosts, stored reports, check IDs
