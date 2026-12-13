@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   webhooks, Microsoft Teams MessageCards, and PagerDuty Events API v2
   triggers with stable dedup keys. Generic URLs keep the raw JSON
   payload (roadmap 109). See `docs/NOTIFIERS.md`.
+- SOC 2 Trust Services Criteria CC7 overlay (`soc2-cc7`): maps shipped
+  checks to configuration-change detection (CC7.1), anomaly and
+  integrity monitoring (CC7.2), audit evidence (CC7.3) and
+  recovery/availability (CC7.5), with explicit unmapped reasons
+  (roadmap 68).
 
 ## [4.0.0] - 2026-11-21
 

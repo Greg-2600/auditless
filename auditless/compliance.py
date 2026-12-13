@@ -1,8 +1,9 @@
 """Compliance mapping and scoring across frameworks (best effort).
 
 Ships CIS mappings for Ubuntu 22.04/24.04, Debian 12/13, RHEL 9, Rocky
-Linux 9 and AlmaLinux OS 9 plus a PCI-DSS 4.0 overlay. Mappings carry a level
-(direct = the check validates the control, partial = adjacent coverage);
+Linux 9 and AlmaLinux OS 9 plus PCI-DSS 4.0 and SOC 2 CC7 overlays.
+Mappings carry a level (direct = the check validates the control, partial =
+adjacent coverage);
 checks with no corresponding control land in the "extended" bucket and
 neither help nor hurt the score. Coverage is always reported alongside
 the score so the number cannot mislead. Every framework pins its benchmark
@@ -330,6 +331,130 @@ PCI_UNMAPPED.update(
     }
 )
 
+SOC2_SECTION_NAMES = {"CC7": "System Operations"}
+
+SOC2_CONTROL_TITLES = {
+    "CC7.1": "Detection of configuration changes and new vulnerabilities",
+    "CC7.2": "Monitoring for anomalies indicative of security events",
+    "CC7.3": "Evaluation of security events and audit evidence",
+    "CC7.5": "Recovery and availability of system operations",
+}
+
+# Best-effort CC7 overlay: the checks below provide configuration,
+# monitoring or availability evidence for the named criterion. Incident
+# response (CC7.4) is a process control with no direct automated check.
+SOC2_MAPPING: dict[str, list[tuple[str, str]]] = {
+    # CC7.1 — configuration drift and newly discovered vulnerabilities.
+    "AUTH-9230": [("CC7.1", "partial")],
+    "AUTH-9262": [("CC7.1", "partial")],
+    "AUTH-9283": [("CC7.1", "partial")],
+    "AUTH-9328": [("CC7.1", "partial")],
+    "AUTH-9341": [("CC7.1", "partial")],
+    "AUTH-9350": [("CC7.1", "partial")],
+    "BOOT-5122": [("CC7.1", "partial")],
+    "BOOT-5124": [("CC7.1", "partial")],
+    "CONT-8107": [("CC7.1", "partial")],
+    "CONT-8108": [("CC7.1", "partial")],
+    "DBS-1001": [("CC7.1", "partial")],
+    "DBS-1002": [("CC7.1", "partial")],
+    "DBS-1003": [("CC7.1", "partial")],
+    "DBS-1004": [("CC7.1", "partial")],
+    "DBS-1005": [("CC7.1", "partial")],
+    "DBS-1006": [("CC7.1", "partial")],
+    "DBS-1008": [("CC7.1", "partial")],
+    "DBS-1804": [("CC7.1", "partial")],
+    "FILE-6310": [("CC7.1", "partial")],
+    "FILE-6311": [("CC7.1", "partial")],
+    "FILE-6312": [("CC7.1", "partial")],
+    "FILE-6362": [("CC7.1", "partial")],
+    "FILE-7524": [("CC7.1", "partial")],
+    "FILE-7525": [("CC7.1", "partial")],
+    "FIRE-4512": [("CC7.1", "partial")],
+    "FS-3010": [("CC7.1", "partial")],
+    "FS-3011": [("CC7.1", "partial")],
+    "FS-3012": [("CC7.1", "partial")],
+    "FS-3013": [("CC7.1", "partial")],
+    "FS-3014": [("CC7.1", "partial")],
+    "HTTP-6622": [("CC7.1", "partial")],
+    "INSE-8016": [("CC7.1", "partial")],
+    "KERN-5820": [("CC7.1", "partial")],
+    "KERN-5822": [("CC7.1", "partial")],
+    "KERN-5830": [("CC7.1", "partial")],
+    "KRNL-5788": [("CC7.1", "partial")],
+    "KRNL-5790": [("CC7.1", "partial")],
+    "MACF-6234": [("CC7.1", "partial")],
+    "MAIL-8816": [("CC7.1", "partial")],
+    "NAME-4016": [("CC7.1", "partial")],
+    "NFS-3000": [("CC7.1", "partial")],
+    "PHP-2320": [("CC7.1", "partial")],
+    "PKGS-7300": [("CC7.1", "partial")],
+    "PKGS-7301": [("CC7.1", "partial")],
+    "PKGS-7302": [("CC7.1", "partial")],
+    "PKGS-7303": [("CC7.1", "partial")],
+    "PKGS-7304": [("CC7.1", "partial")],
+    "PKGS-7305": [("CC7.1", "partial")],
+    "PKGS-7345": [("CC7.1", "partial")],
+    "PKGS-7346": [("CC7.1", "partial")],
+    "PKGS-7380": [("CC7.1", "partial")],
+    "PKGS-7381": [("CC7.1", "partial")],
+    "PKGS-7388": [("CC7.1", "partial")],
+    "PKGS-7392": [("CC7.1", "partial")],
+    "PKGS-7398": [("CC7.1", "partial")],
+    "SCHD-7230": [("CC7.1", "partial")],
+    "SHLL-6202": [("CC7.1", "partial")],
+    "SSH-7408": [("CC7.1", "partial")],
+    "TLS-4500": [("CC7.1", "partial")],
+    "USB-1000": [("CC7.1", "partial")],
+    # CC7.2 — anomaly and integrity monitoring.
+    "AUTH-9234": [("CC7.2", "partial")],
+    "AUTH-9252": [("CC7.2", "partial")],
+    "AUTH-9340": [("CC7.2", "partial")],
+    "AUTH-9408": [("CC7.2", "partial")],
+    "CONT-8104": [("CC7.2", "partial")],
+    "FILE-6374": [("CC7.2", "partial")],
+    "FINT-4316": [("CC7.2", "partial")],
+    "FINT-4350": [("CC7.2", "partial")],
+    "FINT-4402": [("CC7.2", "partial")],
+    "LOGG-2154": [("CC7.2", "partial")],
+    "MALW-3280": [("CC7.2", "partial")],
+    "MALW-3288": [("CC7.2", "partial")],
+    "MALW-3292": [("CC7.2", "partial")],
+    "NETW-3030": [("CC7.2", "partial")],
+    "NETW-3032": [("CC7.2", "partial")],
+    "NETW-3035": [("CC7.2", "partial")],
+    "NETW-3200": [("CC7.2", "partial")],
+    "PROC-3602": [("CC7.2", "partial")],
+    "PROC-3612": [("CC7.2", "partial")],
+    # CC7.3 — audit evidence used to evaluate security events.
+    "ACCT-5000": [("CC7.3", "partial")],
+    "ACCT-5001": [("CC7.3", "partial")],
+    "ACCT-5002": [("CC7.3", "partial")],
+    "ACCT-5003": [("CC7.3", "partial")],
+    "ACCT-5004": [("CC7.3", "partial")],
+    "ACCT-5005": [("CC7.3", "partial")],
+    "ACCT-5006": [("CC7.3", "partial")],
+    "ACCT-5007": [("CC7.3", "partial")],
+    "LOGG-2138": [("CC7.3", "partial")],
+    "TIME-3104": [("CC7.3", "partial")],
+    "TIME-3105": [("CC7.3", "partial")],
+    # CC7.5 — recovery and availability.
+    "CPU-1620": [("CC7.5", "partial")],
+    "DBS-1007": [("CC7.5", "partial")],
+    "MEM-2914": [("CC7.5", "partial")],
+    "STOR-6310": [("CC7.5", "partial")],
+}
+
+SOC2_UNMAPPED: dict[str, str] = {
+    tid: reason for tid, reason in UNMAPPED_REASONS.items() if tid not in SOC2_MAPPING
+}
+SOC2_UNMAPPED.update(
+    {
+        tid: "no SOC 2 CC7 criterion maps to this check"
+        for tid in TEST_CIS
+        if tid not in SOC2_MAPPING
+    }
+)
+
 FRAMEWORKS: dict[str, Framework] = {
     "cis-ubuntu22": Framework(
         id="cis-ubuntu22",
@@ -402,6 +527,15 @@ FRAMEWORKS: dict[str, Framework] = {
         titles=PCI_CONTROL_TITLES,
         mapping=PCI_MAPPING,
         unmapped=PCI_UNMAPPED,
+    ),
+    "soc2-cc7": Framework(
+        id="soc2-cc7",
+        title="SOC 2 Trust Services Criteria CC7",
+        version="2017",
+        sections=SOC2_SECTION_NAMES,
+        titles=SOC2_CONTROL_TITLES,
+        mapping=SOC2_MAPPING,
+        unmapped=SOC2_UNMAPPED,
     ),
 }
 

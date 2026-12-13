@@ -451,7 +451,7 @@ exposing it.
 
 Every check carries its Lynis-style test ID at runtime (`CHECK_TEST_IDS`
 registry in `auditless/test_ids.py` — attached by decorator, no manual
-patching), and each ID maps to controls across eight frameworks
+patching), and each ID maps to controls across nine frameworks
 (`auditless/compliance.py`, best effort with direct/partial levels;
 out-of-scope checks are explicitly listed, never silent):
 
@@ -460,7 +460,7 @@ out-of-scope checks are explicitly listed, never silent):
 - CIS Debian Linux 12 / 13 Benchmarks v1.0.0
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
 - CIS Rocky Linux 9 / AlmaLinux OS 9 Benchmarks v3.0.1
-- PCI-DSS v4.0 (focused overlay: firewall, auth, logging, integrity)
+- PCI-DSS v4.0 and SOC 2 CC7 2017 (focused overlays: firewall, auth, logging, integrity, anomaly detection, availability)
 
 Rocky Linux 9 and AlmaLinux OS 9 reuse the RHEL 9 control numbering,
 so their scores match the RHEL map while the catalog pins each
