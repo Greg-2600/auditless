@@ -44,6 +44,30 @@ JUnit mapping:
 The suite carries the hardening index and level as properties when they
 are present in the report.
 
+## Exit policy
+
+A completed scan exits 0 by default, so existing automation keeps working
+even when findings are present. Add one or more exit-policy flags to gate
+the job on finding status without parsing JSON:
+
+```bash
+# Fail on FAIL only
+python -m auditless HOST USER PASS --fail-on-fail
+
+# Fail on WARN and FAIL
+python -m auditless HOST USER PASS --fail-on-warn
+
+# Fail on UNKNOWN and FAIL
+python -m auditless HOST USER PASS --fail-on-unknown
+```
+
+Once any `--fail-on-*` flag is supplied, FAIL findings always count, and
+each flag adds its own status; combining `--fail-on-warn` and
+`--fail-on-unknown` fails on any non-pass result. A violation exits 1 and
+prints a counted summary to stderr; SSH, argument and other errors keep
+exit status 2. Archived reports can be gated separately with the offline
+[policy gate](POLICY_GATE.md).
+
 ## SBOM artifacts
 
 `auditless sbom` emits a dependency SBOM for the installed tool, so CI can

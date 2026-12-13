@@ -11,6 +11,7 @@ import getpass
 import os
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -107,6 +108,26 @@ def _redact_arg(raw: str) -> set[str]:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
+def _policy_statuses(
+    *, fail_on_fail: bool, fail_on_warn: bool, fail_on_unknown: bool
+) -> set[str]:
+    """Return the check statuses selected by the CI exit-policy flags.
+
+    FAIL is always part of the policy once any ``--fail-on-*`` flag is
+    used, so asking for stricter handling never silently ignores a
+    failure. With no flag the historical exit-0 behaviour is preserved
+    for existing callers.
+    """
+    if not (fail_on_fail or fail_on_warn or fail_on_unknown):
+        return set()
+    statuses = {"fail"}
+    if fail_on_warn:
+        statuses.add("warn")
+    if fail_on_unknown:
+        statuses.add("unknown")
+    return statuses
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build and return argument parser for CLI.
 
@@ -192,6 +213,22 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Path to write report; prints to stdout if omitted",
+    )
+    parser.add_argument(
+        "--fail-on-fail",
+        action="store_true",
+        help="Exit 1 when the scan reports any FAIL finding "
+        "(default: exit 0 after a completed scan)",
+    )
+    parser.add_argument(
+        "--fail-on-warn",
+        action="store_true",
+        help="Exit 1 when the scan reports any WARN or FAIL finding",
+    )
+    parser.add_argument(
+        "--fail-on-unknown",
+        action="store_true",
+        help="Exit 1 when the scan reports any UNKNOWN or FAIL finding",
     )
     parser.add_argument(
         "--format",
@@ -607,6 +644,26 @@ def main(argv: list[str] | None = None) -> int:
         stdout: Any = sys.stdout
         stdout.reconfigure(encoding="utf-8")
         print(report)
+
+    fail_statuses = _policy_statuses(
+        fail_on_fail=args.fail_on_fail,
+        fail_on_warn=args.fail_on_warn,
+        fail_on_unknown=args.fail_on_unknown,
+    )
+    matched = [check for check in check_results if check.status in fail_statuses]
+    if matched:
+        counts = Counter(check.status for check in matched)
+        summary = ", ".join(
+            f"{status}={counts[status]}"
+            for status in ("fail", "warn", "unknown")
+            if counts[status]
+        )
+        print(
+            f"scan policy: {len(matched)} finding(s) ({summary}) "
+            "matched --fail-on-*; exiting 1",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

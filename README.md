@@ -756,6 +756,9 @@ python -m auditless <hostname> <username> <password> [options]
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
 | `--format {text\|md\|json\|html\|sarif\|junit}` | text | Output format |
 | `--output PATH` | stdout | Report file destination |
+| `--fail-on-fail` | — | Exit 1 when any FAIL finding is reported |
+| `--fail-on-warn` | — | Exit 1 when any WARN or FAIL finding is reported |
+| `--fail-on-unknown` | — | Exit 1 when any UNKNOWN or FAIL finding is reported |
 | `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
 | `--ask-password` | — | Interactive password prompt |
@@ -863,6 +866,23 @@ if [ $SCORE -lt 70 ]; then
   exit 1
 fi
 ```
+
+Gate on finding status without parsing JSON with the exit-policy flags.
+A completed scan exits 0 by default; once any `--fail-on-*` flag is used,
+FAIL findings always trigger exit 1, and each flag adds its status:
+
+```bash
+# Fail on FAIL only
+python -m auditless $TARGET $USER $PASS --fail-on-fail
+
+# Fail on WARN and FAIL
+python -m auditless $TARGET $USER $PASS --fail-on-warn
+
+# Fail on UNKNOWN and FAIL (not assessed is treated as a pipeline miss)
+python -m auditless $TARGET $USER $PASS --fail-on-unknown
+```
+
+Exit statuses are 1 for policy violations and 2 for SSH/usage errors.
 
 #### Profile-Based Scanning
 

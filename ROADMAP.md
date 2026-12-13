@@ -5,7 +5,7 @@
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
 > Last refreshed 2026-12-13 against `main`; delivered items were verified
 > in code and tests, not just by merge history.
-> Status: **81 shipped / 83 pending** (164 items). Suite: **1595 passed / 16 skipped** (e2e in CI).
+> Status: **82 shipped / 82 pending** (164 items). Suite: **1624 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -243,7 +243,12 @@ one loop can deliver each end to end.
   (emitted as `1.0`), every required section, check status and open-port
   entry offline, prints all problems, and exits 1 on invalid input or 2
   on unreadable/malformed JSON; `-` reads stdin)
-- [ ] 161 — [P3] CI exit-policy flags (`--fail-on-warn`, `--fail-on-unknown`) so pipelines can gate on more than FAILs without parsing JSON. `cli` (effort: S)
+- [x] 161 — [P3] CI exit-policy flags (`--fail-on-warn`, `--fail-on-unknown`) so pipelines can gate on more than FAILs without parsing JSON. `cli` (effort: S)
+  (done: `--fail-on-fail`, `--fail-on-warn` and `--fail-on-unknown` gate the
+  CLI exit status on selected findings; any flag includes FAIL, WARN/UNKNOWN
+  opt in additively, and a default completed scan still exits 0. Tests cover
+  every status and combination, and the counted violation summary goes to
+  stderr)
 - [ ] 162 — [P3] `auditless checks list --format json` to expose test IDs, categories, severities and remediation links to inventory tooling. `cli` (effort: S)
 - [ ] 163 — [P4] Regression fixtures for report redaction edge cases (IPv6-mapped IPv4, MAC addresses, CIDR suffixes) plus a short limitations note. `tests` (effort: S)
 - [ ] 164 — [P4] Dashboard empty-state audit: every card explains the next action when no hosts, reports, schedules or tokens exist. `ui` (effort: S)
