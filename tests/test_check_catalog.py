@@ -21,6 +21,8 @@ from auditless.check_catalog import (
     _title_from_function,
     catalog_as_dicts,
     check_catalog,
+    find_checks,
+    render_detail,
     render_text,
 )
 from auditless.remediations import REMEDIATIONS
@@ -46,6 +48,7 @@ def test_catalog_fields_are_complete_and_typed() -> None:
         assert entry.test_id == CHECK_TEST_IDS[entry.function]
         assert entry.test_id
         assert entry.title
+        assert entry.description
         assert entry.category
         assert entry.severity in SEVERITIES
         for link in entry.remediations:
@@ -91,6 +94,7 @@ def test_catalog_dicts_are_json_ready_and_deterministic() -> None:
     ssh = by_check["check_ssh_config"]
     assert ssh["test_id"] == "SSH-7408"
     assert ssh["title"] == "SSH config"
+    assert ssh["description"] == "SSH config"
     assert ssh["severity"] == "warn"
     assert ssh["remediations"] == [
         {
@@ -141,20 +145,84 @@ def test_checks_list_text_cli(capsys: pytest.CaptureFixture[str]) -> None:
     assert "AUTH-9328" in out
 
 
+def test_find_checks_is_case_insensitive_and_keeps_duplicates() -> None:
+    """Lookup accepts any case and never hides a shared historical ID."""
+    ssh = find_checks(" ssh-7408 ")
+    assert [entry.function for entry in ssh] == ["check_ssh_config"]
+    shared = find_checks("AUTH-9408")
+    assert {entry.function for entry in shared} == {
+        "check_failed_login_spike",
+        "check_stale_user_accounts",
+    }
+    assert find_checks("NOPE-0000") == []
+
+
+def test_render_detail_includes_description_and_remediation_links() -> None:
+    """The detail view carries every field promised by roadmap item 165."""
+    detail = render_detail(find_checks("SSH-7408"))
+    assert detail.startswith("TEST ID      SSH-7408")
+    assert "CHECK        check_ssh_config" in detail
+    assert "CATEGORY     SSH" in detail
+    assert "SEVERITY     warn" in detail
+    assert "DESCRIPTION\n  SSH config" in detail
+    assert (
+        "- ssh-password-auth (service): Disable SSH password authentication" in detail
+    )
+    assert f"docs: {REMEDIATION_DOCS_URL}" in detail
+    assert "REMEDIATIONS\n  none" in render_detail(find_checks("STOR-6310"))
+
+
+def test_checks_show_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    """`auditless checks show TEST-ID` prints one check and exits 0."""
+    assert cli.main(["checks", "show", "ssh-7408"]) == 0
+    out = capsys.readouterr().out
+    assert "TEST ID      SSH-7408" in out
+    assert "check_ssh_config" in out
+    assert "ssh-password-auth" in out
+
+
+def test_checks_show_cli_lists_shared_test_id_blocks(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A shared test ID renders every matching check instead of one."""
+    assert cli.main(["checks", "show", "AUTH-9408"]) == 0
+    out = capsys.readouterr().out
+    assert "check_failed_login_spike" in out
+    assert "check_stale_user_accounts" in out
+
+
+def test_checks_show_unknown_id_exits_nonzero_with_hint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Unknown IDs fail clearly and point at the known-ID listing."""
+    assert cli.main(["checks", "show", "NOPE-0000"]) == 2
+    err = capsys.readouterr().err
+    assert "unknown test id: NOPE-0000" in err
+    assert "auditless checks list" in err
+
+
+def test_checks_show_requires_an_id(capsys: pytest.CaptureFixture[str]) -> None:
+    """A missing TEST-ID is CLI misuse, not a scan."""
+    assert cli.main(["checks", "show"]) == 2
+    assert "usage: auditless checks show" in capsys.readouterr().err
+
+
 def test_checks_list_help_is_offline(capsys: pytest.CaptureFixture[str]) -> None:
-    """Bare `checks` and `--help` explain the command without a scan."""
+    """Bare `checks` and `--help` explain the commands without a scan."""
     assert cli.main(["checks"]) == 0
-    assert "usage: auditless checks list" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "usage: auditless checks <list|show>" in out
+    assert "checks show TEST-ID" in out
     assert cli.main(["checks", "--help"]) == 0
-    assert "--format json" in capsys.readouterr().out
+    assert "checks list [--format text|json]" in capsys.readouterr().out
 
 
 def test_checks_list_rejects_unknown_subcommand_and_format(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Misuse exits 2 with usage instead of scanning or crashing."""
-    assert cli.main(["checks", "show"]) == 2
-    assert "usage: auditless checks list" in capsys.readouterr().err
+    assert cli.main(["checks", "verify"]) == 2
+    assert "usage: auditless checks <list|show>" in capsys.readouterr().err
     assert cli.main(["checks", "list", "--format", "yaml"]) == 2
 
 

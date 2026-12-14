@@ -793,32 +793,32 @@ it does not open an SSH connection or need a target host:
 ```bash
 auditless checks list
 auditless checks list --format json
+auditless checks show SSH-7408
 ```
+
+`checks show` prints one check's description, category, strongest verdict
+and remediation links; unknown IDs exit non-zero with a pointer to
+`checks list`.
 
 ```json
 [
   {
-    "test_id": "SSH-7408",
-    "check": "check_ssh_config",
-    "title": "SSH config",
-    "category": "SSH",
+    "test_id": "SSH-7408", "check": "check_ssh_config",
+    "title": "SSH config", "description": "SSH config", "category": "SSH",
     "severity": "warn",
     "remediations": [
       {
         "id": "ssh-password-auth",
-        "title": "Disable SSH password authentication",
-        "risk": "service",
+        "title": "Disable SSH password authentication", "risk": "service",
         "docs_url": "https://github.com/Greg-2600/auditless/blob/main/docs/REMEDIATION_COVERAGE.md"
       },
       {
-        "id": "ssh-root-login",
-        "title": "Disable SSH root login",
+        "id": "ssh-root-login", "title": "Disable SSH root login",
         "risk": "service",
         "docs_url": "https://github.com/Greg-2600/auditless/blob/main/docs/REMEDIATION_COVERAGE.md"
       }
     ]
-  }
-]
+  }]
 ```
 
 Severity is the strongest verdict a check can return (`fail` when it has a
