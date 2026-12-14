@@ -277,10 +277,6 @@ small CLI/report follow-ups keep the loop productive without touching
 those areas. Each is offline-testable and scoped to one iteration.
 
 - [x] 165 — [P3] `auditless checks show TEST-ID`: print one registered check's category, strongest verdict, description and remediation links, with a non-zero exit and a known-ID hint for unknown IDs. `cli` (effort: S)
-  (done: `auditless checks show TEST-ID` renders the live catalog metadata
-  case-insensitively, prints every check when a historical test ID is
-  shared, exits 2 with a `checks list` hint for unknown IDs, and the JSON
-  catalog now carries the check description)
 - [ ] 166 — [P3] `auditless fix list [--format json]`: expose remediation catalog ids, risk, services, test IDs and preconditions from the live catalog so operators can discover fixes without exporting scripts. `cli` (effort: S)
 - [ ] 167 — [P3] `auditless summary --format json`: emit the executive summary fields (index, delta, ranked risks, trend) as deterministic JSON for dashboards and ticketing. `reports` (effort: S)
 - [ ] 168 — [P3] `--redact hosts`: add hostname redaction to rendered reports and exports so shared reports do not expose fleet names, alongside the existing `ips`/`users` kinds. `reports` (effort: S)
