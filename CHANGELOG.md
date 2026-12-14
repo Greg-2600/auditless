@@ -10,10 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `auditless checks list [--format json]` and `checks show TEST-ID` expose
-  each built-in check's test ID, category, strongest verdict, description
-  and remediation links for inventory and ticketing tools; a shared test
-  ID shows every match, and unknown IDs exit non-zero. The offline catalog
-  is derived from the live registry, check source and table (roadmap 162, 165).
+  each built-in check's test ID, category, verdict, description and
+  remediation links; `auditless fix list [--format json]` exposes fix ids,
+  risk, services, test IDs and preconditions without scripts. Unknown IDs
+  exit non-zero; shared IDs show every match (roadmap 162, 165, 166).
 - CI exit-policy flags for scans: `--fail-on-fail`, `--fail-on-warn`
   and `--fail-on-unknown` make the CLI exit 1 on the selected finding
   statuses without parsing JSON. A completed scan still exits 0 by

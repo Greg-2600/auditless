@@ -24,6 +24,7 @@ import re
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 # Non-exhaustive blocklist for operations that can destroy data or access.
 # A fix that matches any of these is still reviewable but never runs without
@@ -242,6 +243,66 @@ REMEDIATIONS: list[Remediation] = [
 def _comment(text: str) -> str:
     """Collapse newlines so catalog text cannot break the exported script."""
     return " ".join(text.split())
+
+
+def fix_catalog(
+    entries: Iterable[Remediation] | None = None,
+) -> list[Remediation]:
+    """Return remediation catalog entries sorted by id."""
+    selected = list(REMEDIATIONS if entries is None else entries)
+    return sorted(selected, key=lambda entry: entry.id)
+
+
+def fix_catalog_as_dicts(
+    entries: Iterable[Remediation] | None = None,
+) -> list[dict[str, Any]]:
+    """JSON-ready view of the catalog (metadata only, never scripts)."""
+    return [
+        {
+            "id": entry.id,
+            "title": entry.title,
+            "risk": entry.risk,
+            "description": entry.description,
+            "preconditions": entry.preconditions,
+            "idempotence": entry.idempotence,
+            "services": list(entry.services),
+            "test_ids": list(entry.test_ids),
+            "requires_confirmation": entry.requires_confirmation,
+        }
+        for entry in fix_catalog(entries)
+    ]
+
+
+def render_fix_catalog_text(entries: Iterable[Remediation] | None = None) -> str:
+    """Render the remediation catalog as a deterministic plain-text table."""
+    selected = fix_catalog(entries)
+    headers = ("ID", "RISK", "SERVICES", "TEST IDS", "TITLE", "PRECONDITIONS")
+    rows = [
+        (
+            entry.id,
+            entry.risk,
+            ", ".join(entry.services) or "-",
+            ", ".join(entry.test_ids) or "-",
+            _comment(entry.title),
+            _comment(entry.preconditions),
+        )
+        for entry in selected
+    ]
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
+    ]
+    lines = [
+        "  ".join(header.ljust(widths[index]) for index, header in enumerate(headers)),
+        "  ".join("-" * width for width in widths),
+    ]
+    lines.extend(
+        "  ".join(
+            value.ljust(widths[index]) for index, value in enumerate(row)
+        ).rstrip()
+        for row in rows
+    )
+    return "\n".join(lines)
 
 
 def render_shell_export(entries: Iterable[Remediation] | None = None) -> str:
