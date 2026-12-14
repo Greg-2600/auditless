@@ -28,9 +28,10 @@ runner wiring, the compliance stance, and offline test stubs.
 | `--output PATH` | Write the scaffold to a file instead of stdout |
 | `--force` | Overwrite an existing `--output` file |
 
-Registered checks appear automatically in `auditless checks list` (and its
-`--format json` output); the catalog reads the live category and verdict
-paths, so there is no second metadata table to update.
+Registered checks appear automatically in `auditless checks list`, its
+`--format json` output, and `auditless checks show TEST-ID`; the catalog
+reads the live docstring, category and verdict paths, so there is no
+second metadata table to update.
 
 ## Where checks live
 

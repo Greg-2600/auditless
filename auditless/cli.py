@@ -700,22 +700,25 @@ def _completions_cli(args: list[str]) -> int:
 
 
 def _checks_cli(args: list[str]) -> int:
-    """Handle `auditless checks list` (returns the exit code)."""
+    """Handle `auditless checks list|show` (returns the exit code)."""
     import json
 
     from .check_catalog import catalog_as_dicts, check_catalog, render_text
 
     if not args or args[0] in ("-h", "--help"):
-        print("usage: auditless checks list [--format text|json]")
+        print("usage: auditless checks <list|show> [options]")
         print()
-        print("List every built-in check with its canonical test ID,")
-        print("category, severity and remediation links. Offline.")
+        print("Inspect the built-in checks and their metadata. Offline.")
         print()
-        print("  --format text  Aligned table for terminals (default)")
-        print("  --format json  Machine-readable catalog for inventory tools")
+        print("  auditless checks list [--format text|json]")
+        print("      List every check with test ID, severity, category and fixes.")
+        print("  auditless checks show TEST-ID")
+        print("      Show one check's description, verdict and remediation links.")
         return 0
+    if args[0] == "show":
+        return _checks_show_cli(args[1:])
     if args[0] != "list":
-        print("usage: auditless checks list [--format text|json]", file=sys.stderr)
+        print("usage: auditless checks <list|show> [options]", file=sys.stderr)
         return 2
 
     parser = argparse.ArgumentParser(
@@ -738,6 +741,32 @@ def _checks_cli(args: list[str]) -> int:
         print(json.dumps(catalog_as_dicts(entries), indent=2))
     else:
         print(render_text(entries))
+    return 0
+
+
+def _checks_show_cli(args: list[str]) -> int:
+    """Handle `auditless checks show TEST-ID` (returns the exit code)."""
+    from .check_catalog import find_checks, render_detail
+
+    parser = argparse.ArgumentParser(
+        prog="auditless checks show",
+        description="Show one built-in check's metadata and remediation links.",
+    )
+    parser.add_argument("test_id", metavar="TEST-ID", help="canonical check test ID")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    entries = find_checks(opts.test_id)
+    if not entries:
+        print(
+            f"unknown test id: {opts.test_id} "
+            "(run 'auditless checks list' to see known IDs)",
+            file=sys.stderr,
+        )
+        return 2
+    print(render_detail(entries))
     return 0
 
 

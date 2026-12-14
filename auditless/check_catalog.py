@@ -93,6 +93,7 @@ class CheckCatalogEntry:
     test_id: str
     function: str
     title: str
+    description: str
     category: str
     severity: str
     remediations: tuple[RemediationLink, ...]
@@ -119,6 +120,12 @@ def _function_title(fn: Callable[..., object]) -> str:
         if first:
             return first[:1].upper() + first[1:]
     return _title_from_function(getattr(fn, "__name__", "check_unknown"))
+
+
+def _function_description(fn: Callable[..., object]) -> str:
+    """Full cleaned docstring when present, else the generated title."""
+    doc = inspect.getdoc(fn)
+    return doc.strip() if doc else _function_title(fn)
 
 
 def _parse_check_source(fn: Callable[..., object]) -> ast.FunctionDef:
@@ -195,12 +202,28 @@ def check_catalog() -> list[CheckCatalogEntry]:
                 test_id=test_id,
                 function=function,
                 title=_function_title(fn),
+                description=_function_description(fn),
                 category=_category(node),
                 severity=_severity(node),
                 remediations=_remediation_links(test_id),
             )
         )
     return sorted(entries, key=lambda entry: (entry.test_id, entry.function))
+
+
+def find_checks(
+    test_id: str,
+    entries: list[CheckCatalogEntry] | None = None,
+) -> list[CheckCatalogEntry]:
+    """Return every catalog entry whose test ID matches case-insensitively.
+
+    Test IDs are shared by a few historical checks (for example
+    ``AUTH-9408``), so the lookup returns all matches instead of silently
+    picking one.
+    """
+    wanted = test_id.strip().upper()
+    selected = check_catalog() if entries is None else entries
+    return [entry for entry in selected if entry.test_id.upper() == wanted]
 
 
 def catalog_as_dicts(
@@ -213,6 +236,7 @@ def catalog_as_dicts(
             "test_id": entry.test_id,
             "check": entry.function,
             "title": entry.title,
+            "description": entry.description,
             "category": entry.category,
             "severity": entry.severity,
             "remediations": [
@@ -264,6 +288,41 @@ def render_text(entries: list[CheckCatalogEntry] | None = None) -> str:
     return "\n".join(lines)
 
 
+def _indent(text: str, prefix: str = "  ") -> list[str]:
+    """Prefix every non-empty description line for aligned formatting."""
+    return [f"{prefix}{line}" if line else line for line in text.splitlines()]
+
+
+def render_detail(entries: list[CheckCatalogEntry]) -> str:
+    """Render one or more checks as a readable detail block.
+
+    A test ID can map to more than one historical check, so each match is
+    rendered as its own block separated by a blank line.
+    """
+    blocks: list[str] = []
+    for entry in entries:
+        lines = [
+            f"TEST ID      {entry.test_id}",
+            f"CHECK        {entry.function}",
+            f"TITLE        {entry.title}",
+            f"CATEGORY     {entry.category}",
+            f"SEVERITY     {entry.severity}",
+            "DESCRIPTION",
+            *_indent(entry.description),
+            "REMEDIATIONS",
+        ]
+        if entry.remediations:
+            lines.extend(
+                f"  - {link.id} ({link.risk}): {link.title}"
+                for link in entry.remediations
+            )
+            lines.append(f"  docs: {REMEDIATION_DOCS_URL}")
+        else:
+            lines.append("  none")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
 __all__ = [
     "CHECK_MODULES",
     "REMEDIATION_DOCS_URL",
@@ -272,5 +331,7 @@ __all__ = [
     "RemediationLink",
     "catalog_as_dicts",
     "check_catalog",
+    "find_checks",
+    "render_detail",
     "render_text",
 ]

@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-13 after #262; delivered items were verified
-> in code and tests, not just by merge history. The 160–164 follow-up
-> wave is delivered and five new small follow-ups (165–169) are queued.
-> Status: **85 shipped / 84 pending** (169 items). Suite: **1638 passed / 16 skipped** (e2e in CI).
+> Last refreshed 2026-12-14 after #266; delivered items were verified
+> in code and tests, not just by merge history. The 160–165 follow-up
+> wave is delivered and four small follow-ups (166–169) remain queued.
+> Status: **86 shipped / 83 pending** (169 items). Suite: **1644 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -276,7 +276,11 @@ mostly M/L or depends on release/CI/auth/cloud configuration, so these
 small CLI/report follow-ups keep the loop productive without touching
 those areas. Each is offline-testable and scoped to one iteration.
 
-- [ ] 165 — [P3] `auditless checks show TEST-ID`: print one registered check's category, strongest verdict, description and remediation links, with a non-zero exit and a known-ID hint for unknown IDs. `cli` (effort: S)
+- [x] 165 — [P3] `auditless checks show TEST-ID`: print one registered check's category, strongest verdict, description and remediation links, with a non-zero exit and a known-ID hint for unknown IDs. `cli` (effort: S)
+  (done: `auditless checks show TEST-ID` renders the live catalog metadata
+  case-insensitively, prints every check when a historical test ID is
+  shared, exits 2 with a `checks list` hint for unknown IDs, and the JSON
+  catalog now carries the check description)
 - [ ] 166 — [P3] `auditless fix list [--format json]`: expose remediation catalog ids, risk, services, test IDs and preconditions from the live catalog so operators can discover fixes without exporting scripts. `cli` (effort: S)
 - [ ] 167 — [P3] `auditless summary --format json`: emit the executive summary fields (index, delta, ranked risks, trend) as deterministic JSON for dashboards and ticketing. `reports` (effort: S)
 - [ ] 168 — [P3] `--redact hosts`: add hostname redaction to rendered reports and exports so shared reports do not expose fleet names, alongside the existing `ips`/`users` kinds. `reports` (effort: S)

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `auditless checks show TEST-ID` prints one registered check's
+  description, category, strongest verdict and remediation links from
+  the same offline catalog, with a non-zero exit and a known-ID hint for
+  unknown IDs. Shared historical test IDs render every matching check
+  (roadmap 165).
 - `auditless checks list [--format json]` exposes every built-in check's
   canonical test ID, category, strongest verdict and remediation links
   for inventory and ticketing tools. The catalog is derived offline from
