@@ -1239,7 +1239,7 @@ session storage only &mdash; never persisted.</div>
 <div class="card">
 <h3 style="margin-top:0">Search <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts, reports, check IDs &amp; CVEs (Ctrl+K)</span></h3>
 <div class="toolbar"><input id="searchq" placeholder="web-01, FIRE-4512, CVE-2024-&hellip;" oninput="runSearch()"></div>
-<div id="searchres" class="hist"></div>
+<div id="searchres" class="hist">type a hostname, test ID or CVE to search saved data</div>
 </div>
 <div class="card">
 <h3 style="margin-top:0">New scan</h3>
@@ -1291,7 +1291,7 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div class="toolbar"><select id="cthost" onchange="loadComplianceTrend()"></select>
 <select id="ctfw" onchange="loadComplianceTrend()"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select>
 <button style="margin:0" onclick="loadComplianceTrend()">Refresh</button></div>
-<div id="ctsum" class="hist">select a host</div>
+<div id="ctsum" class="hist">select a host &mdash; add one under Saved hosts below to track compliance over time</div>
 <div id="ctdelta" class="hist"></div>
 <div id="ctpoints" class="hist"></div>
 </div>
@@ -1520,7 +1520,7 @@ async function loadHist(){
    `<div><a onclick="show('${j.id}')">${esc(j.hostname)}</a> &mdash; ${j.status}`+
    (j.hardening_index!=null?` &mdash; <b>${j.hardening_index}/100</b>`:"")+
    (j.error?` &mdash; <span class="err">${esc(j.error.slice(0,80))}</span>`:"")+"</div>").join("")
-  :"no scans yet";}
+  :"no scans yet &mdash; start one with the New scan form above";}
  catch(e){document.getElementById("hist").textContent="unavailable"}}
 async function show(id){cur=id;const j=await api("/api/scans/"+id);
  if(j.status==="done"){status("done", j.log||"", false);render(j.report);}
@@ -1554,7 +1554,7 @@ async function loadCompareReports(){
  b.value=ids.includes(prevB)?prevB:(ids[0]||"");
  document.getElementById("cmpGo").disabled=cmpData.length<2;
  const stat=document.getElementById("cmpstat");
- if(!cmpData.length){stat.textContent="no saved reports for this selection";
+ if(!cmpData.length){stat.textContent="no saved reports for this selection \u2014 run a scan to create two runs to compare";
   document.getElementById("cmpout").innerHTML=""}
  else if(cmpData.length===1){stat.textContent="one report \u2014 scan again to compare";
   document.getElementById("cmpout").innerHTML=""}
@@ -1575,7 +1575,7 @@ async function loadHosts(){
    `<div>${esc(x.name)} &mdash; ${esc(x.username)}@${esc(x.hostname)}:${x.port}`+
    ` [${x.auth}${x.has_key?", key stored":""}] `+
    `<a onclick="scanHost('${x.id}')">scan</a> `+
-   `<a onclick="delHost('${x.id}')">delete</a></div>`).join(""):"no saved hosts yet";}
+   `<a onclick="delHost('${x.id}')">delete</a></div>`).join(""):"no saved hosts yet &mdash; add one above or import a CSV/JSON inventory";}
  catch(e){document.getElementById("hosts").textContent="unavailable"}}
 async function addHost(){
  const b={name:hname.value,hostname:hhost.value,username:huser.value,
@@ -1632,7 +1632,7 @@ async function loadTokens(){
  try{const t=await api("/api/tokens");
   document.getElementById("toks").innerHTML=t.length?t.map(x=>
    `<div>${esc(x.name)} &mdash; last used: ${x.last_used?new Date(x.last_used*1000).toLocaleString():"never"} `+
-   `<a onclick="delToken('${x.id}')">revoke</a></div>`).join(""):"no named tokens";}
+   `<a onclick="delToken('${x.id}')">revoke</a></div>`).join(""):"no named tokens yet &mdash; create one above for API or CI access";}
  catch(e){document.getElementById("toks").textContent="unavailable"}}
 async function addToken(){
  const t=await api("/api/tokens",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -1646,7 +1646,7 @@ async function loadAudit(){
   document.getElementById("audit").innerHTML=a.length?a.map(x=>
    `<div>${new Date(x.ts*1000).toLocaleString()} &mdash; <b>${esc(x.actor)}</b> `+
    `${esc(x.action)} ${esc(x.target_type)}:${esc(x.target_id)} `+
-   `<span style="color:var(--dim)">${esc((x.detail||"").slice(0,80))}</span></div>`).join(""):"no audit records";}
+   `<span style="color:var(--dim)">${esc((x.detail||"").slice(0,80))}</span></div>`).join(""):"no audit records yet &mdash; scans, host changes and token actions will appear here";}
  catch(e){document.getElementById("audit").textContent="unavailable"}}
 async function verifyAudit(){
  const v=await api("/api/audit/verify");
@@ -1668,7 +1668,7 @@ async function loadFleet(force){
     `<td class="${lvl(x.latest_index||0)}"><b>${x.latest_index??"&ndash;"}</b></td>`+
     `<td>${x.total_reports}</td><td>${seen}</td><td>${state}</td>`+
     `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`}).join("")+
-   "</table>"):"no saved hosts yet";}
+   "</table>"):"no saved hosts yet &mdash; add one under Saved hosts below or run a manual scan";}
  catch(e){document.getElementById("fleet").textContent="unavailable"}}
 async function loadCoverage(){
  const fw=(document.getElementById("covfw")||{}).value||"cis-ubuntu22";
@@ -1686,18 +1686,18 @@ async function loadTrendHosts(){
  if(!sel)return;
  try{const hs=await api("/api/hosts");
   sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)}</option>`).join(""):"";
-  if(hs.length)loadComplianceTrend();else document.getElementById("ctsum").textContent="no saved hosts";}
+  if(hs.length)loadComplianceTrend();else document.getElementById("ctsum").textContent="no saved hosts yet \u2014 add one under Saved hosts below to track compliance";}
  catch(e){document.getElementById("ctsum").textContent="unavailable"}}
 async function loadComplianceTrend(){
  const host=(document.getElementById("cthost")||{}).value||"";
  const fw=(document.getElementById("ctfw")||{}).value||"auto";
  const sum=document.getElementById("ctsum"),delta=document.getElementById("ctdelta"),
   pts=document.getElementById("ctpoints");
- if(!host){sum.textContent="select a host";delta.textContent="";pts.textContent="";return}
+ if(!host){sum.textContent="select a host \u2014 add one under Saved hosts below";delta.textContent="";pts.textContent="";return}
  try{const t=await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+
    "/trend?framework="+encodeURIComponent(fw)+"&limit=20");
   const p=t.points||[];
-  if(!p.length){sum.textContent="no completed reports for this host";delta.textContent="";pts.textContent="";return}
+  if(!p.length){sum.textContent="no completed reports for this host \u2014 run a scan to start the trend";delta.textContent="";pts.textContent="";return}
   const last=p[p.length-1],d=t.delta||{};
   const overall=d.overall;
   const tag=overall==null?"":` <span class="${overall>=0?"pass":"err"}">${overall>=0?"+":""}${overall}</span>`;
@@ -1717,7 +1717,7 @@ async function loadComplianceTrend(){
 async function showTrend(id,name){
  const t=await api("/api/hosts/"+id+"/trend?limit=100");
  const el=document.getElementById("trend");
- if(!t.length){el.innerHTML="<p class='hist'>no reports yet for "+esc(name)+"</p>";return}
+ if(!t.length){el.innerHTML="<p class='hist'>no reports yet for "+esc(name)+" &mdash; run a scan to build the trend</p>";return}
  const W=520,H=160,P=28,vals=t.map(x=>x.hardening_index??0);
  const pts=vals.map((v,i)=>[P+i*(W-2*P)/Math.max(1,vals.length-1),H-P-v/100*(H-2*P)]);
  const rid=i=>esc(t[i].report_id||"");
@@ -1756,7 +1756,7 @@ function hmRender(el){
  if(!hmData)return;
  const groups=(hmData.groups||[]).filter(g=>g.tiles&&g.tiles.length);
  if(!groups.length){
-  el.innerHTML='<div class="hmempty">no reports yet &mdash; scan a host to populate the heatmap</div>';
+  el.innerHTML='<div class="hmempty">no reports yet &mdash; add a saved host and scan it to populate the heatmap</div>';
   document.getElementById("hmlegend").textContent="";return}
  document.getElementById("hmlegend").textContent=hmMode==="host"
   ?"size = findings + 1 · colour = hardening index · click a tile for trend"
@@ -1814,7 +1814,7 @@ async function loadScheds(){
    `${x.has_webhook?" (webhook)":""} &mdash; next:${x.next_run?new Date(x.next_run*1000).toLocaleString():"?"}`+
    ` <a onclick="runSched('${x.id}')">run now</a> `+
    `<a onclick="toggleSched('${x.id}',${x.enabled?0:1})">${x.enabled?"disable":"enable"}</a> `+
-   `<a onclick="delSched('${x.id}')">delete</a></div>`).join(""):"no schedules yet";}
+   `<a onclick="delSched('${x.id}')">delete</a></div>`).join(""):"no schedules yet &mdash; pick a saved host above and add a cron to run scans automatically";}
  catch(e){document.getElementById("scheds").textContent="unavailable"}}
 async function addSched(){
  const b={host_id:schedhost.value,name:schedname.value,cron:schedcron.value,
@@ -1863,7 +1863,7 @@ async function loadReports(){
    ` <a onclick="setDiff('A','${x.id}')">A</a> <a onclick="setDiff('B','${x.id}')">B</a> `+
    (x.host_id?`<a onclick="showComp('${x.host_id}')">compliance</a> `:"")+
    `<a onclick="proposeFixes('${x.id}')">fix</a> `+
-   `<a onclick="delReport('${x.id}')">delete</a></div>`).join(""):"no saved reports yet";}
+   `<a onclick="delReport('${x.id}')">delete</a></div>`).join(""):"no saved reports yet &mdash; run a scan or adjust the filters to find one";}
  catch(e){document.getElementById("reps").textContent="unavailable"}}
 async function viewReport(id){const r=await api("/api/reports/"+id);
  window._repHost=r.host_id||null;
@@ -1995,7 +1995,7 @@ function runSearch(){clearTimeout(searchTimer);
 async function doSearch(){
  const q=(document.getElementById("searchq").value||"").trim();
  const el=document.getElementById("searchres");
- if(!q){el.innerHTML="";return}
+ if(!q){el.innerHTML="type a hostname, test ID or CVE to search saved data";return}
  try{const r=await api("/api/search?q="+encodeURIComponent(q));
   const parts=[];
   if(r.hosts.length)parts.push("<b>Hosts</b><br>"+r.hosts.map(x=>
@@ -2009,7 +2009,7 @@ async function doSearch(){
     x.checks.map(c=>esc(c.test_id||"")+" "+esc(c.item||"")).join(", "):"")).join("<br>"));
   if(r.checks.length)parts.push("<b>Checks</b><br>"+r.checks.map(c=>
    `<code>${esc(c.test_id)}</code> ${esc(c.name)}`).join("<br>"));
-  el.innerHTML=parts.length?parts.join("<br><br>"):"no matches";}
+  el.innerHTML=parts.length?parts.join("<br><br>"):"no matches &mdash; try a hostname, test ID or CVE prefix";}
  catch(e){el.innerHTML='<span class="err">'+esc(e.message)+"</span>"}}
 document.addEventListener("keydown",e=>{
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){
