@@ -2793,7 +2793,7 @@ def api_compliance_v1_host_evidence(
     """Export the evidence behind each control verdict (optionally redacted).
 
     ``redact`` accepts the same comma-separated kinds as the CLI
-    ``--redact`` flag (``ips``, ``users``).
+    ``--redact`` flag (``hosts``, ``ips``, ``users``).
     """
     return {
         "api_version": "v1",

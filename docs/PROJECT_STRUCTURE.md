@@ -33,7 +33,7 @@ auditless/
 │   ├── html_report.py      # Standalone HTML report output
 │   ├── notifiers.py        # Slack/Teams/PagerDuty webhook envelopes
 │   ├── php_hardening.py    # PHP-FPM/opcache hardening checks
-│   ├── redaction.py        # `--redact ips,users` report redaction
+│   ├── redaction.py        # `--redact hosts,ips,users` report redaction
 │   ├── remediations.py     # Fix catalog (dry-run scripts)
 │   ├── report.py           # Report formatting (text/md/json)
 │   ├── report_verify.py    # JSON report schema validation
