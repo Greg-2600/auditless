@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Custom compliance framework authoring: `auditless compliance lint
+  FRAMEWORK.yaml` validates a YAML framework (sections, controls,
+  direct/partial test-ID mappings and explicit unmapped reasons) offline
+  against the canonical registry, with `docs/COMPLIANCE_AUTHORING.md`
+  and an example baseline (roadmap 72).
 - `auditless checks list` filters by `--category`/`--severity`;
   `checks list`, `fix list` and `summary` support JSON output,
   `checks show TEST-ID` prints details; unknown IDs exit non-zero

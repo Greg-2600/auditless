@@ -395,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
     raw = argv if argv is not None else sys.argv[1:]
     if len(raw) >= 2 and raw[0] == "profile" and raw[1] in ("lint", "-h", "--help"):
         return _profile_cli(list(raw[1:]))
+    if raw and raw[0] == "compliance":
+        return _compliance_cli(list(raw[1:]))
     if raw and raw[0] == "completions":
         return _completions_cli(list(raw[1:]))
     if raw and raw[0] == "checks":
@@ -1117,6 +1119,53 @@ def _profile_cli(args: list[str]) -> int:
             print(f"error: {error}", file=sys.stderr)
         return 1
     print(f"profile OK: {args[1]}")
+    return 0
+
+
+def _compliance_cli(args: list[str]) -> int:
+    """Handle ``auditless compliance lint FRAMEWORK.yaml`` (exit code)."""
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless compliance lint FRAMEWORK.yaml")
+        print()
+        print("Validate a custom compliance framework YAML file offline:")
+        print("schema, control sections, canonical test IDs and coverage.")
+        print("Exit 0 when clean, 1 when problems are found, 2 on misuse.")
+        return 0
+    if args[0] != "lint":
+        print("usage: auditless compliance lint FRAMEWORK.yaml", file=sys.stderr)
+        return 2
+    return _compliance_lint_cli(args[1:])
+
+
+def _compliance_lint_cli(args: list[str]) -> int:
+    """Handle `auditless compliance lint FRAMEWORK.yaml` (exit code)."""
+    from . import compliance_authoring
+
+    parser = argparse.ArgumentParser(
+        prog="auditless compliance lint",
+        description="Validate a custom compliance framework YAML file.",
+    )
+    parser.add_argument("framework", help="custom framework YAML path")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    if not compliance_authoring.YAML_AVAILABLE:
+        print(
+            "compliance lint requires PyYAML (pip install pyyaml)",
+            file=sys.stderr,
+        )
+        return 2
+
+    errors, warns = compliance_authoring.lint_framework_file(opts.framework)
+    for warning in warns:
+        print(f"warning: {warning}")
+    if errors:
+        for error in errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(f"compliance framework OK: {opts.framework}")
     return 0
 
 
