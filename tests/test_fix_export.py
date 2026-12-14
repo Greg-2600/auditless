@@ -1,5 +1,6 @@
-"""Tests for offline remediation shell export (roadmap item 98)."""
+"""Tests for offline remediation shell export and catalog (items 98, 166)."""
 
+import json
 import pathlib
 
 import pytest
@@ -10,6 +11,9 @@ from auditless.remediations import (
     REMEDIATIONS,
     Remediation,
     dangerous_commands,
+    fix_catalog,
+    fix_catalog_as_dicts,
+    render_fix_catalog_text,
     render_shell_export,
 )
 
@@ -92,8 +96,81 @@ def test_cli_help(capsys: pytest.CaptureFixture[str]) -> None:
     """Bare `auditless fix` prints usable help and exits 0."""
     assert main(["fix"]) == 0
     out = capsys.readouterr().out
+    assert "auditless fix list" in out
     assert "auditless fix export" in out
     assert "--id" in out
+
+
+def test_fix_catalog_is_sorted_and_metadata_only() -> None:
+    """Catalog entries are sorted by id and never expose executable scripts."""
+    entries = fix_catalog()
+    assert entries == sorted(entries, key=lambda entry: entry.id)
+    payload = fix_catalog_as_dicts()
+    assert payload == fix_catalog_as_dicts()
+    by_id = {item["id"]: item for item in payload}
+    assert set(by_id) == {entry.id for entry in REMEDIATIONS}
+    ssh = by_id["ssh-password-auth"]
+    assert ssh["title"] == "Disable SSH password authentication"
+    assert ssh["risk"] == "service"
+    assert ssh["services"] == ["sshd", "ssh"]
+    assert ssh["test_ids"] == ["SSH-7408"]
+    assert ssh["preconditions"] == (
+        "Key-based auth already works for at least one account."
+    )
+    assert ssh["idempotence"]
+    assert ssh["description"]
+    assert ssh["requires_confirmation"] is False
+    for item in payload:
+        assert "script" not in item
+        assert "preflight" not in item
+
+
+def test_render_fix_catalog_text_lists_every_fix_and_column() -> None:
+    """The terminal view has one row per fix with the promised columns."""
+    text = render_fix_catalog_text()
+    lines = text.splitlines()
+    assert lines[0].startswith("ID")
+    for header in ("RISK", "SERVICES", "TEST IDS", "PRECONDITIONS"):
+        assert header in lines[0]
+    assert len(lines) == len(REMEDIATIONS) + 2
+    assert "ssh-password-auth" in text
+    assert "SSH-7408" in text
+    assert "service" in text
+
+
+def test_cli_fix_list_json(capsys: pytest.CaptureFixture[str]) -> None:
+    """`auditless fix list --format json` emits the live catalog and exits 0."""
+    assert main(["fix", "list", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert isinstance(payload, list)
+    assert len(payload) == len(REMEDIATIONS)
+    assert [item["id"] for item in payload] == sorted(
+        entry.id for entry in REMEDIATIONS
+    )
+    required = {
+        "id",
+        "risk",
+        "services",
+        "test_ids",
+        "preconditions",
+    }
+    assert all(required <= set(item) for item in payload)
+
+
+def test_cli_fix_list_text(capsys: pytest.CaptureFixture[str]) -> None:
+    """The default output is the aligned text table."""
+    assert main(["fix", "list"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("ID")
+    assert "usb-storage" in out
+
+
+def test_cli_fix_list_rejects_unknown_format(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Invalid formats exit 2 without scanning or exporting."""
+    assert main(["fix", "list", "--format", "yaml"]) == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def _dangerous_entry() -> Remediation:

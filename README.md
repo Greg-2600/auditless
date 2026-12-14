@@ -569,17 +569,17 @@ shell script and carry it to the target. Nothing runs at export time;
 review the sections, then run as root:
 
 ```bash
-# All catalog fixes to stdout, or one/more by id
-auditless fix export --format sh
+# Discover fixes, then export all (or selected) scripts
+auditless fix list --format json
 auditless fix export --id ssh-password-auth --id usb-storage --output fixes.sh
-
+auditless fix export --format sh
 # On the offline host
 sudo sh fixes.sh
 ```
 
-Exported lines keep their own `sudo -S` prefix, and each section runs the
-same preflight probes with a fail-fast guard, so ordering, validation and
-reload behaviour match an approved apply.
+Use `auditless fix list [--format json]` to discover catalog ids, risk,
+services, test IDs and preconditions without exporting scripts. Exported
+lines keep `sudo -S` and the same preflight guard as an approved apply.
 
 ### Unattended schedules, trends & drift alerts
 

@@ -402,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         raw
         and raw[0] == "fix"
-        and (len(raw) == 1 or raw[1] in ("export", "-h", "--help"))
+        and (len(raw) == 1 or raw[1] in ("list", "export", "-h", "--help"))
     ):
         return _fix_cli(list(raw[1:]))
     if raw and raw[0] == "summary":
@@ -770,24 +770,58 @@ def _checks_show_cli(args: list[str]) -> int:
     return 0
 
 
+def _fix_list_cli(args: list[str]) -> int:
+    """Handle `auditless fix list` (returns the exit code)."""
+    import json
+
+    from .remediations import fix_catalog_as_dicts, render_fix_catalog_text
+
+    parser = argparse.ArgumentParser(
+        prog="auditless fix list",
+        description="List the remediation catalog and its metadata.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    if opts.format == "json":
+        print(json.dumps(fix_catalog_as_dicts(), indent=2))
+    else:
+        print(render_fix_catalog_text())
+    return 0
+
+
 def _fix_cli(args: list[str]) -> int:
-    """Handle `auditless fix export` (returns the exit code)."""
+    """Handle `auditless fix list|export` (returns the exit code)."""
     from .remediations import REMEDIATIONS, render_shell_export
 
     if not args or args[0] in ("-h", "--help"):
-        print("usage: auditless fix export [--format sh] [--id ID] [--output PATH]")
+        print("usage: auditless fix <list|export> [options]")
         print()
-        print("Export reviewable remediation scripts for air-gapped hosts.")
-        print("Nothing runs at export time; review, then run as root.")
+        print("Inspect or export reviewable remediation scripts. Offline.")
         print()
-        print("  --format sh    Output format (only sh is supported)")
+        print("  auditless fix list [--format text|json]")
+        print("      List every fix with risk, services, test IDs and preconditions.")
+        print("  auditless fix export [--format sh] [--id ID] [--output PATH]")
+        print("      Export scripts for air-gapped hosts; nothing runs at export time.")
+        print()
+        print("  --format sh    Output format (only sh is supported for export)")
         print(
             "  --id ID        Export one fix by catalog id (repeatable/comma-separated)"
         )
         print("  --output PATH  Write the script to PATH instead of stdout")
         return 0
+    if args[0] == "list":
+        return _fix_list_cli(args[1:])
     if args[0] != "export":
-        print("usage: auditless fix export [options]", file=sys.stderr)
+        print("usage: auditless fix <list|export> [options]", file=sys.stderr)
         return 2
 
     parser = argparse.ArgumentParser(

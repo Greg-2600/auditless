@@ -166,9 +166,9 @@ def test_main_returns_two_when_parser_error_is_nonfatal(
 def test_fix_cli_rejects_unknown_subcommand(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Direct fix dispatch rejects anything other than export/help."""
+    """Direct fix dispatch rejects anything other than list/export/help."""
     assert cli._fix_cli(["bogus"]) == 2
-    assert "usage: auditless fix export" in capsys.readouterr().err
+    assert "usage: auditless fix <list|export>" in capsys.readouterr().err
 
 
 def test_profile_cli_without_config_support(
