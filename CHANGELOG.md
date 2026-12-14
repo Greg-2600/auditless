@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Custom compliance framework authoring: `auditless compliance lint
+  FRAMEWORK.yaml` validates a YAML framework (sections, controls,
+  direct/partial test-ID mappings and explicit unmapped reasons) offline
+  against the canonical registry, with `docs/COMPLIANCE_AUTHORING.md`
+  and an example baseline (roadmap 72).
 - HIPAA Security Rule technical-safeguards overlay (`hipaa@2013`): maps
   shipped checks to 45 CFR §164.312 access control, audit controls,
   integrity, authentication and transmission security, with explicit
