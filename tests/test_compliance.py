@@ -549,6 +549,80 @@ def test_pci_scoring_and_auto_detection():
         compliance_summary(report, "soc2")
 
 
+def test_pci_dss4_mapping_is_conformant_and_honest():
+    """Every registry ID has a PCI stance; gaps and sections are explicit."""
+    from auditless.compliance import (
+        PCI_COVERAGE_STATEMENT,
+        PCI_CONTROL_TITLES,
+        PCI_MAPPING,
+        PCI_SECTION_NAMES,
+        PCI_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(PCI_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(PCI_MAPPING) | set(PCI_UNMAPPED)
+    for mappings in PCI_MAPPING.values():
+        for control, level in mappings:
+            assert control in PCI_CONTROL_TITLES
+            assert control.split(".")[0] in PCI_SECTION_NAMES
+            assert level in ("direct", "partial")
+    assert not set(PCI_MAPPING) & set(PCI_UNMAPPED)
+    assert set(PCI_SECTION_NAMES) == {str(number) for number in range(1, 13)}
+    mapped_sections = {
+        control.split(".")[0]
+        for mappings in PCI_MAPPING.values()
+        for control, _level in mappings
+    }
+    # Focused technical requirements carry real controls; policy/at-rest
+    # requirements stay explicit manual gaps instead of inflated mappings.
+    assert {"1", "2", "5", "10", "11"} <= mapped_sections
+    assert "3" not in mapped_sections
+    assert "12" not in mapped_sections
+    assert "Requirement 3" in PCI_COVERAGE_STATEMENT
+    assert "requirement 12" in PCI_COVERAGE_STATEMENT
+    assert set(PCI_UNMAPPED) == {
+        "CPU-1620",
+        "MEM-2914",
+        "PROC-3612",
+        "STOR-6310",
+        "TOOL-5002",
+        "DBS-1007",
+    }
+
+
+def test_pci_dss4_expansion_scores_transit_media_and_retention():
+    """Expanded mappings produce verdicts under their real requirement sections."""
+    report = _report(
+        ("TLS-4500", "fail"),
+        ("USB-1000", "pass"),
+        ("PKGS-7304", "warn"),
+        ("ACCT-5006", "pass"),
+        ("FILE-6310", "pass"),
+        ("CPU-1620", "pass"),
+    )
+    summary = compliance_summary(report, "pci-dss4")
+    assert summary["framework"] == "pci-dss4"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["4.2"]["status"] == "fail"
+    assert by_control["9.4"]["status"] == "pass"
+    assert by_control["6.3"]["status"] == "warn"
+    assert by_control["10.5"]["status"] == "pass"
+    assert by_control["11.5"]["status"] == "pass"
+    assert summary["sections"]["4"]["section"] == (
+        "Protect Cardholder Data with Strong Cryptography During Transmission"
+    )
+    assert summary["sections"]["9"]["section"] == (
+        "Restrict Physical Access to Cardholder Data"
+    )
+    assert [entry["test_id"] for entry in summary["extended"]] == ["CPU-1620"]
+    assert summary["coverage"] == {
+        "mapped_checks": 5,
+        "total_checks": 6,
+        "percent": 83,
+    }
+
+
 def test_soc2_cc7_mapping_is_conformant_and_honest():
     """Every registry ID has a CC7 stance and every control has a title."""
     from auditless.compliance import (
@@ -772,6 +846,9 @@ def test_compliance_controls_catalog(client):
     pci = client.compliance_controls(framework="pci-dss4")
     assert pci["framework"] == "pci-dss4"
     assert "10.4" in pci["controls"]
+    assert "4.2" in pci["controls"]
+    assert "Requirement 3" in pci["coverage_statement"]
+    assert "coverage_statement" not in catalog
     soc2 = client.compliance_controls(framework="soc2-cc7")
     assert soc2["framework"] == "soc2-cc7"
     assert "CC7.1" in soc2["controls"]
@@ -813,6 +890,8 @@ def test_compliance_v1_catalog_and_controls(client):
     pinned = client.compliance_v1_controls(framework="cis-ubuntu22@v2.0.0")
     assert pinned["framework"] == "cis-ubuntu22"
     assert pinned["framework_ref"] == "cis-ubuntu22@v2.0.0"
+    pci_controls = client.compliance_v1_controls(framework="pci-dss4")
+    assert "Requirement 3" in pci_controls["coverage_statement"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_controls(framework="soc2")
     assert exc_info.value.status == 400
