@@ -876,7 +876,7 @@ def _summary_cli(args: list[str]) -> int:
         print()
         print("  --previous PATH  Older report for delta/trend (repeatable;")
         print("                   pass oldest first, same hostname required)")
-        print("  --format FORMAT  md (default) or text")
+        print("  --format FORMAT  md (default), text or json")
         print("  --output PATH    Write the summary to PATH instead of stdout")
         print()
         print("REPORT.json may be '-' to read the current report from stdin.")
@@ -894,7 +894,7 @@ def _summary_cli(args: list[str]) -> int:
         metavar="PATH",
         help="older JSON report for delta/trend (repeatable, oldest first)",
     )
-    parser.add_argument("--format", choices=["md", "text"], default="md")
+    parser.add_argument("--format", choices=["md", "text", "json"], default="md")
     parser.add_argument("--output", default=None, help="write to PATH")
     try:
         opts = parser.parse_args(args)

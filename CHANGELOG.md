@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `auditless checks list [--format json]` and `checks show TEST-ID` expose
-  each built-in check's test ID, category, verdict, description and
-  remediation links; `auditless fix list [--format json]` exposes fix ids,
-  risk, services, test IDs and preconditions without scripts. Unknown IDs
-  exit non-zero; shared IDs show every match (roadmap 162, 165, 166).
+- `auditless checks list [--format json]`, `checks show TEST-ID` and
+  `fix list [--format json]` expose live check/fix metadata; `summary
+  --format json` emits deterministic executive-summary JSON for
+  dashboards and ticketing. Unknown IDs exit non-zero; shared IDs show
+  every match (roadmap 162, 165, 166, 167).
 - CI exit-policy flags for scans: `--fail-on-fail`, `--fail-on-warn`
   and `--fail-on-unknown` make the CLI exit 1 on the selected finding
   statuses without parsing JSON. A completed scan still exits 0 by

@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-14 after #269; delivered items were verified
-> in code and tests, not just by merge history. The 160–166 follow-up
-> wave is delivered and three small follow-ups (167–169) remain queued.
-> Status: **87 shipped / 82 pending** (169 items). Suite: **1656 passed / 16 skipped** (e2e in CI).
+> Last refreshed 2026-12-14 after #270; delivered items were verified
+> in code and tests, not just by merge history. The 160–167 follow-up
+> wave is delivered and two small follow-ups (168–169) remain queued.
+> Status: **88 shipped / 81 pending** (169 items). Suite: **1658 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -278,7 +278,7 @@ those areas. Each is offline-testable and scoped to one iteration.
 
 - [x] 165 — [P3] `auditless checks show TEST-ID`: print one registered check's category, strongest verdict, description and remediation links, with a non-zero exit and a known-ID hint for unknown IDs. `cli` (effort: S)
 - [x] 166 — [P3] `auditless fix list [--format json]`: expose remediation catalog ids, risk, services, test IDs and preconditions from the live catalog so operators can discover fixes without exporting scripts. `cli` (effort: S)
-- [ ] 167 — [P3] `auditless summary --format json`: emit the executive summary fields (index, delta, ranked risks, trend) as deterministic JSON for dashboards and ticketing. `reports` (effort: S)
+- [x] 167 — [P3] `auditless summary --format json`: emit the executive summary fields (index, delta, ranked risks, trend) as deterministic JSON for dashboards and ticketing. `reports` (effort: S)
 - [ ] 168 — [P3] `--redact hosts`: add hostname redaction to rendered reports and exports so shared reports do not expose fleet names, alongside the existing `ips`/`users` kinds. `reports` (effort: S)
 - [ ] 169 — [P4] Catalog filters: `auditless checks list --category CATEGORY --severity SEV` to narrow inventory output without post-processing JSON. `cli` (effort: S)
 

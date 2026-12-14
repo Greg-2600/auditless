@@ -215,6 +215,47 @@ def test_render_markdown_without_risks_or_recommendations() -> None:
     assert "## Next actions" not in risky
 
 
+def test_render_json_is_deterministic_and_structured() -> None:
+    """JSON output is stable, parseable and carries every summary field."""
+    report = _report(
+        index=70,
+        categories={"Authentication": {"index": 20}},
+        checks=[
+            _check("AUTH-1", "fail", recommendation="Disable root login"),
+            _check("AUTH-W", "warn"),
+            _check("PASS-1", "pass"),
+        ],
+    )
+    older = _report(index=55, categories={"Authentication": {"index": 20}})
+    first = render_executive_summary(report, previous=[older], fmt="json")
+    second = render_executive_summary(report, previous=[older], fmt="json")
+    assert first == second
+    assert first.endswith("\n")
+    assert first == (
+        json.dumps(
+            executive_summary(report, previous=[older]),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    data = json.loads(first)
+    assert data["hostname"] == "web-01"
+    assert data["hardening_index"] == 70
+    assert data["counts"] == {
+        "total": 10,
+        "passed": 6,
+        "warned": 2,
+        "failed": 1,
+        "unknown": 1,
+    }
+    assert data["delta"] == 15
+    assert data["trend"] == "improving"
+    assert data["series"] == [55, 70]
+    assert [risk["test_id"] for risk in data["top_risks"]] == ["AUTH-1", "AUTH-W"]
+    assert data["top_risks"][0]["recommendation"] == "Disable root login"
+
+
 def test_render_text_and_unknown_format() -> None:
     """Plain text renders the same facts; bad formats are rejected."""
     text = render_executive_summary(_report(), fmt="text")
@@ -327,6 +368,55 @@ def test_cli_summary_reads_stdin(
     assert "EXECUTIVE SUMMARY: pipe" in capsys.readouterr().out
 
 
+def test_cli_summary_json_to_stdout_and_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--format json` emits deterministic JSON to stdout or --output."""
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps(_report(index=70)), encoding="utf-8")
+    older = tmp_path / "older.json"
+    older.write_text(json.dumps(_report(index=55)), encoding="utf-8")
+
+    assert (
+        main(
+            [
+                "summary",
+                str(current),
+                "--previous",
+                str(older),
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    data = json.loads(out)
+    assert data["hardening_index"] == 70
+    assert data["delta"] == 15
+    assert data["trend"] == "improving"
+    assert data["top_risks"][0]["test_id"] == "AUTH-1"
+
+    dest = tmp_path / "summary.json"
+    assert (
+        main(
+            [
+                "summary",
+                str(current),
+                "--previous",
+                str(older),
+                "--format",
+                "json",
+                "--output",
+                str(dest),
+            ]
+        )
+        == 0
+    )
+    assert "Executive summary written to" in capsys.readouterr().out
+    assert dest.read_text(encoding="utf-8") == out
+
+
 def test_cli_summary_rejects_bad_input(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -350,10 +440,11 @@ def test_cli_summary_rejects_bad_input(
 def test_cli_summary_help_and_unknown_format(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Help is available and formats are constrained to md/text."""
+    """Help is available and formats are constrained to md/text/json."""
     assert main(["summary"]) == 0
     out = capsys.readouterr().out
     assert "usage: auditless summary" in out
     assert "--previous" in out
+    assert "json" in out
     assert main(["summary", "x.json", "--format", "pdf"]) == 2
     assert "invalid choice" in capsys.readouterr().err
