@@ -291,6 +291,31 @@ def test_index_serves_spa(client):
     assert "/docs" in html
 
 
+def test_index_empty_states_explain_next_action(client):
+    """Every card with an empty collection tells the operator what to do."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    hints = (
+        "type a hostname, test ID or CVE to search saved data",
+        "start one with the New scan form above",
+        "create one above for API or CI access",
+        "scans, host changes and token actions will appear here",
+        "add one under Saved hosts below or run a manual scan",
+        "add one under Saved hosts below to track compliance over time",
+        "run a scan to start the trend",
+        "add a saved host and scan it to populate the heatmap",
+        "pick a saved host above and add a cron to run scans automatically",
+        "run a scan to create two runs to compare",
+        "run a scan or adjust the filters to find one",
+        "add one above or import a CSV/JSON inventory",
+        "try a hostname, test ID or CVE prefix",
+    )
+    missing = [hint for hint in hints if hint not in html]
+    assert missing == []
+
+
 def test_index_compare_reports_controls(client):
     """Any two stored reports are selectable and diffed through /api/diff."""
     import urllib.request
