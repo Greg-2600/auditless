@@ -784,6 +784,49 @@ Completions are generated from the live argument parser and the canonical
 test-ID registry, so new flags and checks are picked up automatically.
 In bash, `--only-tests` and `--skip-tests` complete comma-separated test IDs.
 
+#### Check Inventory
+
+List every built-in check with its test ID, category, strongest possible
+verdict (`fail` or `warn`) and remediation links. The command is offline;
+it does not open an SSH connection or need a target host:
+
+```bash
+auditless checks list
+auditless checks list --format json
+```
+
+```json
+[
+  {
+    "test_id": "SSH-7408",
+    "check": "check_ssh_config",
+    "title": "SSH config",
+    "category": "SSH",
+    "severity": "warn",
+    "remediations": [
+      {
+        "id": "ssh-password-auth",
+        "title": "Disable SSH password authentication",
+        "risk": "service",
+        "docs_url": "https://github.com/Greg-2600/auditless/blob/main/docs/REMEDIATION_COVERAGE.md"
+      },
+      {
+        "id": "ssh-root-login",
+        "title": "Disable SSH root login",
+        "risk": "service",
+        "docs_url": "https://github.com/Greg-2600/auditless/blob/main/docs/REMEDIATION_COVERAGE.md"
+      }
+    ]
+  }
+]
+```
+
+Severity is the strongest verdict a check can return (`fail` when it has a
+FAIL path, otherwise `warn`); `remediations` lists only fixes whose catalog
+entry targets that test ID. The catalog is derived from the live registry,
+check source and remediation table, so it cannot drift from what a scan
+actually runs.
+
 ### Usage Examples
 
 #### Standard Security Assessment
