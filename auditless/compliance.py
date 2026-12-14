@@ -1,8 +1,8 @@
 """Compliance mapping and scoring across frameworks (best effort).
 
 Ships CIS mappings for Ubuntu 22.04/24.04, Debian 12/13, RHEL 9, Rocky
-Linux 9 and AlmaLinux OS 9 plus PCI-DSS 4.0, SOC 2 CC7 and ISO/IEC
-27001:2022 Annex A overlays.
+Linux 9 and AlmaLinux OS 9 plus PCI-DSS 4.0, SOC 2 CC7, ISO/IEC
+27001:2022 Annex A and HIPAA Security Rule technical-safeguards overlays.
 Mappings carry a level (direct = the check validates the control, partial =
 adjacent coverage);
 checks with no corresponding control land in the "extended" bucket and
@@ -715,6 +715,165 @@ ISO_UNMAPPED: dict[str, str] = {
     if tid not in ISO_MAPPING
 }
 
+HIPAA_SECTION_NAMES = {
+    "164.312(a)": "Access Control",
+    "164.312(b)": "Audit Controls",
+    "164.312(c)": "Integrity",
+    "164.312(d)": "Person or Entity Authentication",
+    "164.312(e)": "Transmission Security",
+}
+
+HIPAA_CONTROL_TITLES = {
+    "164.312(a)(1)": "Access control (standard)",
+    "164.312(a)(2)(i)": "Unique user identification",
+    "164.312(a)(2)(ii)": "Emergency access procedure",
+    "164.312(a)(2)(iii)": "Automatic logoff",
+    "164.312(a)(2)(iv)": "Encryption and decryption",
+    "164.312(b)": "Audit controls",
+    "164.312(c)(1)": "Integrity (standard)",
+    "164.312(c)(2)": "Mechanism to authenticate electronic PHI",
+    "164.312(d)": "Person or entity authentication",
+    "164.312(e)(1)": "Transmission security (standard)",
+    "164.312(e)(2)(i)": "Integrity controls",
+    "164.312(e)(2)(ii)": "Encryption",
+}
+
+# Best-effort overlay for the HIPAA Security Rule technical safeguards
+# (45 CFR 164.312). Controls outside 164.312 (for example contingency-plan
+# backups and emergency access) stay explicit gaps instead of being
+# stretched into technical evidence.
+HIPAA_MAPPING: dict[str, list[tuple[str, str]]] = {
+    # 164.312(a) — access control, unique user identification and logoff.
+    "AUTH-9234": [("164.312(a)(1)", "partial"), ("164.312(a)(2)(i)", "partial")],
+    "AUTH-9262": [("164.312(a)(1)", "partial"), ("164.312(d)", "partial")],
+    "AUTH-9283": [("164.312(a)(1)", "partial")],
+    "AUTH-9328": [("164.312(a)(1)", "partial"), ("164.312(b)", "partial")],
+    "AUTH-9340": [("164.312(a)(2)(i)", "partial"), ("164.312(b)", "partial")],
+    "AUTH-9341": [("164.312(a)(1)", "partial")],
+    "AUTH-9408": [("164.312(a)(2)(i)", "partial"), ("164.312(b)", "partial")],
+    "SHLL-6202": [("164.312(a)(1)", "partial"), ("164.312(a)(2)(iii)", "partial")],
+    "SSH-7408": [
+        ("164.312(a)(1)", "partial"),
+        ("164.312(d)", "direct"),
+        ("164.312(e)(1)", "direct"),
+    ],
+    "USB-1000": [("164.312(a)(1)", "direct")],
+    "BOOT-5122": [("164.312(a)(1)", "partial"), ("164.312(d)", "partial")],
+    "BOOT-5124": [("164.312(c)(1)", "partial")],
+    "CONT-8104": [("164.312(a)(1)", "partial"), ("164.312(c)(1)", "partial")],
+    "CONT-8107": [("164.312(a)(1)", "direct")],
+    "CONT-8108": [("164.312(a)(1)", "partial"), ("164.312(d)", "partial")],
+    "FILE-6310": [("164.312(a)(1)", "partial")],
+    "FILE-6374": [("164.312(c)(1)", "partial")],
+    "FILE-7524": [("164.312(a)(1)", "partial"), ("164.312(c)(1)", "partial")],
+    "FILE-7525": [("164.312(a)(1)", "partial"), ("164.312(c)(1)", "partial")],
+    "FS-3010": [("164.312(a)(1)", "partial")],
+    "FS-3011": [("164.312(a)(1)", "partial")],
+    "FS-3012": [("164.312(a)(1)", "partial")],
+    "FS-3013": [("164.312(a)(1)", "partial")],
+    "FS-3014": [("164.312(c)(1)", "partial")],
+    "INSE-8016": [("164.312(a)(1)", "partial"), ("164.312(e)(1)", "partial")],
+    "MACF-6234": [("164.312(a)(1)", "direct")],
+    "NFS-3000": [("164.312(a)(1)", "partial"), ("164.312(e)(1)", "partial")],
+    "SCHD-7230": [("164.312(a)(1)", "partial")],
+    "MALW-3280": [("164.312(a)(1)", "partial"), ("164.312(c)(1)", "partial")],
+    "MALW-3288": [("164.312(a)(1)", "partial"), ("164.312(e)(1)", "partial")],
+    "MALW-3292": [("164.312(c)(1)", "partial")],
+    # 164.312(d) — person or entity authentication and credential hygiene.
+    "AUTH-9230": [("164.312(d)", "direct")],
+    "AUTH-9252": [("164.312(b)", "partial"), ("164.312(d)", "partial")],
+    "AUTH-9350": [("164.312(d)", "partial")],
+    "DBS-1001": [("164.312(d)", "direct")],
+    "DBS-1002": [("164.312(a)(2)(i)", "direct")],
+    "DBS-1003": [("164.312(a)(1)", "direct")],
+    "DBS-1004": [("164.312(a)(1)", "partial"), ("164.312(d)", "partial")],
+    "DBS-1005": [("164.312(d)", "direct")],
+    "DBS-1006": [("164.312(a)(1)", "partial")],
+    "DBS-1008": [
+        ("164.312(a)(1)", "partial"),
+        ("164.312(d)", "partial"),
+        ("164.312(e)(1)", "partial"),
+    ],
+    "DBS-1804": [
+        ("164.312(a)(1)", "partial"),
+        ("164.312(d)", "partial"),
+        ("164.312(e)(1)", "partial"),
+    ],
+    "HTTP-6622": [
+        ("164.312(a)(1)", "partial"),
+        ("164.312(d)", "partial"),
+        ("164.312(e)(1)", "partial"),
+    ],
+    "MAIL-8816": [
+        ("164.312(a)(1)", "partial"),
+        ("164.312(d)", "partial"),
+        ("164.312(e)(1)", "partial"),
+    ],
+    "PHP-2320": [("164.312(a)(1)", "partial")],
+    # 164.312(b) — audit controls and activity review evidence.
+    "ACCT-5000": [("164.312(b)", "direct")],
+    "ACCT-5001": [("164.312(b)", "direct")],
+    "ACCT-5002": [("164.312(b)", "direct")],
+    "ACCT-5003": [("164.312(b)", "direct")],
+    "ACCT-5004": [("164.312(b)", "direct")],
+    "ACCT-5005": [("164.312(b)", "direct")],
+    "ACCT-5006": [("164.312(b)", "direct")],
+    "ACCT-5007": [("164.312(b)", "direct")],
+    "LOGG-2138": [("164.312(b)", "direct")],
+    "LOGG-2154": [("164.312(b)", "direct")],
+    "NETW-3200": [("164.312(b)", "partial"), ("164.312(e)(1)", "partial")],
+    "PKGS-7305": [("164.312(b)", "partial")],
+    "TIME-3104": [("164.312(b)", "partial")],
+    "TIME-3105": [("164.312(b)", "partial")],
+    "TOOL-5002": [("164.312(b)", "partial")],
+    # 164.312(c) — integrity and software/binary authenticity.
+    "FINT-4316": [("164.312(b)", "partial"), ("164.312(c)(1)", "direct")],
+    "FINT-4350": [("164.312(c)(1)", "direct")],
+    "FINT-4402": [("164.312(c)(1)", "direct")],
+    "KERN-5830": [("164.312(c)(1)", "partial")],
+    "KRNL-5788": [("164.312(c)(1)", "direct")],
+    "KRNL-5790": [("164.312(c)(1)", "partial")],
+    "PKGS-7300": [("164.312(c)(1)", "partial")],
+    "PKGS-7301": [("164.312(c)(1)", "partial")],
+    "PKGS-7302": [("164.312(c)(1)", "direct")],
+    "PKGS-7303": [("164.312(c)(1)", "direct")],
+    "PKGS-7304": [("164.312(c)(1)", "partial")],
+    "PKGS-7380": [("164.312(c)(1)", "partial")],
+    "PKGS-7388": [("164.312(c)(1)", "direct")],
+    "PROC-3602": [("164.312(c)(1)", "partial")],
+    # 164.312(e) — transmission security, integrity and encryption.
+    "FIRE-4512": [("164.312(e)(1)", "direct")],
+    "KERN-5820": [("164.312(e)(1)", "partial")],
+    "KERN-5822": [("164.312(e)(1)", "partial")],
+    "NAME-4016": [("164.312(e)(1)", "partial"), ("164.312(e)(2)(i)", "partial")],
+    "NETW-3030": [("164.312(a)(1)", "partial"), ("164.312(e)(1)", "partial")],
+    "NETW-3032": [("164.312(e)(2)(i)", "partial")],
+    "NETW-3035": [("164.312(e)(2)(i)", "partial")],
+    "TLS-4500": [("164.312(e)(2)(ii)", "direct")],
+}
+
+_HIPAA_GAPS = {
+    "CPU-1620": "resource availability is an administrative contingency-plan safeguard",
+    "MEM-2914": "resource availability is an administrative contingency-plan safeguard",
+    "STOR-6310": "resource availability is an administrative contingency-plan safeguard",
+    "PROC-3612": "resource health is an administrative contingency-plan safeguard",
+    "DBS-1000": "database presence alone does not evidence a technical safeguard",
+    "DBS-1007": "backups are an administrative contingency-plan safeguard",
+    "HRDN-7220": "compiler presence has no HIPAA technical safeguard",
+}
+HIPAA_UNMAPPED: dict[str, str] = {
+    tid: f"no HIPAA technical safeguard maps to this check ({reason})"
+    for tid, reason in _HIPAA_GAPS.items()
+    if tid not in HIPAA_MAPPING
+}
+HIPAA_UNMAPPED.update(
+    {
+        tid: "no HIPAA technical safeguard maps to this check"
+        for tid in set(TEST_CIS) | set(UNMAPPED_REASONS)
+        if tid not in HIPAA_MAPPING and tid not in HIPAA_UNMAPPED
+    }
+)
+
 FRAMEWORKS: dict[str, Framework] = {
     "cis-ubuntu22": Framework(
         id="cis-ubuntu22",
@@ -806,6 +965,15 @@ FRAMEWORKS: dict[str, Framework] = {
         titles=ISO_CONTROL_TITLES,
         mapping=ISO_MAPPING,
         unmapped=ISO_UNMAPPED,
+    ),
+    "hipaa": Framework(
+        id="hipaa",
+        title="HIPAA Security Rule Technical Safeguards",
+        version="2013",
+        sections=HIPAA_SECTION_NAMES,
+        titles=HIPAA_CONTROL_TITLES,
+        mapping=HIPAA_MAPPING,
+        unmapped=HIPAA_UNMAPPED,
     ),
 }
 
@@ -902,12 +1070,17 @@ def _section_for(control: str, sections: dict[str, str]) -> str:
     """Return the longest configured section prefix for ``control``.
 
     Most benchmarks use the first dotted component (``1.4.1`` -> ``1``)
-    or a whole prefix (``CC7.1`` -> ``CC7``), but ISO Annex A identifiers
-    carry a leading letter (``A.8.15`` -> ``A.8``). Longest-prefix
-    matching keeps every framework's grouping intact.
+    or a whole prefix (``CC7.1`` -> ``CC7``); ISO Annex A identifiers
+    carry a leading letter (``A.8.15`` -> ``A.8``) and HIPAA controls use
+    parenthesized specs (``164.312(a)(1)`` -> ``164.312(a)``). Longest-prefix
+    matching with dot/paren boundaries keeps every framework's grouping intact.
     """
     matches = [
-        key for key in sections if control == key or control.startswith(f"{key}.")
+        key
+        for key in sections
+        if control == key
+        or control.startswith(f"{key}.")
+        or control.startswith(f"{key}(")
     ]
     if matches:
         return max(matches, key=len)

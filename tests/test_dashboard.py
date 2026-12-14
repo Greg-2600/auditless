@@ -385,6 +385,16 @@ def test_index_offers_iso27001_compliance_framework(client):
     assert html.count('<option value="iso27001">ISO/IEC 27001:2022</option>') == 2
 
 
+def test_index_offers_hipaa_compliance_framework(client):
+    """All three selectors expose the HIPAA technical-safeguards overlay."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    option = '<option value="hipaa">HIPAA Technical Safeguards</option>'
+    assert html.count(option) == 3
+
+
 def test_index_saved_report_views_are_shareable(client):
     """Saved-report filters sync to the URL so a view can be shared."""
     import urllib.request
