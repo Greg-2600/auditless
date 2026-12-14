@@ -1443,8 +1443,8 @@ weighs 3 and WARN weighs 1, multiplied by the category's exposure
 (`(100 − category index) / 100`), so a failure in a broadly weak area
 outranks the same failure in an otherwise healthy one. All reports must
 describe the same hostname; mismatches exit with status 2 rather than
-comparing unrelated systems. Use `--format text` for plain text and
-`--output PATH` to write the page to a file.
+comparing unrelated systems. Use `--format text` for plain text,
+`--format json` for deterministic data, and `--output PATH` to write a file.
 
 ### Report Verification
 
