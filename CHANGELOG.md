@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   direct/partial test-ID mappings and explicit unmapped reasons) offline
   against the canonical registry, with `docs/COMPLIANCE_AUTHORING.md`
   and an example baseline (roadmap 72).
+- HIPAA Security Rule technical-safeguards overlay (`hipaa@2013`): maps
+  shipped checks to 45 CFR §164.312 access control, audit controls,
+  integrity, authentication and transmission security, with explicit
+  gaps for manual and administrative safeguards (roadmap 70).
 - `auditless checks list` filters by `--category`/`--severity`;
   `checks list`, `fix list` and `summary` support JSON output,
   `checks show TEST-ID` prints details; unknown IDs exit non-zero
