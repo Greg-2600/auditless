@@ -3,9 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-13 against `main`; delivered items were verified
-> in code and tests, not just by merge history.
-> Status: **85 shipped / 79 pending** (164 items). Suite: **1637 passed / 16 skipped** (e2e in CI).
+> Last refreshed 2026-12-13 after #262; delivered items were verified
+> in code and tests, not just by merge history. The 160–164 follow-up
+> wave is delivered and five new small follow-ups (165–169) are queued.
+> Status: **85 shipped / 84 pending** (169 items). Suite: **1638 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -232,11 +233,11 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 ---
 
-## v2.6.x — Next up (160–164)
+## v2.6.x — Delivered follow-ups (160–164)
 
 Added during the 2026-12-13 refresh: small, offline-testable follow-ups that
-do not depend on release/CI configuration. They are intentionally scoped so
-one loop can deliver each end to end.
+do not depend on release/CI configuration. All five were merged in the
+2026-12-13 loop (#258–#262).
 
 - [x] 160 — [P3] `auditless report verify REPORT.json`: validate the schema version and required fields before ingest or archival, with a non-zero exit on invalid input. `cli` (effort: S)
   (done: `auditless report verify` validates `scan_info.schema_version`
@@ -268,11 +269,26 @@ one loop can deliver each end to end.
 
 ---
 
+## v2.6.x — Next up (165–169)
+
+Cut during the 2026-12-13 post-#262 refresh. The remaining backlog is
+mostly M/L or depends on release/CI/auth/cloud configuration, so these
+small CLI/report follow-ups keep the loop productive without touching
+those areas. Each is offline-testable and scoped to one iteration.
+
+- [ ] 165 — [P3] `auditless checks show TEST-ID`: print one registered check's category, strongest verdict, description and remediation links, with a non-zero exit and a known-ID hint for unknown IDs. `cli` (effort: S)
+- [ ] 166 — [P3] `auditless fix list [--format json]`: expose remediation catalog ids, risk, services, test IDs and preconditions from the live catalog so operators can discover fixes without exporting scripts. `cli` (effort: S)
+- [ ] 167 — [P3] `auditless summary --format json`: emit the executive summary fields (index, delta, ranked risks, trend) as deterministic JSON for dashboards and ticketing. `reports` (effort: S)
+- [ ] 168 — [P3] `--redact hosts`: add hostname redaction to rendered reports and exports so shared reports do not expose fleet names, alongside the existing `ips`/`users` kinds. `reports` (effort: S)
+- [ ] 169 — [P4] Catalog filters: `auditless checks list --category CATEGORY --severity SEV` to narrow inventory output without post-processing JSON. `cli` (effort: S)
+
+---
+
 ## Release plan
 
 - **v2.6.0 (platform):** sections Checks wave 2 + Platform API/UI + Platform fleet/SSH/store + Reports/CLI (items 12–62, 103–120) — dashboard/API hardening, scheduler observability, machine-readable outputs. Release decision is a maintainer call, not loop work.
 - **v3.0.0 (compliance + remediation):** sections Compliance + Remediation (items 63–102) — framework expansion, bundles/approvals, attestation packs.
-- **Continuous:** Supply chain/ops (121–139) and Quality/backlog (140–164) ride every release; next milestone review at 90.
+- **Continuous:** Supply chain/ops (121–139) and Quality/backlog (140–169) ride every release; next milestone review at 90.
 
 ## Supersedes
 
