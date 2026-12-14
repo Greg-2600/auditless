@@ -313,6 +313,7 @@ def test_frameworks_all_registered():
         "pci-dss4",
         "soc2-cc7",
         "iso27001",
+        "hipaa",
     }
     for fw in FRAMEWORKS.values():
         assert fw.title and fw.version and fw.sections and fw.titles
@@ -336,6 +337,8 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     assert by_id["soc2-cc7"]["ref"] == "soc2-cc7@2017"
     assert by_id["iso27001"]["version"] == "2022"
     assert by_id["iso27001"]["ref"] == "iso27001@2022"
+    assert by_id["hipaa"]["version"] == "2013"
+    assert by_id["hipaa"]["ref"] == "hipaa@2013"
     for entry in catalog:
         assert entry["controls"] >= 1
         assert entry["ref"] == f"{entry['id']}@{entry['version']}"
@@ -670,6 +673,86 @@ def test_iso27001_annex_a_scoring_groups_lettered_sections():
     assert summary["extended"] == []
 
 
+def test_hipaa_technical_safeguards_mapping_is_conformant_and_honest():
+    """Every registry ID has a 164.312 stance and every control has a title."""
+    from auditless.compliance import (
+        HIPAA_CONTROL_TITLES,
+        HIPAA_MAPPING,
+        HIPAA_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(HIPAA_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(HIPAA_MAPPING) | set(HIPAA_UNMAPPED)
+    for mappings in HIPAA_MAPPING.values():
+        for control, level in mappings:
+            assert control in HIPAA_CONTROL_TITLES
+            assert control.startswith("164.312(")
+            assert level in ("direct", "partial")
+    assert not set(HIPAA_MAPPING) & set(HIPAA_UNMAPPED)
+    assert all(
+        "no HIPAA technical safeguard" in reason for reason in HIPAA_UNMAPPED.values()
+    )
+    mapped_controls = {
+        control for mappings in HIPAA_MAPPING.values() for control, _ in mappings
+    }
+    # Manual/administrative safeguard specs stay titled but unmapped.
+    assert "164.312(a)(2)(ii)" in HIPAA_CONTROL_TITLES
+    assert "164.312(a)(2)(iv)" in HIPAA_CONTROL_TITLES
+    assert "164.312(c)(2)" in HIPAA_CONTROL_TITLES
+    for gap in ("164.312(a)(2)(ii)", "164.312(a)(2)(iv)", "164.312(c)(2)"):
+        assert gap not in mapped_controls
+
+
+def test_hipaa_scoring_groups_parenthesized_sections():
+    """45 CFR 164.312 subparts group under 164.312(a)..(e)."""
+    report = _report(
+        ("SSH-7408", "pass"),
+        ("LOGG-2138", "fail"),
+        ("STOR-6310", "pass"),
+    )
+    summary = compliance_summary(report, "hipaa")
+    assert summary["framework"] == "hipaa"
+    assert summary["framework_ref"] == "hipaa@2013"
+    assert summary["benchmark"] == "HIPAA Security Rule Technical Safeguards 2013"
+    assert summary["detection"]["mode"] == "explicit"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["164.312(a)(1)"]["status"] == "pass"
+    assert by_control["164.312(d)"]["status"] == "pass"
+    assert by_control["164.312(e)(1)"]["status"] == "pass"
+    assert by_control["164.312(b)"]["status"] == "fail"
+    assert set(summary["sections"]) == {
+        "164.312(a)",
+        "164.312(b)",
+        "164.312(d)",
+        "164.312(e)",
+    }
+    assert summary["sections"]["164.312(a)"]["section"] == "Access Control"
+    assert summary["sections"]["164.312(b)"]["section"] == "Audit Controls"
+    assert summary["sections"]["164.312(b)"]["score"] == 0
+    assert summary["sections"]["164.312(e)"]["section"] == "Transmission Security"
+    assert summary["overall_score"] == 75
+    assert summary["coverage"] == {
+        "mapped_checks": 2,
+        "total_checks": 3,
+        "percent": 67,
+    }
+    assert [entry["test_id"] for entry in summary["extended"]] == ["STOR-6310"]
+
+
+def test_section_for_handles_parenthesized_prefixes():
+    """HIPAA-style specs group by their parenthesized parent."""
+    from auditless.compliance import _section_for
+
+    sections = {
+        "164.312(a)": "Access Control",
+        "164.312(b)": "Audit Controls",
+    }
+    assert _section_for("164.312(a)(1)", sections) == "164.312(a)"
+    assert _section_for("164.312(a)(2)(iii)", sections) == "164.312(a)"
+    assert _section_for("164.312(b)", sections) == "164.312(b)"
+
+
 def _canned_compliance_report():
     return {
         "summary": {"hardening_index": 75},
@@ -778,6 +861,9 @@ def test_compliance_controls_catalog(client):
     iso = client.compliance_controls(framework="iso27001")
     assert iso["framework"] == "iso27001"
     assert "A.8.15" in iso["controls"]
+    hipaa = client.compliance_controls(framework="hipaa")
+    assert hipaa["framework"] == "hipaa"
+    assert "164.312(b)" in hipaa["controls"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_controls(framework="soc2")
     assert exc_info.value.status == 400
