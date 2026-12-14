@@ -21,6 +21,7 @@ from auditless.check_catalog import (
     _title_from_function,
     catalog_as_dicts,
     check_catalog,
+    filter_catalog,
     find_checks,
     render_detail,
     render_text,
@@ -145,6 +146,99 @@ def test_checks_list_text_cli(capsys: pytest.CaptureFixture[str]) -> None:
     assert "AUTH-9328" in out
 
 
+def test_checks_list_category_filter_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    """`--category` narrows both JSON and text output case-insensitively."""
+    assert (
+        cli.main(["checks", "list", "--format", "json", "--category", " storage "]) == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload
+    assert {item["category"] for item in payload} == {"Storage"}
+    assert {item["test_id"] for item in payload} == {
+        "FS-3010",
+        "FS-3011",
+        "FS-3012",
+        "FS-3013",
+        "FS-3014",
+        "STOR-6310",
+    }
+
+    assert cli.main(["checks", "list", "--category", "ssh"]) == 0
+    out = capsys.readouterr().out
+    assert "SSH-7408" in out
+    assert "FS-3010" not in out
+    assert len(out.splitlines()) == 3
+
+
+def test_checks_list_severity_filter_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    """`--severity` accepts any case and keeps only matching verdicts."""
+    assert cli.main(["checks", "list", "--format", "json", "--severity", "FAIL"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload
+    assert {item["severity"] for item in payload} == {"fail"}
+    assert "FS-3011" not in {item["test_id"] for item in payload}
+
+
+def test_checks_list_combined_filters_and_no_match(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Category and severity combine with AND, and empty matches stay clean."""
+    assert (
+        cli.main(
+            [
+                "checks",
+                "list",
+                "--format",
+                "json",
+                "--category",
+                "Storage",
+                "--severity",
+                "warn",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert {item["test_id"] for item in payload} == {"FS-3011", "FS-3012", "FS-3013"}
+
+    assert (
+        cli.main(["checks", "list", "--format", "json", "--category", "missing"]) == 0
+    )
+    assert json.loads(capsys.readouterr().out) == []
+    assert cli.main(["checks", "list", "--category", "missing"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("TEST ID")
+
+
+def test_checks_list_rejects_unknown_severity(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Invalid severities are CLI misuse rather than an empty result."""
+    assert cli.main(["checks", "list", "--severity", "sometimes"]) == 2
+    assert "invalid choice: 'sometimes'" in capsys.readouterr().err
+
+
+def test_filter_catalog_matches_optional_fields_and_blank_values() -> None:
+    """Helpers accept trims, combine filters and treat blank values as unset."""
+    entries = check_catalog()
+    storage = filter_catalog(entries, category="  storage ")
+    assert [entry.test_id for entry in storage] == [
+        "FS-3010",
+        "FS-3011",
+        "FS-3012",
+        "FS-3013",
+        "FS-3014",
+        "STOR-6310",
+    ]
+    warn = filter_catalog(entries, severity=" WARN ")
+    assert warn and {entry.severity for entry in warn} == {"warn"}
+    both = filter_catalog(entries, category="SSH", severity="warn")
+    assert [entry.test_id for entry in both] == ["SSH-7408"]
+    assert filter_catalog(entries, category=" ") == entries
+    assert filter_catalog(entries, severity="") == entries
+
+
 def test_find_checks_is_case_insensitive_and_keeps_duplicates() -> None:
     """Lookup accepts any case and never hides a shared historical ID."""
     ssh = find_checks(" ssh-7408 ")
@@ -214,7 +308,10 @@ def test_checks_list_help_is_offline(capsys: pytest.CaptureFixture[str]) -> None
     assert "usage: auditless checks <list|show>" in out
     assert "checks show TEST-ID" in out
     assert cli.main(["checks", "--help"]) == 0
-    assert "checks list [--format text|json]" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "checks list [--format text|json]" in out
+    assert "--category CATEGORY" in out
+    assert "--severity SEV" in out
 
 
 def test_checks_list_rejects_unknown_subcommand_and_format(

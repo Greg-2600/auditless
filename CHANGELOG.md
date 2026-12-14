@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `auditless checks list [--format json]`, `checks show TEST-ID` and
-  `fix list [--format json]` expose live check/fix metadata; `summary
-  --format json` emits deterministic JSON; unknown IDs exit non-zero
-  (roadmap 162, 165-167). `--redact hosts` hides hostnames as
-  `[REDACTED-HOST]` in reports and compliance evidence (roadmap 168).
+- `auditless checks list` filters by `--category`/`--severity`;
+  `checks list`, `fix list` and `summary` support JSON output,
+  `checks show TEST-ID` prints details; unknown IDs exit non-zero
+  (roadmap 162, 165-167, 169). `--redact hosts` hides hostnames as
+  `[REDACTED-HOST]` in reports/evidence (roadmap 168).
 - CI exit-policy flags for scans: `--fail-on-fail`, `--fail-on-warn`
   and `--fail-on-unknown` make the CLI exit 1 on the selected finding
   statuses without parsing JSON. A completed scan still exits 0 by

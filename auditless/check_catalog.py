@@ -211,6 +211,32 @@ def check_catalog() -> list[CheckCatalogEntry]:
     return sorted(entries, key=lambda entry: (entry.test_id, entry.function))
 
 
+def filter_catalog(
+    entries: list[CheckCatalogEntry] | None = None,
+    *,
+    category: str | None = None,
+    severity: str | None = None,
+) -> list[CheckCatalogEntry]:
+    """Return catalog entries matching optional category and severity filters.
+
+    Both filters are matched case-insensitively after trimming surrounding
+    whitespace. When both are supplied a check must match both.
+    """
+    selected = check_catalog() if entries is None else entries
+    wanted_category = (
+        category.strip().casefold() if category and category.strip() else None
+    )
+    wanted_severity = (
+        severity.strip().lower() if severity and severity.strip() else None
+    )
+    return [
+        entry
+        for entry in selected
+        if (wanted_category is None or entry.category.casefold() == wanted_category)
+        and (wanted_severity is None or entry.severity.lower() == wanted_severity)
+    ]
+
+
 def find_checks(
     test_id: str,
     entries: list[CheckCatalogEntry] | None = None,
@@ -272,7 +298,7 @@ def render_text(entries: list[CheckCatalogEntry] | None = None) -> str:
         for entry in selected
     ]
     widths = [
-        max(len(headers[index]), *(len(row[index]) for row in rows))
+        max([len(headers[index]), *(len(row[index]) for row in rows)])
         for index in range(len(headers))
     ]
     lines = [
@@ -331,6 +357,7 @@ __all__ = [
     "RemediationLink",
     "catalog_as_dicts",
     "check_catalog",
+    "filter_catalog",
     "find_checks",
     "render_detail",
     "render_text",

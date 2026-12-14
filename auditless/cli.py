@@ -703,15 +703,23 @@ def _checks_cli(args: list[str]) -> int:
     """Handle `auditless checks list|show` (returns the exit code)."""
     import json
 
-    from .check_catalog import catalog_as_dicts, check_catalog, render_text
+    from .check_catalog import (
+        SEVERITIES,
+        catalog_as_dicts,
+        filter_catalog,
+        render_text,
+    )
 
     if not args or args[0] in ("-h", "--help"):
         print("usage: auditless checks <list|show> [options]")
         print()
         print("Inspect the built-in checks and their metadata. Offline.")
         print()
-        print("  auditless checks list [--format text|json]")
-        print("      List every check with test ID, severity, category and fixes.")
+        print(
+            "  auditless checks list [--format text|json] "
+            "[--category CATEGORY] [--severity SEV]"
+        )
+        print("      List checks with test ID, severity, category and fixes.")
         print("  auditless checks show TEST-ID")
         print("      Show one check's description, verdict and remediation links.")
         return 0
@@ -731,12 +739,24 @@ def _checks_cli(args: list[str]) -> int:
         default="text",
         help="output format (default: text)",
     )
+    parser.add_argument(
+        "--category",
+        metavar="CATEGORY",
+        help="only list checks in this category (case-insensitive)",
+    )
+    parser.add_argument(
+        "--severity",
+        type=str.lower,
+        choices=SEVERITIES,
+        metavar="SEV",
+        help="only list checks with this strongest verdict (fail, warn, info)",
+    )
     try:
         opts = parser.parse_args(args[1:])
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
 
-    entries = check_catalog()
+    entries = filter_catalog(category=opts.category, severity=opts.severity)
     if opts.format == "json":
         print(json.dumps(catalog_as_dicts(entries), indent=2))
     else:
