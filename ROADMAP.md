@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-14 after #272; delivered items were verified
+> Last refreshed 2026-12-14 after #273; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **90 shipped / 79 pending** (169 items). Suite: **1669 passed / 16 skipped** (e2e in CI).
+> Status: **91 shipped / 78 pending** (169 items). Suite: **1703 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -122,7 +122,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
   offline catalog/scoring tests cover it)
 - [ ] 70 — [P2] HIPAA technical-safeguards overlay. `compliance` (effort: M)
 - [ ] 71 — [P2] PCI-DSS 4.0 overlay expansion (today focused subset → full Req 1,2,5,10,11 coverage statement). `compliance` (effort: M)
-- [ ] 72 — [P2] Custom-framework authoring (`docs/COMPLIANCE_AUTHORING.md` + YAML schema + `auditless compliance lint`). `compliance` (effort: M)
+- [x] 72 — [P2] Custom-framework authoring (`docs/COMPLIANCE_AUTHORING.md` + YAML schema + `auditless compliance lint`). `compliance` (effort: M) (done: `auditless compliance lint FRAMEWORK.yaml` validates the YAML schema, control sections, canonical test IDs with suggestions and unmapped coverage warnings offline; `docs/COMPLIANCE_AUTHORING.md` documents the schema with a lint-clean example)
 - [x] 73 — [P2] Per-control evidence export (which command output proved each verdict; redaction-safe). `compliance` (effort: M) (done: `GET /api/compliance/v1/hosts/{id}/evidence` traces every control verdict to its contributing test IDs, statuses and stored details, and the shared `ips`/`users` redaction kinds strip identifiers before export)
 - [x] 74 — [P2] Compliance trend per host (score over time, §-level deltas). `dashboard` (effort: M) (done: `/api/compliance/v1/hosts/{id}/trend` scores recent completed reports oldest-first with overall and per-section deltas, the legacy `/api/hosts/{id}/compliance/trend` alias stays available, and the dashboard compliance trend card selects a host/framework and renders score history plus section changes)
 - [x] 75 — [P2] Framework version pinning + deprecation (CIS v2.0.0 vs v3.0.0 side-by-side). `compliance` (effort: S) (done: every catalog entry exposes a version-qualified `id@version` ref accepted by the compliance API, scoring routes reject mismatched versions, and `deprecated`/`superseded_by` metadata keeps retired mappings scorable for historical rescoring with a warning)

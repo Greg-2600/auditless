@@ -479,6 +479,17 @@ benchmark's own title and version. Ubuntu 24.04 reuses the 22.04 check
 coverage at section level because the v1.0.0 benchmark renumbers many
 controls; the titles record its nftables, timesyncd and journald deltas.
 
+Custom frameworks are authored as YAML (sections, controls, test-ID
+mappings and explicit unmapped reasons). Validate a file offline before
+sharing or contributing it:
+
+```bash
+auditless compliance lint examples/compliance/custom-baseline.yaml
+```
+
+See [docs/COMPLIANCE_AUTHORING.md](docs/COMPLIANCE_AUTHORING.md) for the
+schema and review checklist.
+
 Auto-detection reads the report's OS string: Debian 13 (`trixie` or
 13), then Debian 12, Rocky Linux 9, AlmaLinux OS 9, the RHEL family
 (`rhel`, `red hat`, `centos`, `oracle`), then Ubuntu 24.04 (`noble` or

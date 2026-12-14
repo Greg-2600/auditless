@@ -18,6 +18,7 @@ Welcome to the comprehensive documentation for **Auditless**
 
 #### Development & Architecture
 - **[PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)** - Project organization and directory structure
+- **[COMPLIANCE_AUTHORING.md](COMPLIANCE_AUTHORING.md)** - Framework YAML
 - **[../.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md)** - Contribution guidelines
 - **[../.github/CODE_OF_CONDUCT.md](../.github/CODE_OF_CONDUCT.md)** - Community code of conduct
 
