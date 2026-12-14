@@ -6,6 +6,7 @@ auditless/
 │   ├── __init__.py         # Version + package docstring
 │   ├── __main__.py         # Entry point
 │   ├── check_authoring.py  # `auditless new-check` scaffold generator
+│   ├── check_catalog.py    # `auditless checks list` machine-readable catalog
 │   ├── checks.py           # Core security checks + parallel runner
 │   ├── checks_audit.py     # Logging, auditd, logrotate, journald
 │   ├── checks_container.py # Container runtime + kubelet checks

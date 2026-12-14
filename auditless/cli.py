@@ -397,6 +397,8 @@ def main(argv: list[str] | None = None) -> int:
         return _profile_cli(list(raw[1:]))
     if raw and raw[0] == "completions":
         return _completions_cli(list(raw[1:]))
+    if raw and raw[0] == "checks":
+        return _checks_cli(list(raw[1:]))
     if (
         raw
         and raw[0] == "fix"
@@ -694,6 +696,48 @@ def _completions_cli(args: list[str]) -> int:
         )
         return 2
     print(render_completion(args[0], build_parser()))
+    return 0
+
+
+def _checks_cli(args: list[str]) -> int:
+    """Handle `auditless checks list` (returns the exit code)."""
+    import json
+
+    from .check_catalog import catalog_as_dicts, check_catalog, render_text
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless checks list [--format text|json]")
+        print()
+        print("List every built-in check with its canonical test ID,")
+        print("category, severity and remediation links. Offline.")
+        print()
+        print("  --format text  Aligned table for terminals (default)")
+        print("  --format json  Machine-readable catalog for inventory tools")
+        return 0
+    if args[0] != "list":
+        print("usage: auditless checks list [--format text|json]", file=sys.stderr)
+        return 2
+
+    parser = argparse.ArgumentParser(
+        prog="auditless checks list",
+        description="List the built-in checks and their metadata.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    try:
+        opts = parser.parse_args(args[1:])
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    entries = check_catalog()
+    if opts.format == "json":
+        print(json.dumps(catalog_as_dicts(entries), indent=2))
+    else:
+        print(render_text(entries))
     return 0
 
 

@@ -1,0 +1,150 @@
+"""Tests for the machine-readable check catalog (ROADMAP item 162)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from auditless import cli
+from auditless.check_catalog import (
+    REMEDIATION_DOCS_URL,
+    SEVERITIES,
+    CheckCatalogEntry,
+    catalog_as_dicts,
+    check_catalog,
+    render_text,
+)
+from auditless.remediations import REMEDIATIONS
+from auditless.test_ids import CHECK_TEST_IDS
+
+
+def _by_function() -> dict[str, CheckCatalogEntry]:
+    """Catalog indexed by check function name."""
+    return {entry.function: entry for entry in check_catalog()}
+
+
+def test_catalog_covers_every_registered_check_once() -> None:
+    """No registry entry is missing, duplicated or invented."""
+    entries = check_catalog()
+    assert len(entries) == len(CHECK_TEST_IDS)
+    assert {entry.function for entry in entries} == set(CHECK_TEST_IDS)
+    assert entries == sorted(entries, key=lambda entry: (entry.test_id, entry.function))
+
+
+def test_catalog_fields_are_complete_and_typed() -> None:
+    """Inventory consumers get non-empty metadata for every check."""
+    for entry in check_catalog():
+        assert entry.test_id == CHECK_TEST_IDS[entry.function]
+        assert entry.test_id
+        assert entry.title
+        assert entry.category
+        assert entry.severity in SEVERITIES
+        for link in entry.remediations:
+            assert link.id
+            assert link.title
+            assert link.risk in {"safe", "service"}
+
+
+def test_categories_and_severities_are_derived_from_live_checks() -> None:
+    """Representative checks report their real category and max verdict."""
+    catalog = _by_function()
+    assert catalog["check_disk_usage"].category == "Storage"
+    assert catalog["check_ssh_config"].category == "SSH"
+    assert catalog["check_process_accounting"].category == "Accounting"
+    assert catalog["check_auditd_service"].severity == "fail"
+    assert catalog["check_time_sync"].severity == "warn"
+
+
+def test_remediation_links_match_the_live_catalog() -> None:
+    """Each check points at exactly the fixes that target its test ID."""
+    catalog = _by_function()
+    ssh_links = catalog["check_ssh_config"].remediations
+    assert [link.id for link in ssh_links] == [
+        "ssh-password-auth",
+        "ssh-root-login",
+    ]
+    assert catalog["check_disk_usage"].remediations == ()
+    for test_id in CHECK_TEST_IDS.values():
+        expected = sorted(
+            entry.id for entry in REMEDIATIONS if test_id in entry.test_ids
+        )
+        for entry in check_catalog():
+            if entry.test_id != test_id:
+                continue
+            assert [link.id for link in entry.remediations] == expected
+
+
+def test_catalog_dicts_are_json_ready_and_deterministic() -> None:
+    """The serialisable view carries stable keys and remediation docs."""
+    payload = catalog_as_dicts()
+    assert payload == catalog_as_dicts()
+    by_check = {item["check"]: item for item in payload}
+    ssh = by_check["check_ssh_config"]
+    assert ssh["test_id"] == "SSH-7408"
+    assert ssh["title"] == "SSH config"
+    assert ssh["severity"] == "warn"
+    assert ssh["remediations"] == [
+        {
+            "id": "ssh-password-auth",
+            "title": "Disable SSH password authentication",
+            "risk": "service",
+            "docs_url": REMEDIATION_DOCS_URL,
+        },
+        {
+            "id": "ssh-root-login",
+            "title": "Disable SSH root login",
+            "risk": "service",
+            "docs_url": REMEDIATION_DOCS_URL,
+        },
+    ]
+
+
+def test_render_text_lists_every_check_and_columns() -> None:
+    """The terminal view has one row per check and stable headers."""
+    text = render_text()
+    lines = text.splitlines()
+    assert lines[0].startswith("TEST ID")
+    assert "SEVERITY" in lines[0]
+    assert "CATEGORY" in lines[0]
+    assert "REMEDIATIONS" in lines[0]
+    assert len(lines) == len(CHECK_TEST_IDS) + 2
+    assert "SSH-7408" in text
+    assert "ssh-password-auth" in text
+
+
+def test_checks_list_json_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    """`auditless checks list --format json` emits the catalog and exits 0."""
+    assert cli.main(["checks", "list", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert isinstance(payload, list)
+    assert len(payload) == len(CHECK_TEST_IDS)
+    assert payload[0]["test_id"] == "ACCT-5000"
+    assert {"test_id", "check", "title", "category", "severity", "remediations"} <= set(
+        payload[0]
+    )
+
+
+def test_checks_list_text_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    """The default text output is the aligned table."""
+    assert cli.main(["checks", "list"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("TEST ID")
+    assert "AUTH-9328" in out
+
+
+def test_checks_list_help_is_offline(capsys: pytest.CaptureFixture[str]) -> None:
+    """Bare `checks` and `--help` explain the command without a scan."""
+    assert cli.main(["checks"]) == 0
+    assert "usage: auditless checks list" in capsys.readouterr().out
+    assert cli.main(["checks", "--help"]) == 0
+    assert "--format json" in capsys.readouterr().out
+
+
+def test_checks_list_rejects_unknown_subcommand_and_format(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Misuse exits 2 with usage instead of scanning or crashing."""
+    assert cli.main(["checks", "show"]) == 2
+    assert "usage: auditless checks list" in capsys.readouterr().err
+    assert cli.main(["checks", "list", "--format", "yaml"]) == 2
