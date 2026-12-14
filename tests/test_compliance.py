@@ -141,6 +141,25 @@ def test_compliance_evidence_redacts_identifiers():
     assert "[REDACTED-IP]" in detail
 
 
+def test_compliance_evidence_redacts_hostnames():
+    report = {
+        "system": {"hostname": "prod-db-01.example.com"},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "prod-db-01.example.com allows password login",
+            }
+        ],
+    }
+    evidence = compliance_evidence(report, redact=["hosts"])
+    assert evidence["redaction"] == ["hosts"]
+    detail = evidence["controls"][0]["evidence"][0]["detail"]
+    assert "prod-db-01.example.com" not in detail
+    assert "[REDACTED-HOST]" in detail
+
+
 def test_compliance_evidence_rejects_unknown_redaction():
     with pytest.raises(ValueError, match="unknown redaction kind"):
         compliance_evidence({"checks": []}, "cis-ubuntu22", redact=["hostnames"])

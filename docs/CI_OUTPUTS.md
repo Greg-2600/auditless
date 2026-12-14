@@ -92,5 +92,5 @@ timestamp when byte-identical artifacts matter.
 
 ## Redaction
 
-`--redact ips,users` still applies before the file is written, so CI
+`--redact hosts,ips,users` still applies before the file is written, so CI
 artifacts can be shared with the same redaction policy as JSON reports.

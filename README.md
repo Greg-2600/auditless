@@ -3339,9 +3339,12 @@ flag, and for stored/dashboard reports, output is unchanged.
 
 ```bash
 auditless web.example.com admin --ask-password \
-  --format md --redact ips,users --output shared-report.md
+  --format md --redact hosts,ips,users --output shared-report.md
 ```
 
+- `hosts` replaces the report hostname with `[REDACTED-HOST]` across text,
+  Markdown, JSON, HTML, SARIF and JUnit output, including hostnames embedded
+  in finding details and compliance evidence exports.
 - `ips` replaces valid IPv4/IPv6 literals, including IPv6-mapped IPv4
   (such as `::ffff:192.0.2.1`) as one placeholder, with
   `[REDACTED-IP]` while leaving version numbers, timestamps, CIDR

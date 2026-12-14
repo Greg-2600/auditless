@@ -242,7 +242,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=set(),
         metavar="KINDS",
         help="Comma-separated report fields to redact before output "
-        "(ips, users); default: none",
+        "(hosts, ips, users); default: none",
     )
     parser.add_argument(
         "--profile",
@@ -636,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.redact:
-        report = redact_report(report, args.redact)
+        report = redact_report(report, args.redact, hostnames=[system_info.hostname])
 
     if args.output:
         Path(args.output).write_text(report, encoding="utf-8")

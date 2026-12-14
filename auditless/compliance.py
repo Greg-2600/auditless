@@ -954,13 +954,16 @@ def compliance_evidence(
     ``details`` that produced its status, so an auditor can trace a
     verdict back to the finding instead of trusting the score. Reports
     only store rendered details, never raw command lines. ``redact``
-    accepts the same kinds as the CLI ``--redact`` flag (``ips`` and
-    ``users``) and is applied to every exported detail string, keeping
-    shared evidence free of identifying values.
+    accepts the same kinds as the CLI ``--redact`` flag (``hosts``,
+    ``ips`` and ``users``) and is applied to every exported detail string,
+    keeping shared evidence free of identifying values.
     """
     from .redaction import redact_report
 
     kinds = {kind.strip().lower() for kind in redact if kind.strip()}
+    system = report.get("system")
+    hostname = system.get("hostname") if isinstance(system, dict) else None
+    hostnames = [hostname] if isinstance(hostname, str) and hostname.strip() else []
     # Validate before mapping so an unknown kind fails even for an empty report.
     redact_report("", kinds)
     summary = compliance_summary(report, framework)
@@ -982,7 +985,9 @@ def compliance_evidence(
                     "item": test["item"],
                     "status": test["status"],
                     "detail": redact_report(
-                        details.get((test["test_id"], test["item"]), ""), kinds
+                        details.get((test["test_id"], test["item"]), ""),
+                        kinds,
+                        hostnames=hostnames,
                     ),
                 }
                 for test in control["tests"]
