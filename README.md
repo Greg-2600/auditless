@@ -787,18 +787,18 @@ In bash, `--only-tests` and `--skip-tests` complete comma-separated test IDs.
 #### Check Inventory
 
 List every built-in check with its test ID, category, strongest possible
-verdict (`fail` or `warn`) and remediation links. The command is offline;
-it does not open an SSH connection or need a target host:
+verdict and remediation links; filter with `--category`/`--severity`.
+The command is offline and needs no SSH connection or target host:
 
 ```bash
 auditless checks list
 auditless checks list --format json
+auditless checks list --category SSH --severity warn --format json
 auditless checks show SSH-7408
 ```
 
-`checks show` prints one check's description, category, strongest verdict
-and remediation links; unknown IDs exit non-zero with a pointer to
-`checks list`.
+`checks show` prints one check's description, category, verdict and
+remediation links; unknown IDs exit non-zero with a pointer to `checks list`.
 
 ```json
 [
