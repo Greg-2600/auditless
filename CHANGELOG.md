@@ -64,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refreshed `ROADMAP.md` after the 160–164 follow-up wave merged: those
+  five items are marked delivered, and a new small next-up wave
+  (165–169) covers check detail, fix catalog, JSON executive summaries,
+  hostname redaction and catalog filters. A roadmap test now keeps the
+  next-up wave scoped to loop-sized (S) items.
 - Refreshed `ROADMAP.md` against `main`: twelve delivered items are now
   checked with verification notes, open work is marked in flight, and
   five small follow-ups (160–164) were added. A roadmap test now keeps

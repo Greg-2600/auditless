@@ -98,3 +98,15 @@ def test_every_item_declares_an_area_and_effort() -> None:
     mod = _mod()
     for item in mod.parse_items(ROADMAP.read_text(encoding="utf-8")):
         assert re.search(r"`[^`]+` \(effort: [SML]\)", item["title"]), item["n"]
+
+
+def test_next_up_items_stay_small() -> None:
+    """Guard: the next-up wave only holds loop-sized (S) follow-ups."""
+    mod = _mod()
+    text = ROADMAP.read_text(encoding="utf-8")
+    assert "## v2.6.x — Next up" in text
+    section = text.split("## v2.6.x — Next up", 1)[1].split("\n---", 1)[0]
+    items = mod.parse_items(section)
+    assert items, "next-up section has no items"
+    for item in items:
+        assert "(effort: S)" in item["title"], item["n"]
