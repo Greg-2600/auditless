@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import ast
 import json
 
 import pytest
 
+from auditless import check_catalog as catalog_module
 from auditless import cli
 from auditless.check_catalog import (
     REMEDIATION_DOCS_URL,
     SEVERITIES,
     CheckCatalogEntry,
+    _category,
+    _find_function,
+    _function_title,
+    _parse_check_source,
+    _severity,
+    _title_from_function,
     catalog_as_dicts,
     check_catalog,
     render_text,
@@ -148,3 +156,72 @@ def test_checks_list_rejects_unknown_subcommand_and_format(
     assert cli.main(["checks", "show"]) == 2
     assert "usage: auditless checks list" in capsys.readouterr().err
     assert cli.main(["checks", "list", "--format", "yaml"]) == 2
+
+
+def test_title_fallbacks_handle_acronyms_empty_names_and_blank_docstrings() -> None:
+    """Name-derived titles upper-case known acronyms and keep odd names intact."""
+    assert _title_from_function("check_ssh_config") == "SSH config"
+    assert _title_from_function("check_") == "check_"
+
+    def documented() -> None:
+        pass
+
+    documented.__doc__ = "\n   \nBody"
+    assert _function_title(documented) == "Documented"
+
+
+def test_parse_check_source_skips_leading_statements(monkeypatch) -> None:
+    """Only a function definition is accepted; other statements are skipped."""
+    monkeypatch.setattr(
+        catalog_module.inspect,
+        "getsource",
+        lambda _fn: "value = 1\ndef check_sample():\n    return None\n",
+    )
+    node = _parse_check_source(lambda: None)
+    assert node.name == "check_sample"
+
+
+def test_parse_check_source_rejects_source_without_a_function(monkeypatch) -> None:
+    """Source that contains no function definition is a programming error."""
+    monkeypatch.setattr(catalog_module.inspect, "getsource", lambda _fn: "value = 1\n")
+    with pytest.raises(ValueError, match="no function definition found"):
+        _parse_check_source(lambda: None)
+
+
+def test_category_ignores_non_name_and_unrelated_targets() -> None:
+    """Only a literal ``category`` assignment counts, wherever it appears."""
+    node = ast.parse(
+        "def check_sample():\n"
+        "    values[0] = 'Storage'\n"
+        "    other = 'Storage'\n"
+        "    category = '  Storage  '\n"
+    ).body[0]
+    assert isinstance(node, ast.FunctionDef)
+    assert _category(node) == "Storage"
+
+
+def test_category_requires_a_literal_assignment() -> None:
+    """A dynamic or missing category cannot be published in the catalog."""
+    source = "def check_sample():\n    category = CATEGORY_NAMES[0]\n"
+    node = ast.parse(source).body[0]
+    assert isinstance(node, ast.FunctionDef)
+    with pytest.raises(ValueError, match="does not assign a literal category"):
+        _category(node)
+
+
+def test_severity_is_info_without_a_fail_or_warn_path() -> None:
+    """Checks that can only pass or report unknown are informational."""
+    node = ast.parse(
+        "def check_sample():\n"
+        "    if False:\n"
+        "        return _unknown('n/a')\n"
+        "    return _pass('ok')\n"
+    ).body[0]
+    assert isinstance(node, ast.FunctionDef)
+    assert _severity(node) == "info"
+
+
+def test_find_function_rejects_registry_entries_without_an_implementation() -> None:
+    """A stale registry name fails loudly instead of emitting a partial catalog."""
+    with pytest.raises(ValueError, match="registered but not defined"):
+        _find_function("check_does_not_exist")
