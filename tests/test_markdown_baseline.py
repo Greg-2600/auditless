@@ -32,3 +32,22 @@ def test_baseline_round_trip(tmp_path: pathlib.Path) -> None:
     findings = {("b.md", "MD013", 4), ("a.md", "MD022", 2), ("a.md", "MD013", 9)}
     baseline_tool.write_baseline(findings, target)
     assert baseline_tool.load_baseline(target) == findings
+
+
+def test_compare_findings_ignores_shifted_lines() -> None:
+    baseline = {("README.md", "MD013", 7), ("README.md", "MD013", 20)}
+    current = {("README.md", "MD013", 10), ("README.md", "MD013", 23)}
+    assert baseline_tool.compare_findings(current, baseline) == ([], [])
+
+
+def test_compare_findings_reports_added_and_resolved() -> None:
+    baseline = {("a.md", "MD013", 4), ("b.md", "MD022", 2)}
+    current = {
+        ("a.md", "MD013", 4),
+        ("a.md", "MD013", 8),
+        ("b.md", "MD040", 5),
+    }
+    assert baseline_tool.compare_findings(current, baseline) == (
+        [("a.md", "MD013", 1), ("b.md", "MD040", 1)],
+        [("b.md", "MD022", 1)],
+    )

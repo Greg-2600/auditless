@@ -8,6 +8,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from collections import Counter
 from typing import Iterable
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -25,7 +26,9 @@ def parse_findings(output: str) -> set[Finding]:
     for line in output.splitlines():
         match = FINDING.match(line)
         if match:
-            findings.add((match.group("file"), match.group("rule"), int(match.group("line"))))
+            findings.add(
+                (match.group("file"), match.group("rule"), int(match.group("line")))
+            )
     return findings
 
 
@@ -47,6 +50,36 @@ def write_baseline(findings: Iterable[Finding], path: pathlib.Path = BASELINE) -
     path.write_text(
         json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+
+
+Delta = tuple[str, str, int]
+
+
+def compare_findings(
+    current: set[Finding], baseline: set[Finding]
+) -> tuple[list[Delta], list[Delta]]:
+    """Compare by file/rule counts so shifted line numbers are not new findings."""
+    current_counts = Counter((file_name, rule) for file_name, rule, _ in current)
+    baseline_counts = Counter((file_name, rule) for file_name, rule, _ in baseline)
+    new = [
+        (
+            file_name,
+            rule,
+            current_counts[(file_name, rule)] - baseline_counts[(file_name, rule)],
+        )
+        for file_name, rule in sorted(current_counts)
+        if current_counts[(file_name, rule)] > baseline_counts[(file_name, rule)]
+    ]
+    resolved = [
+        (
+            file_name,
+            rule,
+            baseline_counts[(file_name, rule)] - current_counts[(file_name, rule)],
+        )
+        for file_name, rule in sorted(baseline_counts)
+        if baseline_counts[(file_name, rule)] > current_counts[(file_name, rule)]
+    ]
+    return new, resolved
 
 
 def main() -> int:
@@ -73,14 +106,15 @@ def main() -> int:
         return 0
 
     baseline = load_baseline()
-    resolved = baseline - current
-    new = current - baseline
+    new, resolved = compare_findings(current, baseline)
     if resolved:
-        print(f"{len(resolved)} baseline findings resolved, refresh the baseline")
-    for file_name, rule, line in sorted(new):
-        print(f"NEW {file_name}:{line} {rule}", file=sys.stderr)
+        count = sum(delta for _, _, delta in resolved)
+        print(f"{count} baseline findings resolved, refresh the baseline")
+    for file_name, rule, delta in new:
+        print(f"NEW {file_name}:{rule} (+{delta})", file=sys.stderr)
     if new:
-        print(f"{len(new)} new markdownlint findings", file=sys.stderr)
+        count = sum(delta for _, _, delta in new)
+        print(f"{count} new markdownlint findings", file=sys.stderr)
         return 1
     return 0
 
