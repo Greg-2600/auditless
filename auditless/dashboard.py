@@ -1081,12 +1081,20 @@ def list_profiles() -> list[dict]:
     return found
 
 
-def render_report_dict(report: dict, fmt: str) -> tuple[str, str]:
-    """Re-render a stored report dict in json/md/text (no job needed)."""
-    if fmt not in ("json", "md", "text"):
-        raise ValueError(f"unknown format {fmt!r}: use json, md or text")
+def render_report_dict(report: dict, fmt: str) -> tuple[str | bytes, str]:
+    """Re-render a stored report dict in json/md/text/html/pdf (no job needed)."""
+    if fmt not in ("json", "md", "text", "html", "pdf"):
+        raise ValueError(f"unknown format {fmt!r}: use json, md, text, html or pdf")
     if fmt == "json":
         return json.dumps(report, indent=2), "application/json"
+    if fmt == "html":
+        from .html_report import render_html_report
+
+        return render_html_report(report), "text/html; charset=utf-8"
+    if fmt == "pdf":
+        from .pdf_report import render_pdf_report
+
+        return render_pdf_report(report), "application/pdf"
 
     from .checks import CheckResult, DetailedSecurityInfo, SystemInfo
     from .report import render_report, render_report_text
@@ -1143,8 +1151,8 @@ def render_report_dict(report: dict, fmt: str) -> tuple[str, str]:
     )
 
 
-def render_saved_report(job: ScanJob, fmt: str) -> tuple[str, str]:
-    """Re-render a finished in-memory job in json/md/text.
+def render_saved_report(job: ScanJob, fmt: str) -> tuple[str | bytes, str]:
+    """Re-render a finished in-memory job in json/md/text/html/pdf.
 
     Raises:
         ValueError: If the format is unknown.
@@ -3310,7 +3318,7 @@ def api_delete_stored_report(
 def api_get_stored_report_rendered(
     report_id: str, format: str = "json"  # pylint: disable=redefined-builtin
 ) -> Response:
-    """Stored report rendered as json, md or text."""
+    """Stored report rendered as json, md, text, html or pdf."""
     import json as _json
 
     row = get_store().get_report(report_id)

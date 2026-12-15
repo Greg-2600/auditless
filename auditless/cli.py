@@ -51,6 +51,7 @@ from .checks_tls import run_all_tls_checks, set_tls_cert_warn_days
 from .checks_webserver import run_all_webserver_checks
 from .ci_outputs import render_junit, render_sarif
 from .html_report import render_html_report
+from .pdf_report import render_pdf_report
 from .redaction import parse_redact_kinds, redact_report
 from .report import (
     build_report_json,
@@ -106,6 +107,23 @@ def _redact_arg(raw: str) -> set[str]:
         return parse_redact_kinds(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _redact_payload(
+    payload: dict[str, Any], kinds: set[str], hostname: str
+) -> dict[str, Any]:
+    """Redact a structured report before rendering it as a binary format."""
+    import json
+
+    text = redact_report(
+        json.dumps(payload, ensure_ascii=False, default=str),
+        kinds,
+        hostnames=[hostname],
+    )
+    redacted = json.loads(text)
+    if not isinstance(redacted, dict):
+        raise ValueError("redacted report must remain a JSON object")
+    return redacted
 
 
 def _policy_statuses(
@@ -232,9 +250,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=["md", "text", "json", "html", "sarif", "junit"],
+        choices=["md", "text", "json", "html", "pdf", "sarif", "junit"],
         default="text",
-        help="Report format (md, text, json, html, sarif, or junit)",
+        help="Report format (md, text, json, html, pdf, sarif, or junit)",
     )
     parser.add_argument(
         "--redact",
@@ -612,7 +630,16 @@ def main(argv: list[str] | None = None) -> int:
             if not should_skip_test(c.test_id, c.category, profile)
         ]
 
-    if args.format == "text":
+    report = ""
+    pdf_bytes: bytes | None = None
+    if args.format == "pdf":
+        payload = build_report_json(
+            system_info, check_results, port_results, detailed_security
+        )
+        if args.redact:
+            payload = _redact_payload(payload, args.redact, system_info.hostname)
+        pdf_bytes = render_pdf_report(payload)
+    elif args.format == "text":
         report = render_report_text(
             system_info, check_results, port_results, detailed_security
         )
@@ -637,17 +664,24 @@ def main(argv: list[str] | None = None) -> int:
             system_info, check_results, port_results, detailed_security
         )
 
-    if args.redact:
+    if args.redact and pdf_bytes is None:
         report = redact_report(report, args.redact, hostnames=[system_info.hostname])
 
     if args.output:
-        Path(args.output).write_text(report, encoding="utf-8")
+        if pdf_bytes is not None:
+            Path(args.output).write_bytes(pdf_bytes)
+        else:
+            Path(args.output).write_text(report, encoding="utf-8")
         print(f"Report written to {args.output}")
     else:
-        # Print to stdout with UTF-8 encoding to handle Unicode characters on Windows
-        stdout: Any = sys.stdout
-        stdout.reconfigure(encoding="utf-8")
-        print(report)
+        if pdf_bytes is not None:
+            sys.stdout.buffer.write(pdf_bytes)
+            sys.stdout.buffer.flush()
+        else:
+            # Print to stdout with UTF-8 encoding to handle Unicode characters
+            stdout: Any = sys.stdout
+            stdout.reconfigure(encoding="utf-8")
+            print(report)
 
     fail_statuses = _policy_statuses(
         fail_on_fail=args.fail_on_fail,

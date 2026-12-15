@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PDF report export: `--format pdf` writes a deterministic, printable PDF
+  with no new runtime dependency, and stored reports can be re-rendered as
+  PDF or HTML through `GET /api/reports/{id}/report`. All `--redact` kinds
+  apply before the PDF is generated (roadmap 104).
 - Compliance controls now link failed and warning checks to matching
   remediation fixes: host compliance and evidence payloads include
   per-control `remediations` metadata plus the source `report_id`, and
