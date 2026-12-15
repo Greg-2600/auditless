@@ -38,8 +38,10 @@ every apply is followed by an automatic verification rescan.
 raw device writes, firewall flushes, account deletion, power changes,
 and similar. A matching fix is still reviewable, but approval requires
 typing the exact remediation id and `auditless fix export` prompts for
-the same confirmation before executing it. Prefer adding a narrowly
-scoped fix over widening the blocklist.
+the same confirmation before executing it. Config-management exports
+(`--format ansible|puppet|chef`) refuse dangerous fixes because they
+cannot prompt interactively; use the shell export for those. Prefer
+adding a narrowly scoped fix over widening the blocklist.
 
 ## Anatomy of an entry
 

@@ -20,11 +20,14 @@ same confirmation before running any line.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
+
+import yaml  # type: ignore[import-untyped]
 
 # Non-exhaustive blocklist for operations that can destroy data or access.
 # A fix that matches any of these is still reviewable but never runs without
@@ -436,6 +439,188 @@ def render_fix_catalog_text(entries: Iterable[Remediation] | None = None) -> str
         for row in rows
     )
     return "\n".join(lines)
+
+
+EXPORT_FORMATS = ("sh", "ansible", "puppet", "chef")
+
+
+def _strip_sudo(line: str) -> str:
+    """Drop the interactive sudo prefix for root-run config management."""
+    prefix = "sudo -S "
+    return line[len(prefix) :] if line.startswith(prefix) else line
+
+
+def _config_script(entry: Remediation) -> str:
+    """Root-run shell program for one fix, with the preflight guard."""
+    lines = ["set -e"]
+    for check in entry.preflight:
+        lines.append(
+            f"{_strip_sudo(check)} || "
+            '{ echo "auditless: preflight failed; aborted" >&2; exit 1; }'
+        )
+    lines.extend(_strip_sudo(line) for line in entry.script)
+    return "\n".join(lines) + "\n"
+
+
+def _config_export_entries(
+    entries: Iterable[Remediation] | None,
+) -> list[Remediation]:
+    """Select config-managed fixes, refusing ones needing typed confirmation."""
+    selected = list(REMEDIATIONS if entries is None else entries)
+    dangerous = [entry.id for entry in selected if entry.requires_confirmation]
+    if dangerous:
+        raise ValueError(
+            "dangerous remediation requires interactive confirmation "
+            f"({', '.join(dangerous)}); use --format sh"
+        )
+    return selected
+
+
+def _export_metadata_lines(entry: Remediation, prefix: str) -> list[str]:
+    """Comment lines with the same review metadata as the shell export."""
+    return [
+        f"{prefix} --- {entry.id}: {_comment(entry.title)} ---",
+        f"{prefix} risk: {entry.risk}",
+        f"{prefix} test IDs: {', '.join(entry.test_ids) or 'none'}",
+        f"{prefix} preconditions: {_comment(entry.preconditions)}",
+        f"{prefix} services: {', '.join(entry.services) or 'none'}",
+    ]
+
+
+def _puppet_quote(text: str) -> str:
+    """Single-quoted Puppet string literal without interpolation."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def render_ansible_export(entries: Iterable[Remediation] | None = None) -> str:
+    """Render remediations as a reviewable Ansible playbook.
+
+    Tasks run with ``become: true`` and the approved fix lines without the
+    interactive ``sudo -S`` prefix. Preflight probes still gate every task;
+    dangerous fixes are refused because config management cannot prompt for
+    typed confirmation.
+    """
+    selected = _config_export_entries(entries)
+    tasks: list[dict[str, Any]] = [
+        {
+            "name": f"{entry.id}: {_comment(entry.title)}",
+            "ansible.builtin.shell": {
+                "cmd": _config_script(entry),
+                "executable": "/bin/sh",
+            },
+            "changed_when": True,
+        }
+        for entry in selected
+    ]
+    playbook = [
+        {
+            "name": "Apply Auditless remediation fixes",
+            "hosts": "all",
+            "become": True,
+            "gather_facts": False,
+            "tasks": tasks,
+        }
+    ]
+    lines = [
+        "---",
+        "# Auditless remediation export for Ansible (offline; nothing has run yet).",
+        "# Review each task, then apply: ansible-playbook -i INVENTORY <this-file>",
+        "# Commands are the approved fix lines without interactive 'sudo -S';",
+        "# privilege escalation uses become (root).",
+    ]
+    for entry in selected:
+        lines.extend(_export_metadata_lines(entry, "#"))
+    body = str(
+        yaml.safe_dump(
+            playbook,
+            sort_keys=False,
+            default_flow_style=False,
+            allow_unicode=True,
+            width=4096,
+        )
+    )
+    return "\n".join(lines) + "\n" + body
+
+
+def render_puppet_export(entries: Iterable[Remediation] | None = None) -> str:
+    """Render remediations as a reviewable Puppet manifest.
+
+    Apply as root. Each fix becomes an ``exec`` with preflight guards in a
+    ``/bin/sh -c`` program; dangerous fixes are refused.
+    """
+    selected = _config_export_entries(entries)
+    lines = [
+        "# Auditless remediation export for Puppet (offline; nothing has run yet).",
+        "# Review each exec, then apply as root: puppet apply <this-file>",
+        "# Commands are the approved fix lines without interactive 'sudo -S';",
+        "# run with root privileges.",
+        "",
+        "class auditless_fixes {",
+    ]
+    for entry in selected:
+        lines.append("")
+        lines.extend(_export_metadata_lines(entry, "  #"))
+        command = "/bin/sh -c " + shlex.quote(_config_script(entry))
+        lines.extend(
+            [
+                f"  exec {{ 'auditless-{entry.id}':",
+                f"    command   => {_puppet_quote(command)},",
+                "    logoutput => true,",
+                "    provider  => 'shell',",
+                "  }",
+            ]
+        )
+    lines.extend(["}", "", "include auditless_fixes"])
+    return "\n".join(lines) + "\n"
+
+
+def render_chef_export(entries: Iterable[Remediation] | None = None) -> str:
+    """Render remediations as a reviewable Chef recipe.
+
+    Converge as root. Each fix becomes an ``execute`` resource with its
+    preflight guards; dangerous fixes are refused.
+    """
+    selected = _config_export_entries(entries)
+    lines = [
+        "# Auditless remediation export for Chef (offline; nothing has run yet).",
+        "# Review each resource, then converge as root: chef-apply <this-file>",
+        "# Commands are the approved fix lines without interactive 'sudo -S';",
+        "# run with root privileges.",
+    ]
+    for entry in selected:
+        lines.append("")
+        lines.extend(_export_metadata_lines(entry, "#"))
+        program = json.dumps(_config_script(entry))
+        lines.extend(
+            [
+                f"execute 'auditless-{entry.id}' do",
+                f"  command ['/bin/sh', '-c', {program}]",
+                "  live_stream true",
+                "end",
+            ]
+        )
+    return "\n".join(lines) + "\n"
+
+
+def render_fix_export(
+    entries: Iterable[Remediation] | None = None,
+    fmt: str = "sh",
+) -> str:
+    """Render remediations in the requested offline export format."""
+    renderers = {
+        "sh": render_shell_export,
+        "ansible": render_ansible_export,
+        "puppet": render_puppet_export,
+        "chef": render_chef_export,
+    }
+    try:
+        renderer = renderers[fmt]
+    except KeyError as exc:
+        supported = ", ".join(EXPORT_FORMATS)
+        raise ValueError(
+            f"unsupported export format: {fmt} (supported: {supported})"
+        ) from exc
+    return renderer(entries)
 
 
 def render_shell_export(entries: Iterable[Remediation] | None = None) -> str:

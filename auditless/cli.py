@@ -822,7 +822,7 @@ def _fix_list_cli(args: list[str]) -> int:
 
 def _fix_cli(args: list[str]) -> int:
     """Handle `auditless fix list|export` (returns the exit code)."""
-    from .remediations import REMEDIATIONS, render_shell_export
+    from .remediations import EXPORT_FORMATS, REMEDIATIONS, render_fix_export
 
     if not args or args[0] in ("-h", "--help"):
         print("usage: auditless fix <list|export> [options]")
@@ -831,14 +831,19 @@ def _fix_cli(args: list[str]) -> int:
         print()
         print("  auditless fix list [--format text|json]")
         print("      List every fix with risk, services, test IDs and preconditions.")
-        print("  auditless fix export [--format sh] [--id ID] [--output PATH]")
-        print("      Export scripts for air-gapped hosts; nothing runs at export time.")
-        print()
-        print("  --format sh    Output format (only sh is supported for export)")
         print(
-            "  --id ID        Export one fix by catalog id (repeatable/comma-separated)"
+            "  auditless fix export [--format sh|ansible|puppet|chef] "
+            "[--id ID] [--output PATH]"
         )
-        print("  --output PATH  Write the script to PATH instead of stdout")
+        print("      Export scripts for air-gapped hosts or config management.")
+        print()
+        print("  --format FORMAT  sh (default), ansible, puppet or chef; config")
+        print("                   formats run as root and refuse dangerous fixes")
+        print(
+            "  --id ID          Export one fix by catalog id "
+            "(repeatable/comma-separated)"
+        )
+        print("  --output PATH    Write the script to PATH instead of stdout")
         return 0
     if args[0] == "list":
         return _fix_list_cli(args[1:])
@@ -848,9 +853,13 @@ def _fix_cli(args: list[str]) -> int:
 
     parser = argparse.ArgumentParser(
         prog="auditless fix export",
-        description="Export remediation scripts as a POSIX shell script.",
+        description="Export remediation fixes as shell or config management.",
     )
-    parser.add_argument("--format", default="sh", choices=["sh"])
+    parser.add_argument(
+        "--format",
+        default="sh",
+        choices=list(EXPORT_FORMATS),
+    )
     parser.add_argument(
         "--id",
         action="append",
@@ -877,7 +886,11 @@ def _fix_cli(args: list[str]) -> int:
         return 2
 
     selected = [catalog[entry_id] for entry_id in requested] if requested else None
-    text = render_shell_export(selected)
+    try:
+        text = render_fix_export(selected, opts.format)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if opts.output:
         Path(opts.output).write_text(text, encoding="utf-8")
         count = len(selected) if selected is not None else len(REMEDIATIONS)
