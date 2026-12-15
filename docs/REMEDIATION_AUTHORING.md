@@ -73,6 +73,12 @@ Remediation(
         PREFLIGHT_SSHD_BINARY,
         PREFLIGHT_SSHD_SYNTAX,
     ],
+    preview=[                       # dry-run unified diff targets (read-only fetch)
+        PreviewSpec(
+            "/etc/ssh/sshd_config",
+            _set_sshd_directive("PasswordAuthentication", "no"),
+        )
+    ],
 )
 ```
 
@@ -82,11 +88,15 @@ Remediation(
       verify mapping (enforced by `test_catalog_conforms_to_authoring_guide`).
 - [ ] `preflight` is read-only, includes `PREFLIGHT_DISK`, and service fixes
       also validate the current config before touching it.
-- [ ] Dry-run (`GET /api/remediations`, propose endpoint) shows the script
-      and preflight probes.
+- [ ] Dry-run (`GET /api/remediations`, propose endpoint) shows the script,
+      preflight probes and `preview` targets; preview transforms match the
+      script and are idempotent (a second pass produces an empty diff).
 - [ ] Unit test: propose matches the finding; preflight failures abort; apply
       executes lines in order with `use_cache=False` (see
-      `tests/test_remediations.py`).
+      `tests/test_remediations.py`). The shared
+      `test_every_remediation_script_is_idempotent` runs each catalog script
+      twice against a sandboxed temp root and fails if the second pass
+      changes any file or drifts from its preview transform.
 - [ ] Live-fire: apply against the throwaway SSH target, rescan, and
       show the finding flip warn/fail → pass.
 - [ ] `services` lists every touched service; reloads prefer systemctl and

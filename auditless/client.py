@@ -567,6 +567,25 @@ class ApiClient:
         )
         return result
 
+    def preview_remediation(
+        self,
+        proposal_id: str,
+        host_id: str,
+        password: str = "",
+    ) -> dict[str, Any]:
+        """Read-only unified diff preview (POST .../preview).
+
+        Fetches the target files over SSH and returns the unified diff the
+        fix would produce; no fix command or preflight runs.
+        """
+        payload: dict[str, Any] = {"host_id": host_id}
+        if password:
+            payload["password"] = password
+        result: dict[str, Any] = self._request(
+            "POST", f"/api/remediations/{proposal_id}/preview", payload
+        )
+        return result
+
     def apply_remediation(
         self,
         proposal_id: str,

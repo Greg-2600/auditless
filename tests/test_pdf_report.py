@@ -62,10 +62,12 @@ def test_pdf_contains_report_content_and_escaped_text() -> None:
         "use (safe) \\ steps",
         test_id="T-1",
     )
-    document = render_pdf_report(_payload(checks=[check]))
+    payload = _payload(checks=[check])
+    document = render_pdf_report(payload)
+    hostname = str(payload["system"]["hostname"]).encode("utf-8")
 
     assert b"Auditless Security Report" in document
-    assert b"web-01.example.com" in document
+    assert hostname in document
     assert b"Hardening index:" in document
     assert b"Authentication" not in document  # the only check was replaced
     assert b"Category \\(unsafe\\)" in document

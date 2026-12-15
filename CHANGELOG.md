@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no new runtime dependency, and stored reports can be re-rendered as
   PDF or HTML through `GET /api/reports/{id}/report`. All `--redact` kinds
   apply before the PDF is generated (roadmap 104).
+- Custom Pylint checker (`auditless/pylint_check_authoring.py`) enforces
+  the check-authoring rules on every `check_*` function: literal
+  category, registry or literal test ID, and a non-empty remediation
+  hint on each result helper call (roadmap 147).
 - Compliance controls now link failed and warning checks to matching
   remediation fixes: host compliance and evidence payloads include
   per-control `remediations` metadata plus the source `report_id`, and

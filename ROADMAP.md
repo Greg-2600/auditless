@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-15 after #282; delivered items were verified
+> Last refreshed 2026-12-15 after #284; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **99 shipped / 70 pending** (169 items). Suite: **1750 passed / 16 skipped** (e2e in CI).
+> Status: **102 shipped / 67 pending** (169 items). Suite: **1773 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -144,14 +144,14 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 - [ ] 83 — [P2] 20 additional `Remediation` entries (sshd, sysctl, pwquality, firewall, cron perms, logrotate, journald, PHP, DB anon-users) **plus** entries for shipped checks (udev `authorized_default=0`, `aideinit`/`tripwire --init` + schedule, USBGuard baseline). `remediation` (effort: L)
 - [x] 84 — [P2] Risk-badge taxonomy expansion (`safe`/`service` today → + `reboot`, `data-loss-risk`, `irreversible`) with per-badge approval policy. `remediation` (effort: M) (done: `RISK_BADGES` adds `reboot`, `data-loss-risk` and `irreversible` as primary or secondary `risk_badges`; `APPROVAL_POLICIES` escalates those badges to typed confirmation and refuses non-interactive config-management exports, while shell export prompts and catalog/proposal/UI metadata expose badges and policy)
-- [ ] 85 — [P2] Dry-run diff preview (unified diff of files the fix would change, fetched first). `remediation` (effort: M)
+- [x] 85 — [P2] Dry-run diff preview (unified diff of files the fix would change, fetched first). `remediation` (effort: M) (done: `POST /api/remediations/{proposal_id}/preview` fetches each target file read-only over SSH and renders deterministic unified diffs from pure transforms matching the fix scripts; proposals/catalog list `preview_files`, the dashboard offers a Preview diff action, and offline tests cover idempotence, missing files and read-only fetches)
 - [ ] 86 — [P2] Automatic rollback snapshot (backup touched files, one-click revert, revert verified by rescan). `remediation` (effort: M)
 - [x] 87 — [P2] Least-privilege sudo scoping docs + scoped sudoers example (exact commands remediator needs, nothing more). `docs` (effort: S) (done: `docs/SUDO_SCOPING.md` and `examples/sudoers/auditless` grant only root-owned per-fix wrappers, with no passwordless shells or blanket ALL)
 - [ ] 88 — [P2] Approval workflow: propose → second-operator approve → apply (4-eyes for `service`+ risk). `api` (effort: M)
 - [ ] 89 — [P2] Scheduled remediation windows (apply only in maintenance window, auto-verify after). `scheduler` (effort: M)
 - [x] 90 — [P2] Remediation history per host (what ran, when, by whom, before/after index). `dashboard` (effort: M) (done: `GET /api/hosts/{id}/remediation-history` reconstructs each proposal from the audit trail with actor, timestamps, verification status and before/after hardening index plus delta; the dashboard Remediation history card renders it and client parity tests cover the route)
 - [x] 91 — [P2] `REMEDIATION_AUTHORING.md` conformance test (every entry has risk, idempotence proof, verify-check mapping). `tests` (effort: S) (done: every catalog entry carries an explicit `idempotence` proof, and the conformance test checks risk, non-empty metadata, unique IDs, and that `test_ids` are real registry checks)
-- [ ] 92 — [P2] Idempotence guarantee: re-applying a fix is a no-op (tested per remediation). `remediation` (effort: M)
+- [x] 92 — [P2] Idempotence guarantee: re-applying a fix is a no-op (tested per remediation). `remediation` (effort: M) (done: every catalog entry's actual shell script runs twice in a sandboxed temp root with root-only commands stubbed; the first pass must match the preview transform and the second pass must leave every file byte-identical)
 - [ ] 93 — [P2] Fix-plan bundles (one approval applies N related fixes as a transaction with per-step results). `api` (effort: M)
 - [x] 94 — [P2] Pre-flight safety checks (disk space, config syntax `sshd -t`/`visudo -c`, service existence) before apply. `remediation` (effort: M) (done: every fix declares read-only `preflight` probes — 50 MB free disk plus sshd binary and `sshd -t` for service fixes — and a failing probe aborts the apply with `409` and an audit record before any fix command runs)
 - [x] 95 — [P2] Post-apply service reload discipline (only touched services, `systemctl reload` preferred over restart). `remediation` (effort: S) (done: catalog entries declare `services`, SSH fixes prefer `systemctl reload` over legacy `service`/restart, and a conformance test rejects undeclared services or restarts in every fix script)
@@ -221,7 +221,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 144 — [P4] E2E live-fire range expansion (more distros in `tests/test_e2e.py`, weakened-target matrix). `tests` (effort: L)
 - [ ] 145 — [P4] Performance regression suite (per-check timings published as artifact). `perf` (effort: M)
 - [x] 146 — [P4] Type-strictness ratchet (mypy `disallow_untyped_defs` on new modules, grandfather old). `quality` (effort: M) (done: mypy enforces `disallow_untyped_defs` and `disallow_incomplete_defs` across the package)
-- [ ] 147 — [P4] Pylint custom checker for check-authoring rules (every check has test ID, category, remediation link). `quality` (effort: M)
+- [x] 147 — [P4] Pylint custom checker for check-authoring rules (every check has test ID, category, remediation link). `quality` (effort: M) (done: `auditless/pylint_check_authoring.py` loaded by `.pylintrc` enforces a literal category, registry/literal test ID and non-empty remediation hint on every `check_*` function via `W9701`–`W9703`, with synthetic and live-module tests)
 - [ ] 148 — [P4] Docs site (MkDocs + `docs/` as source, versioned per release, hosted on GH Pages). `docs` (effort: M)
 - [x] 149 — [P4] Check-authoring cookbook (`docs/CHECK_AUTHORING.md` mirroring `REMEDIATION_AUTHORING.md`) + template generator (`auditless new-check`). `docs` (effort: M) (done: `docs/CHECK_AUTHORING.md` documents the probe, registry, runner, compliance and test workflow, and `auditless new-check NAME --test-id ID` emits a validated, copy-paste scaffold using the live registry while refusing duplicate names and IDs)
 - [x] 150 — [P4] Architecture Decision Records (`docs/adr/`: naming, scheduler, store backend, auth model). `docs` (effort: S) (done: `docs/adr/` records Accepted decisions for naming, scheduler split, SQLite persistence, and bearer-token auth, with an index and a conformance test)

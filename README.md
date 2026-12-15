@@ -586,8 +586,12 @@ curl -X POST http://127.0.0.1:8080/api/remediations/<proposal>/apply \
 # -> per-command results + verification_job_id; poll it, then diff.
 ```
 
-The UI "fix" link on any saved report shows proposals with risk badges
-and an Approve & apply button with live results. The badge taxonomy is
+The UI "fix" link on any saved report shows proposals with risk badges,
+a Preview diff button (read-only file fetch over SSH showing the unified
+diff the fix would make) and an Approve & apply button with live results.
+The preview route is `POST /api/remediations/{proposal_id}/preview`
+(`ApiClient.preview_remediation`); it never runs preflight or fix commands.
+The badge taxonomy is
 `safe` (file writes), `service` (reloads a service), `reboot`,
 `data-loss-risk` and `irreversible`; an entry may carry secondary
 `risk_badges`. Per-badge approval policy keeps `safe`/`service` on
@@ -598,8 +602,10 @@ any fix command runs,
 read-only preflight probes check free disk space (50 MB minimum) and,
 for service fixes, that `sshd` exists and its current config passes
 `sshd -t`; a failed probe returns `409` and leaves the host untouched.
-Operators add fixes by appending a `Remediation` entry (see
-`docs/REMEDIATION_AUTHORING.md`).
+Every shipped fix script is also executed twice against a sandboxed
+temporary root in the offline suite, so re-applying it is proven to be a
+no-op per remediation. Operators add fixes by appending a `Remediation`
+entry (see `docs/REMEDIATION_AUTHORING.md`).
 
 The dashboard **Remediation metrics** card and
 `GET /api/remediation/metrics` aggregate the latest 1000 audit records:
@@ -864,6 +870,9 @@ auditless checks show SSH-7408
 
 `checks show` prints one check's description, category, verdict and
 remediation links; unknown IDs exit non-zero with a pointer to `checks list`.
+A custom Pylint checker (`auditless/pylint_check_authoring.py`, loaded by
+`.pylintrc`) keeps every `check_*` function aligned with a literal category,
+a test ID and a remediation hint (see `docs/CHECK_AUTHORING.md`).
 
 ```json
 [
