@@ -1,6 +1,7 @@
 """Tests for the remediation catalog, propose/approve flow, and apply."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -138,8 +139,26 @@ def _write_fake_binaries(bindir: Path) -> None:
         exe.chmod(0o755)
 
 
+def _has_gnu_sed() -> bool:
+    """Whether ``sed`` on PATH is GNU sed (what the remediation scripts use)."""
+    sed = shutil.which("sed")
+    if not sed:
+        return False
+    try:
+        completed = subprocess.run(
+            [sed, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return completed.returncode == 0 and "GNU sed" in completed.stdout
+
+
 @pytest.mark.skipif(
-    os.name == "nt" or not hasattr(os, "geteuid"), reason="POSIX shell harness"
+    os.name == "nt" or not hasattr(os, "geteuid") or not _has_gnu_sed(),
+    reason="POSIX shell harness with GNU sed",
 )
 @pytest.mark.parametrize("entry", REMEDIATIONS, ids=lambda entry: entry.id)
 def test_every_remediation_script_is_idempotent(entry, tmp_path):
