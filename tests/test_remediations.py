@@ -1,7 +1,9 @@
 """Tests for the remediation catalog, propose/approve flow, and apply."""
 
 import os
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -104,6 +106,117 @@ def test_invalid_risk_badges_are_rejected():
         _badge_fix("routine")
 
 
+_IDEMPOTENCE_INITIAL = {
+    "/etc/ssh/sshd_config": (
+        "#PasswordAuthentication yes\nPermitRootLogin yes\nUsePAM yes\n"
+    ),
+    "/etc/profile": "export PATH=/usr/bin\n",
+    "/etc/sysctl.d/99-auditless.conf": "old=1\n",
+}
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    """Map every file below ``root`` to its bytes for change detection."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _write_fake_binaries(bindir: Path) -> None:
+    """Stub privileged commands so fix scripts run offline as a normal user."""
+    scripts = {
+        "sudo": '#!/bin/sh\n[ "$1" = "-S" ] && shift\nexec "$@"\n',
+        "sshd": "#!/bin/sh\nexit 0\n",
+        "systemctl": "#!/bin/sh\nexit 0\n",
+        "service": "#!/bin/sh\nexit 0\n",
+        "sysctl": "#!/bin/sh\nexit 0\n",
+    }
+    for name, body in scripts.items():
+        exe = bindir / name
+        exe.write_text(body, encoding="utf-8")
+        exe.chmod(0o755)
+
+
+def _has_gnu_sed() -> bool:
+    """Whether ``sed`` on PATH is GNU sed (what the remediation scripts use)."""
+    sed = shutil.which("sed")
+    if not sed:
+        return False
+    try:
+        completed = subprocess.run(
+            [sed, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return completed.returncode == 0 and "GNU sed" in completed.stdout
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or not _has_gnu_sed(),
+    reason="POSIX shell harness with GNU sed",
+)
+@pytest.mark.parametrize("entry", REMEDIATIONS, ids=lambda entry: entry.id)
+def test_every_remediation_script_is_idempotent(entry, tmp_path):
+    """Re-applying each shipped fix script is a real no-op in a sandbox.
+
+    Roadmap item 92: execute the catalog's actual shell lines twice against
+    files under a temporary root, with root-only commands stubbed in PATH.
+    The first pass must change the target files and match the dry-run preview
+    transform; the second pass must leave the entire tree byte-identical.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _write_fake_binaries(bindir)
+    for directory in ("etc/ssh", "etc/sysctl.d", "etc/modprobe.d"):
+        (tmp_path / directory).mkdir(parents=True, exist_ok=True)
+    for absolute, content in _IDEMPOTENCE_INITIAL.items():
+        target = tmp_path / absolute.lstrip("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        "LC_ALL": "C",
+    }
+    commands = [line.replace("/etc/", f"{tmp_path}/etc/") for line in entry.script]
+
+    def run_script() -> None:
+        for original, command in zip(entry.script, commands):
+            completed = subprocess.run(
+                ["sh", "-c", command],
+                env=env,
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert completed.returncode == 0, (
+                entry.id,
+                original,
+                completed.stdout,
+                completed.stderr,
+            )
+
+    before = _snapshot(tmp_path)
+    run_script()
+    after_first = _snapshot(tmp_path)
+    assert after_first != before, f"{entry.id} did not change any files"
+    for spec in entry.preview:
+        target = tmp_path / spec.path.lstrip("/")
+        actual = target.read_text(encoding="utf-8")
+        expected = spec.transform(_IDEMPOTENCE_INITIAL.get(spec.path, ""))
+        assert actual == expected, f"{entry.id} script drifted from preview {spec.path}"
+
+    run_script()
+    assert _snapshot(tmp_path) == after_first, f"{entry.id} second apply changed files"
+
+
 def test_catalog_declares_read_only_preflight_checks():
     """Every fix has a disk go/no-go; service fixes validate sshd first."""
     for entry in REMEDIATIONS:
@@ -167,6 +280,7 @@ def test_catalog_conforms_to_authoring_guide():
         assert entry.description.strip(), entry.id
         assert entry.preconditions.strip(), entry.id
         assert entry.idempotence.strip(), entry.id
+        assert entry.preview, entry.id
         assert entry.test_ids, entry.id
         assert set(entry.test_ids) <= known_ids, entry.id
         assert entry.match_item.strip(), entry.id

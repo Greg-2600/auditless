@@ -6,7 +6,7 @@
 > Last refreshed 2026-12-15 after #284; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **100 shipped / 69 pending** (169 items). Suite: **1761 passed / 16 skipped** (e2e in CI).
+> Status: **101 shipped / 68 pending** (169 items). Suite: **1766 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -151,7 +151,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 89 — [P2] Scheduled remediation windows (apply only in maintenance window, auto-verify after). `scheduler` (effort: M)
 - [x] 90 — [P2] Remediation history per host (what ran, when, by whom, before/after index). `dashboard` (effort: M) (done: `GET /api/hosts/{id}/remediation-history` reconstructs each proposal from the audit trail with actor, timestamps, verification status and before/after hardening index plus delta; the dashboard Remediation history card renders it and client parity tests cover the route)
 - [x] 91 — [P2] `REMEDIATION_AUTHORING.md` conformance test (every entry has risk, idempotence proof, verify-check mapping). `tests` (effort: S) (done: every catalog entry carries an explicit `idempotence` proof, and the conformance test checks risk, non-empty metadata, unique IDs, and that `test_ids` are real registry checks)
-- [ ] 92 — [P2] Idempotence guarantee: re-applying a fix is a no-op (tested per remediation). `remediation` (effort: M)
+- [x] 92 — [P2] Idempotence guarantee: re-applying a fix is a no-op (tested per remediation). `remediation` (effort: M) (done: every catalog entry's actual shell script runs twice in a sandboxed temp root with root-only commands stubbed; the first pass must match the preview transform and the second pass must leave every file byte-identical)
 - [ ] 93 — [P2] Fix-plan bundles (one approval applies N related fixes as a transaction with per-step results). `api` (effort: M)
 - [x] 94 — [P2] Pre-flight safety checks (disk space, config syntax `sshd -t`/`visudo -c`, service existence) before apply. `remediation` (effort: M) (done: every fix declares read-only `preflight` probes — 50 MB free disk plus sshd binary and `sshd -t` for service fixes — and a failing probe aborts the apply with `409` and an audit record before any fix command runs)
 - [x] 95 — [P2] Post-apply service reload discipline (only touched services, `systemctl reload` preferred over restart). `remediation` (effort: S) (done: catalog entries declare `services`, SSH fixes prefer `systemctl reload` over legacy `service`/restart, and a conformance test rejects undeclared services or restarts in every fix script)

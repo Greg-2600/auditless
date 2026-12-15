@@ -93,7 +93,10 @@ Remediation(
       script and are idempotent (a second pass produces an empty diff).
 - [ ] Unit test: propose matches the finding; preflight failures abort; apply
       executes lines in order with `use_cache=False` (see
-      `tests/test_remediations.py`).
+      `tests/test_remediations.py`). The shared
+      `test_every_remediation_script_is_idempotent` runs each catalog script
+      twice against a sandboxed temp root and fails if the second pass
+      changes any file or drifts from its preview transform.
 - [ ] Live-fire: apply against the throwaway SSH target, rescan, and
       show the finding flip warn/fail → pass.
 - [ ] `services` lists every touched service; reloads prefer systemctl and
