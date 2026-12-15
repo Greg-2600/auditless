@@ -1938,7 +1938,19 @@ async function proposeFixes(id,only){
    (p.requires_confirmation?`<span class="chip">typed confirmation</span>`:"")+
    `<p class="hist">${esc(p.description)}<br>Preconditions: ${esc(p.preconditions)}</p>`+
    `<pre>${esc(p.script.join("\\n"))}</pre>`+
+   `<div class="hist" id="fixprev-${p.proposal_id}"></div>`+
+   `<button onclick="previewFix('${p.proposal_id}')">Preview diff</button> `+
    `<button onclick="approveFix('${p.proposal_id}')">Approve &amp; apply</button></div>`).join("");}
+async function previewFix(pid){
+ const pw=prompt("SSH/sudo password for read-only preview (empty for key-auth hosts):","")||"";
+ const hid=window._repHost||(hostsel.value||prompt("Host id to preview:","")||"");
+ if(!hid){status('<span class="err">no host selected</span>');return}
+ const out=document.getElementById("fixprev-"+pid);
+ try{const r=await api("/api/remediations/"+pid+"/preview",{method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({host_id:hid,password:pw})});
+  if(out)out.innerHTML=r.diff?`<pre>${esc(r.diff)}</pre>`:"no file change would be made"}
+ catch(e){if(out)out.textContent="preview failed: "+e.message}}
 async function approveFix(pid){
  const prop=(window._props||{})[pid]||{};
  let confirmation="";
@@ -3626,6 +3638,7 @@ def api_remediation_catalog() -> list[dict]:
             "test_ids": r.test_ids,
             "script": list(r.script),
             "preflight": list(r.preflight),
+            "preview_files": r.preview_files,
             "dangerous_patterns": r.dangerous_patterns,
             "requires_confirmation": r.requires_confirmation,
         }
@@ -3701,6 +3714,91 @@ def api_propose_remediations(
         )
         proposals.append(proposal)
     return proposals
+
+
+class RemediationPreviewRequest(BaseModel):
+    """Target host for a read-only dry-run diff preview (password write-only)."""
+
+    host_id: str
+    password: SecretStr | None = Field(
+        default=None,
+        description="SSH/sudo password (memory-only; key hosts may omit).",
+    )
+
+
+@app.post(
+    "/api/remediations/{proposal_id}/preview",
+    summary="Dry-run unified diff preview before applying a fix",
+    dependencies=_guarded,
+)
+def api_preview_remediation(proposal_id: str, data: RemediationPreviewRequest) -> dict:
+    """Fetch target files read-only and render the unified diff a fix would make."""
+    from .checks import _run, reset_command_cache
+    from .remediations import (
+        REMEDIATIONS,
+        preview_fetch_command,
+        preview_remediation,
+    )
+    from .ssh_client import SSHSession
+
+    with _proposals_lock:
+        proposal = _proposals.get(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="unknown proposal")
+    entry = next(
+        (r for r in REMEDIATIONS if r.id == proposal.get("remediation_id")), None
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="unknown remediation")
+    try:
+        base, run_params = resolve_host_scan(
+            data.host_id,
+            {"password": data.password.get_secret_value() if data.password else ""},
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    password = run_params.get("password", "")
+    fetched: dict[str, str] = {}
+    fetch_error = ""
+    try:
+        try:
+            with SSHSession(
+                hostname=base["hostname"],
+                username=base["username"],
+                password=password,
+                port=base["port"],
+                timeout=10.0,
+                key_path=base.get("key_path") or None,
+            ) as ssh:
+                reset_command_cache()
+                for path in entry.preview_files:
+                    code, out, err = _run(
+                        ssh,
+                        preview_fetch_command(path),
+                        password,
+                        use_cache=False,
+                    )
+                    if code == 0:
+                        fetched[path] = out
+                    elif code != 3:
+                        fetch_error = f"{path}: {(err or out)[-200:]}"
+                        break
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=f"preview fetch failed: {exc}"
+            ) from exc
+    finally:
+        _scrub_temp_key(base)
+    if fetch_error:
+        raise HTTPException(
+            status_code=502, detail=f"preview fetch failed for {fetch_error}"
+        )
+    result = preview_remediation(entry, fetched)
+    result["proposal_id"] = proposal_id
+    result["host_id"] = data.host_id
+    return result
 
 
 @app.post(

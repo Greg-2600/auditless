@@ -136,9 +136,11 @@ def test_fix_catalog_is_sorted_and_metadata_only() -> None:
         "requires_confirmation": False,
         "config_export": True,
     }
+    assert ssh["preview_files"] == ["/etc/ssh/sshd_config"]
     for item in payload:
         assert "script" not in item
         assert "preflight" not in item
+        assert item["preview_files"]
 
 
 def test_render_fix_catalog_text_lists_every_fix_and_column() -> None:

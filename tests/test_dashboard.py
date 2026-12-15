@@ -739,6 +739,7 @@ def test_openapi_spec_is_complete(client):
         "/api/remediations",
         "/api/remediation/metrics",
         "/api/reports/{report_id}/remediations",
+        "/api/remediations/{proposal_id}/preview",
         "/api/remediations/{proposal_id}/apply",
         "/api/tokens",
         "/api/tokens/{token_id}",

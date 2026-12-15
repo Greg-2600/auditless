@@ -14,6 +14,8 @@ from auditless.remediations import (
     RISK_BADGES,
     Remediation,
     dangerous_commands,
+    preview_fetch_command,
+    preview_remediation,
     propose_for_report,
     remediation_history,
     remediation_metrics,
@@ -668,6 +670,8 @@ def test_remediation_metrics_endpoint_and_ui(client):
     assert 'api("/api/remediation/metrics")' in html
     assert "loadRemediationMetrics();" in html
     assert "(p.risk_badges||[p.risk])" in html
+    assert "Preview diff" in html
+    assert "async function previewFix(pid)" in html
     assert (
         "propose a fix from a saved report to start tracking MTTR and success rate"
         in html
@@ -776,3 +780,222 @@ def test_remediation_history_marks_pending_and_failed_verification(tmp_path):
     by_id = {row["proposal_id"]: row for row in history}
     assert by_id["pending"]["status"] == "verification_pending"
     assert by_id["failed"]["status"] == "verification_failed"
+
+
+def test_catalog_declares_preview_files():
+    """Every shipped fix lists the target files its dry-run diff fetches."""
+    catalog = {entry.id: entry for entry in REMEDIATIONS}
+    assert catalog["ssh-password-auth"].preview_files == ["/etc/ssh/sshd_config"]
+    assert catalog["ssh-root-login"].preview_files == ["/etc/ssh/sshd_config"]
+    assert catalog["shell-timeout"].preview_files == ["/etc/profile"]
+    assert catalog["kernel-sysctl"].preview_files == ["/etc/sysctl.d/99-auditless.conf"]
+    assert catalog["usb-storage"].preview_files == [
+        "/etc/modprobe.d/disable-usb-storage.conf"
+    ]
+    assert preview_fetch_command("/etc/ssh/sshd_config").startswith("sudo -S sh -c")
+
+
+def test_preview_remediation_renders_unified_diff_and_is_idempotent():
+    """The SSH preview mirrors sed+append output and a second pass is a no-op."""
+    ssh = next(entry for entry in REMEDIATIONS if entry.id == "ssh-password-auth")
+    before = "#PasswordAuthentication yes\nUsePAM yes\n"
+    result = preview_remediation(ssh, {"/etc/ssh/sshd_config": before})
+    assert result["remediation_id"] == "ssh-password-auth"
+    assert result["dry_run"] is True
+    assert result["changed"] is True
+    file_result = result["files"][0]
+    assert file_result["path"] == "/etc/ssh/sshd_config"
+    assert file_result["exists"] is True
+    assert file_result["changed"] is True
+    assert "--- a/etc/ssh/sshd_config" in result["diff"]
+    assert "+++ b/etc/ssh/sshd_config" in result["diff"]
+    assert "-#PasswordAuthentication yes" in result["diff"]
+    assert "+PasswordAuthentication no" in result["diff"]
+    after = ssh.preview[0].transform(before)
+    assert after == "PasswordAuthentication no\nUsePAM yes\n"
+    assert ssh.preview[0].transform(after) == after
+    unchanged = preview_remediation(ssh, {"/etc/ssh/sshd_config": after})
+    assert unchanged["changed"] is False
+    assert unchanged["diff"] == ""
+    # Missing final newline still appends cleanly when no directive matches.
+    appended = ssh.preview[0].transform("UsePAM yes")
+    assert appended == "UsePAM yes\nPasswordAuthentication no\n"
+
+    root = next(entry for entry in REMEDIATIONS if entry.id == "ssh-root-login")
+    root_result = preview_remediation(root, {"/etc/ssh/sshd_config": "UsePAM yes\n"})
+    assert "+PermitRootLogin prohibit-password" in root_result["diff"]
+
+
+def test_preview_remediation_covers_profile_sysctl_and_new_files():
+    """Appends are guarded, overwrites diff old content, and new files show."""
+    catalog = {entry.id: entry for entry in REMEDIATIONS}
+    profile = catalog["shell-timeout"]
+    profile_before = "export PATH=/usr/bin"
+    result = preview_remediation(profile, {"/etc/profile": profile_before})
+    assert "+TMOUT=900; export TMOUT" in result["diff"]
+    assert "+HISTSIZE=5000; HISTFILESIZE=10000; export HISTSIZE HISTFILESIZE" in (
+        result["diff"]
+    )
+    after = profile.preview[0].transform(profile_before)
+    assert after.startswith("export PATH=/usr/bin\nTMOUT=900")
+    assert profile.preview[0].transform(after) == after
+    assert preview_remediation(profile, {"/etc/profile": after})["changed"] is False
+
+    sysctl = catalog["kernel-sysctl"]
+    sysctl_result = preview_remediation(
+        sysctl, {"/etc/sysctl.d/99-auditless.conf": "old=1\n"}
+    )
+    assert "-old=1" in sysctl_result["diff"]
+    assert "+net.ipv4.conf.all.rp_filter=1" in sysctl_result["diff"]
+    after_sysctl = sysctl.preview[0].transform("old=1\n")
+    assert sysctl.preview[0].transform(after_sysctl) == after_sysctl
+
+    usb = catalog["usb-storage"]
+    missing = preview_remediation(usb, {})
+    assert missing["files"][0]["exists"] is False
+    assert "--- a/etc/modprobe.d/disable-usb-storage.conf" in missing["diff"]
+    assert "+install usb-storage /bin/true" in missing["diff"]
+
+    plain = Remediation(
+        id="plain",
+        title="Plain",
+        risk="safe",
+        description="d",
+        preconditions="p",
+        script=["true"],
+    )
+    assert preview_remediation(plain, {}) == {
+        "remediation_id": "plain",
+        "dry_run": True,
+        "changed": False,
+        "files": [],
+        "diff": "",
+    }
+
+
+def test_preview_endpoint_fetches_readonly_and_returns_diff(client, monkeypatch):
+    """The preview route fetches files read-only and never runs fix commands."""
+    import auditless.dashboard as dash
+
+    report = _report(("SSH-7408", "PasswordAuthentication", "warn"))
+    stored_id = "remediation-preview-r1"
+    dash.get_store().save_report(
+        stored_id, "h", "u", "done", report, None, None, 1.0, 2.0
+    )
+    proposal = client.propose_remediations(stored_id)[0]
+    assert proposal["preview_files"] == ["/etc/ssh/sshd_config"]
+    host = client.create_host("preview-target", "10.9.9.10", "root", auth="password")
+    commands = []
+    config = "#PasswordAuthentication yes\nUsePAM yes\n"
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_run(ssh, command, password="", **kwargs):
+        assert kwargs.get("use_cache") is False
+        assert password == SENTINEL
+        commands.append(command)
+        return 0, config, ""
+
+    monkeypatch.setattr("auditless.ssh_client.SSHSession", FakeSession)
+    monkeypatch.setattr("auditless.checks._run", fake_run)
+    result = client.preview_remediation(
+        proposal["proposal_id"], host["id"], password=SENTINEL
+    )
+    assert commands == [preview_fetch_command("/etc/ssh/sshd_config")]
+    assert result["proposal_id"] == proposal["proposal_id"]
+    assert result["host_id"] == host["id"]
+    assert result["dry_run"] is True
+    assert result["changed"] is True
+    assert "-#PasswordAuthentication yes" in result["diff"]
+    assert "+PasswordAuthentication no" in result["diff"]
+    assert not any(command in proposal["script"] for command in commands)
+    events = [row["action"] for row in dash.get_store().list_audit(limit=50)]
+    assert "remediation.apply" not in events
+
+
+def test_preview_endpoint_missing_file_and_error_paths(client, monkeypatch):
+    """Absent files preview as new files; fetch/validation failures are clear."""
+    from auditless import dashboard as dash
+    from auditless.client import ApiError
+
+    report = _report(("USB-1000", "USB storage", "warn"))
+    stored_id = "remediation-preview-r2"
+    dash.get_store().save_report(
+        stored_id, "h", "u", "done", report, None, None, 1.0, 2.0
+    )
+    proposal = client.propose_remediations(stored_id)[0]
+    host = client.create_host("preview-target-2", "10.9.9.11", "root", auth="password")
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr("auditless.ssh_client.SSHSession", FakeSession)
+    monkeypatch.setattr(
+        "auditless.checks._run", lambda *args, **kwargs: (3, "", "missing")
+    )
+    result = client.preview_remediation(
+        proposal["proposal_id"], host["id"], password=SENTINEL
+    )
+    assert result["files"][0]["exists"] is False
+    assert "+install usb-storage /bin/true" in result["diff"]
+
+    with pytest.raises(ApiError) as exc_info:
+        client.preview_remediation("missing", host["id"], password=SENTINEL)
+    assert exc_info.value.status == 404
+    dash._proposals["preview-unknown-entry"] = {"remediation_id": "not-a-fix"}
+    try:
+        with pytest.raises(ApiError) as exc_info:
+            client.preview_remediation("preview-unknown-entry", host["id"])
+        assert exc_info.value.status == 404
+        assert "unknown remediation" in exc_info.value.body
+    finally:
+        dash._proposals.pop("preview-unknown-entry", None)
+    with pytest.raises(ApiError) as exc_info:
+        client.preview_remediation(proposal["proposal_id"], "missing")
+    assert exc_info.value.status == 404
+    with pytest.raises(ApiError) as exc_info:
+        client.preview_remediation(proposal["proposal_id"], host["id"])
+    assert exc_info.value.status == 400
+
+    monkeypatch.setattr(
+        "auditless.checks._run", lambda *args, **kwargs: (1, "", "permission denied")
+    )
+    with pytest.raises(ApiError) as exc_info:
+        client.preview_remediation(
+            proposal["proposal_id"], host["id"], password=SENTINEL
+        )
+    assert exc_info.value.status == 502
+    assert "preview fetch failed" in exc_info.value.body
+
+    class BrokenSession:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            raise RuntimeError("ssh unavailable")
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr("auditless.ssh_client.SSHSession", BrokenSession)
+    with pytest.raises(ApiError) as exc_info:
+        client.preview_remediation(
+            proposal["proposal_id"], host["id"], password=SENTINEL
+        )
+    assert exc_info.value.status == 502
+    assert "ssh unavailable" in exc_info.value.body
