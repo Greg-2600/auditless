@@ -601,8 +601,10 @@ any fix command runs,
 read-only preflight probes check free disk space (50 MB minimum) and,
 for service fixes, that `sshd` exists and its current config passes
 `sshd -t`; a failed probe returns `409` and leaves the host untouched.
-Operators add fixes by appending a `Remediation` entry (see
-`docs/REMEDIATION_AUTHORING.md`).
+Every shipped fix script is also executed twice against a sandboxed
+temporary root in the offline suite, so re-applying it is proven to be a
+no-op per remediation. Operators add fixes by appending a `Remediation`
+entry (see `docs/REMEDIATION_AUTHORING.md`).
 
 The dashboard **Remediation metrics** card and
 `GET /api/remediation/metrics` aggregate the latest 1000 audit records:
