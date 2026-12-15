@@ -1902,7 +1902,8 @@ async function proposeFixes(id){
  window._props=Object.fromEntries(ps.map(p=>[p.proposal_id,p]));
  document.getElementById("diff").innerHTML="<h3>Proposed fixes (dry-run — nothing executed)</h3>"+
   ps.map(p=>`<div class="card"><b>${esc(p.title)}</b> `+
-   `<span class="chip">${p.risk}</span> <span class="chip">${esc(p.test_id)} ${esc(p.item)}</span>`+
+   (p.risk_badges||[p.risk]).map(b=>`<span class="chip">${esc(b)}</span>`).join(" ")+
+   ` <span class="chip">${esc(p.test_id)} ${esc(p.item)}</span>`+
    (p.requires_confirmation?`<span class="chip">typed confirmation</span>`:"")+
    `<p class="hist">${esc(p.description)}<br>Preconditions: ${esc(p.preconditions)}</p>`+
    `<pre>${esc(p.script.join("\\n"))}</pre>`+
@@ -3552,6 +3553,8 @@ def api_remediation_catalog() -> list[dict]:
             "id": r.id,
             "title": r.title,
             "risk": r.risk,
+            "risk_badges": r.badges,
+            "approval_policy": r.approval_policy,
             "description": r.description,
             "preconditions": r.preconditions,
             "services": list(r.services),

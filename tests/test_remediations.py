@@ -7,9 +7,11 @@ import pytest
 
 from auditless.client import ApiError
 from auditless.remediations import (
+    APPROVAL_POLICIES,
     PREFLIGHT_DISK,
     PREFLIGHT_SSHD_SYNTAX,
     REMEDIATIONS,
+    RISK_BADGES,
     Remediation,
     dangerous_commands,
     propose_for_report,
@@ -41,6 +43,62 @@ def test_catalog_has_five_safe_starting_fixes():
     assert {r.risk for r in REMEDIATIONS} <= {"safe", "service"}
     assert all(r.script and r.preconditions for r in REMEDIATIONS)
     assert all(r.id and r.title for r in REMEDIATIONS)
+
+
+def _badge_fix(risk: str, *, risk_badges: list[str] | None = None) -> Remediation:
+    return Remediation(
+        id="badge-test",
+        title="Badge test fix",
+        risk=risk,
+        risk_badges=list(risk_badges or []),
+        description="Exercises the risk-badge approval policy.",
+        preconditions="None.",
+        test_ids=["USB-1000"],
+        match_item="USB storage",
+        script=["sudo -S true"],
+    )
+
+
+def test_risk_badge_taxonomy_and_approval_policies():
+    """Each badge has a policy; higher-risk badges escalate approvals."""
+    assert RISK_BADGES == (
+        "safe",
+        "service",
+        "reboot",
+        "data-loss-risk",
+        "irreversible",
+    )
+    assert set(APPROVAL_POLICIES) == set(RISK_BADGES)
+    for badge in ("safe", "service"):
+        fix = _badge_fix(badge)
+        assert fix.badges == [badge]
+        assert fix.requires_confirmation is False
+        assert fix.approval_policy["approval"] == "operator"
+        assert fix.approval_policy["config_export"] is True
+    for badge in ("reboot", "data-loss-risk", "irreversible"):
+        fix = _badge_fix(badge)
+        assert fix.badges == [badge]
+        assert fix.requires_confirmation is True
+        assert fix.approval_policy["approval"] == "typed-confirmation"
+        assert fix.approval_policy["escalations"] == [badge]
+        assert fix.approval_policy["config_export"] is False
+
+
+def test_secondary_risk_badges_escalate_and_deduplicate():
+    """A secondary badge is enough to escalate and is reported only once."""
+    fix = _badge_fix("service", risk_badges=["reboot", "service"])
+    assert fix.badges == ["service", "reboot"]
+    assert fix.requires_confirmation is True
+    assert fix.approval_policy["escalations"] == ["reboot"]
+    assert fix.approval_policy["config_export"] is False
+
+
+def test_invalid_risk_badges_are_rejected():
+    """Typos cannot silently fall back to a weaker approval policy."""
+    with pytest.raises(ValueError, match="unknown risk badge"):
+        _badge_fix("safe", risk_badges=["reboot-ish"])
+    with pytest.raises(ValueError, match="unknown risk badge"):
+        _badge_fix("routine")
 
 
 def test_catalog_declares_read_only_preflight_checks():
@@ -248,6 +306,44 @@ def test_apply_rejects_unconfirmed_dangerous_proposal(client):
         dash._proposals.pop(proposal_id, None)
 
 
+def test_propose_exposes_badges_and_approval_policy(monkeypatch):
+    """Proposals carry the effective badges and approval policy metadata."""
+    entry = _badge_fix("reboot", risk_badges=["service"])
+    monkeypatch.setattr("auditless.remediations.REMEDIATIONS", [entry])
+    proposals = propose_for_report(_report(("USB-1000", "USB storage", "warn")))
+    assert len(proposals) == 1
+    proposal = proposals[0]
+    assert proposal["risk"] == "reboot"
+    assert proposal["risk_badges"] == ["reboot", "service"]
+    assert proposal["approval_policy"]["approval"] == "typed-confirmation"
+    assert proposal["approval_policy"]["config_export"] is False
+    assert proposal["requires_confirmation"] is True
+    assert proposal["dangerous_patterns"] == []
+
+
+def test_apply_rejects_unconfirmed_high_risk_badge_proposal(client, monkeypatch):
+    """A high-risk badge requires the exact id even without a dangerous line."""
+    from auditless import dashboard as dash
+
+    monkeypatch.setattr("auditless.remediations.REMEDIATIONS", [_badge_fix("reboot")])
+    report = _report(("USB-1000", "USB storage", "warn"))
+    stored_id = "remediation-reboot-r1"
+    dash.get_store().save_report(
+        stored_id, "h", "u", "done", report, None, None, 1.0, 2.0
+    )
+    proposal = client.propose_remediations(stored_id)[0]
+    assert proposal["requires_confirmation"] is True
+    with pytest.raises(ApiError) as exc_info:
+        client.apply_remediation(proposal["proposal_id"], "missing")
+    assert exc_info.value.status == 400
+    assert "requires typed confirmation: badge-test" in exc_info.value.body
+    with pytest.raises(ApiError) as exc_info:
+        client.apply_remediation(
+            proposal["proposal_id"], "missing", confirmation="badge-test"
+        )
+    assert exc_info.value.status == 404
+
+
 def test_propose_skips_passing_checks():
     proposals = propose_for_report(
         _report(
@@ -278,6 +374,8 @@ def test_catalog_endpoint_lists_scripts(client):
     by_id = {c["id"]: c for c in catalog}
     assert "sshd -t" in " ".join(by_id["ssh-password-auth"]["script"])
     assert by_id["ssh-password-auth"]["services"] == ["sshd", "ssh"]
+    assert by_id["ssh-password-auth"]["risk_badges"] == ["service"]
+    assert by_id["ssh-password-auth"]["approval_policy"]["approval"] == "operator"
     assert PREFLIGHT_SSHD_SYNTAX in by_id["ssh-password-auth"]["preflight"]
     assert PREFLIGHT_DISK in by_id["usb-storage"]["preflight"]
 
@@ -549,6 +647,7 @@ def test_remediation_metrics_endpoint_and_ui(client):
     assert 'id="remmetrics"' in html
     assert 'api("/api/remediation/metrics")' in html
     assert "loadRemediationMetrics();" in html
+    assert "(p.risk_badges||[p.risk])" in html
     assert (
         "propose a fix from a saved report to start tracking MTTR and success rate"
         in html

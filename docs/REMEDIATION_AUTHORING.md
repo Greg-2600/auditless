@@ -28,6 +28,13 @@ every apply is followed by an automatic verification rescan.
 5. **Honest risk.** `safe` = file writes with no service impact.
    `service` = touches a running service; spell out preconditions (e.g.
    "key auth already works") because a bad sshd reload locks people out.
+   The expanded taxonomy adds `reboot` (needs a host restart),
+   `data-loss-risk` (can overwrite or destroy data) and `irreversible`
+   (cannot be restored from a backup). An entry may also carry secondary
+   `risk_badges`, for example a `service` fix that also requires
+   `reboot`. Per-badge `APPROVAL_POLICIES` escalate `reboot`,
+   `data-loss-risk` and `irreversible` to typed confirmation and refuse
+   non-interactive Ansible/Puppet/Chef exports; the shell export prompts.
 6. **Verifiable.** The fix must flip its check on rescan in the
    containerized e2e range (`tests/test_e2e.py`). If it cannot flip
    there (needs reboot, bare metal, absent tooling), say so in the
@@ -49,7 +56,8 @@ adding a narrowly scoped fix over widening the blocklist.
 Remediation(
     id="ssh-password-auth",          # stable slug for API/UI/tests
     title="Disable SSH password authentication",
-    risk="service",                  # safe | service
+    risk="service",                  # one of RISK_BADGES
+    risk_badges=[],                  # optional secondary badges
     description="What it changes and how verification looks.",
     preconditions="Key-based auth already works for one account.",
     idempotence="cp -n keeps the first backup; grep -q guards the append.",

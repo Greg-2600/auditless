@@ -580,8 +580,14 @@ curl -X POST http://127.0.0.1:8080/api/remediations/<proposal>/apply \
 ```
 
 The UI "fix" link on any saved report shows proposals with risk badges
-(`safe` = file writes; `service` = touches sshd + reload) and an
-Approve & apply button with live results. Before any fix command runs,
+and an Approve & apply button with live results. The badge taxonomy is
+`safe` (file writes), `service` (reloads a service), `reboot`,
+`data-loss-risk` and `irreversible`; an entry may carry secondary
+`risk_badges`. Per-badge approval policy keeps `safe`/`service` on
+operator approval, while `reboot`, `data-loss-risk` and `irreversible`
+escalate to typed confirmation and are refused by non-interactive
+Ansible/Puppet/Chef exports (the shell export prompts instead). Before
+any fix command runs,
 read-only preflight probes check free disk space (50 MB minimum) and,
 for service fixes, that `sshd` exists and its current config passes
 `sshd -t`; a failed probe returns `409` and leaves the host untouched.

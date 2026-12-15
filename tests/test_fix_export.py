@@ -127,6 +127,15 @@ def test_fix_catalog_is_sorted_and_metadata_only() -> None:
     assert ssh["idempotence"]
     assert ssh["description"]
     assert ssh["requires_confirmation"] is False
+    assert ssh["risk_badges"] == ["service"]
+    assert ssh["approval_policy"] == {
+        "approval": "operator",
+        "badges": ["service"],
+        "escalations": [],
+        "dangerous_patterns": [],
+        "requires_confirmation": False,
+        "config_export": True,
+    }
     for item in payload:
         assert "script" not in item
         assert "preflight" not in item
@@ -191,6 +200,57 @@ def _dangerous_entry() -> Remediation:
         match_item="Dangerous",
         script=["sudo rm -rf /var/tmp/auditless-test"],
     )
+
+
+def _high_risk_entry(risk: str = "reboot") -> Remediation:
+    return Remediation(
+        id="high-risk-test",
+        title="High-risk badge test",
+        risk=risk,
+        description="Exercises the expanded risk-badge policy.",
+        preconditions="None.",
+        test_ids=["TEST-0001"],
+        match_item="High risk",
+        script=["sudo -S true"],
+    )
+
+
+def test_shell_export_prompts_for_high_risk_badge() -> None:
+    """A reboot/data-loss/irreversible badge prompts even with safe lines."""
+    for risk in ("reboot", "data-loss-risk", "irreversible"):
+        text = render_shell_export([_high_risk_entry(risk)])
+        assert f"# risk badges: {risk}" in text
+        assert "# approval: typed-confirmation" in text
+        assert f"# DANGER: risk badge {risk}; typed confirmation required" in text
+        assert "read -r _auditless_confirm" in text
+        assert text.index("read -r") < text.index("sudo -S true")
+
+
+def test_shell_export_combines_dangerous_lines_and_badge_escalation() -> None:
+    """Both dangerous patterns and risky badges are called out plus confirmed."""
+    entry = Remediation(
+        id="danger-reboot",
+        title="Dangerous reboot fix",
+        risk="service",
+        risk_badges=["reboot"],
+        description="Combines script hazards with a secondary badge.",
+        preconditions="None.",
+        script=["sudo rm -rf /var/tmp/auditless-test"],
+    )
+    text = render_shell_export([entry])
+    assert "# DANGER: recursive delete; typed confirmation required" in text
+    assert "# DANGER: risk badge reboot; typed confirmation required" in text
+    assert text.count("read -r _auditless_confirm") == 1
+
+
+@pytest.mark.parametrize(
+    "renderer",
+    [render_ansible_export, render_puppet_export, render_chef_export],
+)
+def test_config_exports_refuse_high_risk_badges(renderer) -> None:
+    """Non-interactive exports refuse escalated badges without dangerous lines."""
+    with pytest.raises(ValueError, match="requires interactive confirmation"):
+        renderer([_high_risk_entry("data-loss-risk")])
 
 
 def test_dangerous_commands_match_blocklist() -> None:

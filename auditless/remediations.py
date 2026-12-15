@@ -6,10 +6,21 @@ exclusively through the approve step (API/UI): read-only preflight probes
 run first, then the fix line by line over the target SSH session, followed
 by an automatic verification rescan.
 
-Risk levels:
-    safe     file writes with no service impact (verified by rescan).
-    service  touches a running service config (sshd reload); preconditions
-             in the entry must hold before approving.
+Risk badges:
+    safe             file writes with no service impact (verified by rescan).
+    service          touches a running service config (sshd reload).
+    reboot           requires (or schedules) a host reboot to take effect.
+    data-loss-risk   can destroy or overwrite data if preconditions are wrong.
+    irreversible     cannot be undone by re-running or restoring a backup.
+
+An entry has a primary ``risk`` badge and may add secondary ``risk_badges``
+(such as a ``service`` fix that also needs a ``reboot``). The per-badge
+approval policy in :data:`APPROVAL_POLICIES` decides whether approval needs
+typed confirmation and whether config-management exports may carry the fix.
+Safe and service fixes use explicit operator approval. The reboot,
+data-loss-risk and irreversible badges escalate to typed confirmation and are
+refused by non-interactive Ansible/Puppet/Chef exports (the shell export
+prompts instead).
 
 Guardrails: scripts are scanned against a blocklist of destructive
 operations (recursive deletes, raw device writes, firewall flushes, and
@@ -63,6 +74,48 @@ DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+#: Risk badges carried by remediation entries (primary ``risk`` plus any
+#: secondary ``risk_badges``).
+RISK_BADGES: tuple[str, ...] = (
+    "safe",
+    "service",
+    "reboot",
+    "data-loss-risk",
+    "irreversible",
+)
+
+#: Per-badge approval policy. Every fix still needs an explicit operator
+#: approval; higher-risk badges escalate to typing the exact remediation id
+#: and cannot be exported to non-interactive configuration management.
+APPROVAL_POLICIES: dict[str, dict[str, Any]] = {
+    "safe": {
+        "approval": "operator",
+        "requires_confirmation": False,
+        "config_export": True,
+    },
+    "service": {
+        "approval": "operator",
+        "requires_confirmation": False,
+        "config_export": True,
+    },
+    "reboot": {
+        "approval": "typed-confirmation",
+        "requires_confirmation": True,
+        "config_export": False,
+    },
+    "data-loss-risk": {
+        "approval": "typed-confirmation",
+        "requires_confirmation": True,
+        "config_export": False,
+    },
+    "irreversible": {
+        "approval": "typed-confirmation",
+        "requires_confirmation": True,
+        "config_export": False,
+    },
+}
+
+
 # Pre-flight probes run before any approved fix. A non-zero exit aborts the
 # apply without touching the host, so a full disk or a broken sshd config is
 # reported instead of making the target worse. Keep these read-only.
@@ -94,7 +147,7 @@ class Remediation:
 
     id: str
     title: str
-    risk: str  # safe | service
+    risk: str  # one of RISK_BADGES
     description: str
     preconditions: str
     idempotence: str = ""  # how a re-apply stays a no-op
@@ -103,6 +156,21 @@ class Remediation:
     match_item: str = ""  # case-insensitive substring of the check item
     script: list[str] = field(default_factory=list)
     preflight: list[str] = field(default_factory=list)  # read-only go/no-go probes
+    risk_badges: list[str] = field(default_factory=list)  # extra badges
+
+    def __post_init__(self) -> None:
+        unknown = [badge for badge in self.badges if badge not in RISK_BADGES]
+        if unknown:
+            raise ValueError(
+                f"unknown risk badge(s): {', '.join(unknown)}; "
+                f"expected one of {', '.join(RISK_BADGES)}"
+            )
+
+    @property
+    def badges(self) -> list[str]:
+        """Primary risk plus any secondary badges, deduplicated and ordered."""
+        ordered = [self.risk, *self.risk_badges]
+        return [badge for badge in dict.fromkeys(ordered) if badge]
 
     def matches(self, test_id: str, item: str) -> bool:
         """Whether this remediation addresses the given finding."""
@@ -118,9 +186,37 @@ class Remediation:
         return dangerous_commands(self.script)
 
     @property
+    def approval_policy(self) -> dict[str, Any]:
+        """Effective per-badge approval policy for this fix.
+
+        The most restrictive badge wins: any badge that requires typed
+        confirmation, or any dangerous script pattern, escalates the fix.
+        Config-management export is allowed only when every badge permits it
+        and the script matches no dangerous pattern.
+        """
+        policies = [APPROVAL_POLICIES[badge] for badge in self.badges]
+        escalations = [
+            badge
+            for badge in self.badges
+            if APPROVAL_POLICIES[badge]["requires_confirmation"]
+        ]
+        hazards = self.dangerous_patterns
+        requires_confirmation = bool(escalations or hazards)
+        return {
+            "approval": ("typed-confirmation" if requires_confirmation else "operator"),
+            "badges": self.badges,
+            "escalations": escalations,
+            "dangerous_patterns": hazards,
+            "requires_confirmation": requires_confirmation,
+            "config_export": (
+                all(policy["config_export"] for policy in policies) and not hazards
+            ),
+        }
+
+    @property
     def requires_confirmation(self) -> bool:
-        """Dangerous fixes require the approver to type the exact id."""
-        return bool(self.dangerous_patterns)
+        """Dangerous or high-risk fixes require typing the exact id."""
+        return bool(self.approval_policy["requires_confirmation"])
 
 
 REMEDIATIONS: list[Remediation] = [
@@ -265,6 +361,8 @@ def fix_catalog_as_dicts(
             "id": entry.id,
             "title": entry.title,
             "risk": entry.risk,
+            "risk_badges": entry.badges,
+            "approval_policy": entry.approval_policy,
             "description": entry.description,
             "preconditions": entry.preconditions,
             "idempotence": entry.idempotence,
@@ -416,7 +514,7 @@ def render_fix_catalog_text(entries: Iterable[Remediation] | None = None) -> str
     rows = [
         (
             entry.id,
-            entry.risk,
+            ", ".join(entry.badges),
             ", ".join(entry.services) or "-",
             ", ".join(entry.test_ids) or "-",
             _comment(entry.title),
@@ -470,7 +568,7 @@ def _config_export_entries(
     dangerous = [entry.id for entry in selected if entry.requires_confirmation]
     if dangerous:
         raise ValueError(
-            "dangerous remediation requires interactive confirmation "
+            "high-risk remediation requires interactive confirmation "
             f"({', '.join(dangerous)}); use --format sh"
         )
     return selected
@@ -481,6 +579,8 @@ def _export_metadata_lines(entry: Remediation, prefix: str) -> list[str]:
     return [
         f"{prefix} --- {entry.id}: {_comment(entry.title)} ---",
         f"{prefix} risk: {entry.risk}",
+        f"{prefix} risk badges: {', '.join(entry.badges) or 'none'}",
+        f"{prefix} approval: {entry.approval_policy['approval']}",
         f"{prefix} test IDs: {', '.join(entry.test_ids) or 'none'}",
         f"{prefix} preconditions: {_comment(entry.preconditions)}",
         f"{prefix} services: {', '.join(entry.services) or 'none'}",
@@ -640,14 +740,31 @@ def render_shell_export(entries: Iterable[Remediation] | None = None) -> str:
         "",
     ]
     for entry in selected:
+        policy = entry.approval_policy
         lines.append(f"# --- {entry.id}: {_comment(entry.title)} ---")
         lines.append(f"# risk: {entry.risk}")
+        lines.append(f"# risk badges: {', '.join(entry.badges) or 'none'}")
+        lines.append(f"# approval: {policy['approval']}")
         lines.append(f"# test IDs: {', '.join(entry.test_ids) or 'none'}")
         lines.append(f"# preconditions: {_comment(entry.preconditions)}")
         hazards = entry.dangerous_patterns
-        if hazards:
-            lines.append(f"# DANGER: {', '.join(hazards)}; typed confirmation required")
-            prompt = f"Type {entry.id} to run this dangerous fix: "
+        escalations = list(policy["escalations"])
+        if entry.requires_confirmation:
+            if hazards:
+                lines.append(
+                    f"# DANGER: {', '.join(hazards)}; typed confirmation required"
+                )
+                if escalations:
+                    lines.append(
+                        f"# DANGER: risk badge {', '.join(escalations)}; "
+                        "typed confirmation required"
+                    )
+            else:
+                lines.append(
+                    f"# DANGER: risk badge {', '.join(escalations)}; "
+                    "typed confirmation required"
+                )
+            prompt = f"Type {entry.id} to run this high-risk fix: "
             lines.append(f"printf '%s' {shlex.quote(prompt)}")
             lines.append("read -r _auditless_confirm")
             lines.append(
@@ -682,6 +799,8 @@ def propose_for_report(report: dict) -> list[dict]:
                         "remediation_id": entry.id,
                         "title": entry.title,
                         "risk": entry.risk,
+                        "risk_badges": entry.badges,
+                        "approval_policy": entry.approval_policy,
                         "description": entry.description,
                         "preconditions": entry.preconditions,
                         "services": list(entry.services),
@@ -691,7 +810,7 @@ def propose_for_report(report: dict) -> list[dict]:
                         "script": list(entry.script),
                         "preflight": list(entry.preflight),
                         "dangerous_patterns": hazards,
-                        "requires_confirmation": bool(hazards),
+                        "requires_confirmation": entry.requires_confirmation,
                     }
                 )
     return proposals
