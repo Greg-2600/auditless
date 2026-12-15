@@ -588,6 +588,15 @@ for service fixes, that `sshd` exists and its current config passes
 Operators add fixes by appending a `Remediation` entry (see
 `docs/REMEDIATION_AUTHORING.md`).
 
+The dashboard **Remediation metrics** card and
+`GET /api/remediation/metrics` aggregate the latest 1000 audit records:
+proposals, approvals, applies, preflight failures, verification scans
+completed or failed, pending verifications, per-fix success rate
+(successful verification scans / terminal verification scans), and MTTR
+(mean seconds from `remediation.apply` to a successful verification
+scan). Metrics are grouped by remediation id with their mapped test IDs
+and all catalog fixes are listed even at zero activity.
+
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
 

@@ -13,6 +13,7 @@ from auditless.remediations import (
     Remediation,
     dangerous_commands,
     propose_for_report,
+    remediation_metrics,
 )
 
 SENTINEL = "apply-pw-SENTINEL"
@@ -420,6 +421,138 @@ def test_apply_aborts_when_preflight_fails(client, monkeypatch):
     ]
     assert ("remediation.preflight_failed", proposal["proposal_id"]) in events
     assert ("remediation.verify", proposal["proposal_id"]) not in events
+
+
+def test_remediation_metrics_tracks_mttr_and_success_rate(tmp_path, monkeypatch):
+    """Audit records aggregate MTTR, success rate, pending and preflight fails."""
+    from auditless.store import Store
+
+    store = Store(tmp_path / "data")
+    ticks = iter(
+        [
+            100.0,
+            101.0,
+            110.0,
+            111.0,
+            130.0,
+            200.0,
+            205.0,
+            206.0,
+            220.0,
+            300.0,
+            305.0,
+            400.0,
+            410.0,
+            411.0,
+        ]
+    )
+    monkeypatch.setattr("auditless.store.time.time", lambda: next(ticks))
+    events = [
+        ("remediation.propose", "remediation", "p1", "ssh-password-auth"),
+        ("remediation.approve", "remediation", "p1", "ssh-password-auth"),
+        ("remediation.apply", "remediation", "p1", "ssh-password-auth"),
+        ("remediation.verify", "remediation", "p1", "job1"),
+        ("scan.completed", "scan", "job1", "index=90"),
+        ("remediation.propose", "remediation", "p2", "ssh-password-auth"),
+        ("remediation.apply", "remediation", "p2", "ssh-password-auth"),
+        ("remediation.verify", "remediation", "p2", "job2"),
+        ("scan.failed", "scan", "job2", "boom"),
+        ("remediation.propose", "remediation", "p3", "usb-storage"),
+        ("remediation.preflight_failed", "remediation", "p3", "usb-storage"),
+        ("remediation.propose", "remediation", "p4", "usb-storage"),
+        ("remediation.apply", "remediation", "p4", "usb-storage"),
+        ("remediation.verify", "remediation", "p4", "job3"),
+    ]
+    for action, target_type, target_id, detail in events:
+        store.audit("operator", action, target_type, target_id, detail)
+
+    metrics = remediation_metrics(store)
+    rows = {row["remediation_id"]: row for row in metrics["by_remediation"]}
+    ssh = rows["ssh-password-auth"]
+    assert ssh["test_ids"] == ["SSH-7408"]
+    assert ssh["proposed"] == 2
+    assert ssh["approved"] == 1
+    assert ssh["applied"] == 2
+    assert ssh["verification_succeeded"] == 1
+    assert ssh["verification_failed"] == 1
+    assert ssh["verification_pending"] == 0
+    assert ssh["success_rate"] == 50.0
+    assert ssh["mttr_seconds"] == 20.0  # successful apply 110 -> scan 130
+
+    usb = rows["usb-storage"]
+    assert usb["proposed"] == 2
+    assert usb["applied"] == 1
+    assert usb["preflight_failed"] == 1
+    assert usb["verification_pending"] == 1
+    assert usb["success_rate"] is None
+    assert usb["mttr_seconds"] is None
+
+    assert metrics["audit_records"] == len(events)
+    assert metrics["totals"]["proposed"] == 4
+    assert metrics["totals"]["applied"] == 3
+    assert metrics["totals"]["preflight_failed"] == 1
+    assert metrics["totals"]["verification_succeeded"] == 1
+    assert metrics["totals"]["verification_failed"] == 1
+    assert metrics["totals"]["verification_pending"] == 1
+    assert metrics["totals"]["success_rate"] == 50.0
+    assert metrics["totals"]["mttr_seconds"] == 20.0
+    # Catalog entries with no activity are still listed with zero counts.
+    assert rows["kernel-sysctl"]["proposed"] == 0
+    assert rows["kernel-sysctl"]["success_rate"] is None
+
+
+def test_remediation_metrics_handles_orphans_and_blank_details(tmp_path):
+    """Orphan verification records map to unknown; blank details are ignored."""
+    from auditless.store import Store
+
+    store = Store(tmp_path / "data")
+    store.audit("operator", "remediation.propose", "remediation", "p0", "")
+    store.audit("operator", "remediation.verify", "remediation", "orphan", "jobx")
+    store.audit("scheduler", "scan.completed", "scan", "jobx", "index=10")
+
+    metrics = remediation_metrics(store)
+    rows = {row["remediation_id"]: row for row in metrics["by_remediation"]}
+    assert metrics["audit_records"] == 3
+    assert rows["unknown"]["title"] == "unknown"
+    assert rows["unknown"]["test_ids"] == []
+    assert rows["unknown"]["verification_succeeded"] == 1
+    assert rows["ssh-password-auth"]["proposed"] == 0
+    assert metrics["totals"]["proposed"] == 0
+    assert metrics["totals"]["success_rate"] == 100.0
+    assert metrics["totals"]["mttr_seconds"] is None
+
+
+def test_remediation_metrics_endpoint_and_ui(client):
+    """The metrics endpoint and dashboard card expose remediation outcomes."""
+    import urllib.request
+
+    from auditless import dashboard
+
+    store = dashboard.get_store()
+    for action, target_type, target_id, detail in (
+        ("remediation.propose", "remediation", "p1", "usb-storage"),
+        ("remediation.apply", "remediation", "p1", "usb-storage"),
+        ("remediation.verify", "remediation", "p1", "job1"),
+        ("scan.completed", "scan", "job1", "index=90"),
+    ):
+        store.audit("operator", action, target_type, target_id, detail)
+
+    metrics = client.remediation_metrics()
+    rows = {row["remediation_id"]: row for row in metrics["by_remediation"]}
+    assert rows["usb-storage"]["applied"] == 1
+    assert rows["usb-storage"]["verification_succeeded"] == 1
+    assert rows["usb-storage"]["success_rate"] == 100.0
+    assert metrics["totals"]["success_rate"] == 100.0
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert 'id="remmetrics"' in html
+    assert 'api("/api/remediation/metrics")' in html
+    assert "loadRemediationMetrics();" in html
+    assert (
+        "propose a fix from a saved report to start tracking MTTR and success rate"
+        in html
+    )
 
 
 def test_apply_needs_credential_for_password_host(client):

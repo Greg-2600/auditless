@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Remediation metrics on the fleet dashboard and
+  `GET /api/remediation/metrics`: aggregates proposals, applies,
+  preflight failures, verification outcomes, per-fix success rate and
+  MTTR from the audit trail, with an ApiClient method and offline tests
+  (roadmap 102).
 - PCI-DSS v4.0 compliance overlay expanded to all twelve requirement
   sections and 94 mapped test IDs, with a `coverage_statement` in the
   controls API and dashboard coverage card naming the explicit manual

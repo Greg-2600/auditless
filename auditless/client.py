@@ -544,6 +544,11 @@ class ApiClient:
         result: list[dict[str, Any]] = self._request("GET", "/api/remediations")
         return result
 
+    def remediation_metrics(self) -> dict[str, Any]:
+        """Remediation MTTR and success rate (GET /api/remediation/metrics)."""
+        result: dict[str, Any] = self._request("GET", "/api/remediation/metrics")
+        return result
+
     def propose_remediations(self, report_id: str) -> list[dict[str, Any]]:
         """Dry-run fix proposals for a report (POST .../remediations)."""
         result: list[dict[str, Any]] = self._request(
