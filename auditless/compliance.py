@@ -179,6 +179,8 @@ class Framework:
     deprecated: bool = False
     #: Framework id (or ``id@version`` ref) that replaces this benchmark.
     superseded_by: str | None = None
+    #: Optional human-readable statement of automated vs manual coverage.
+    coverage_statement: str = ""
 
     @property
     def ref(self) -> str:
@@ -270,67 +272,174 @@ ALMALINUX9_CONTROL_TITLES = dict(RHEL_CONTROL_TITLES)
 
 PCI_SECTION_NAMES = {
     "1": "Install and Maintain Network Security Controls",
-    "2": "Apply Secure Configurations",
-    "5": "Protect Against Malicious Software",
+    "2": "Apply Secure Configurations to All System Components",
+    "3": "Protect Stored Account Data",
+    "4": "Protect Cardholder Data with Strong Cryptography During Transmission",
+    "5": "Protect All Systems and Networks from Malicious Software",
     "6": "Develop and Maintain Secure Systems and Software",
     "7": "Restrict Access by Business Need to Know",
-    "8": "Identify Users and Authenticate Access",
-    "10": "Log and Monitor All Access",
-    "11": "Test Security Regularly",
+    "8": "Identify Users and Authenticate Access to System Components",
+    "9": "Restrict Physical Access to Cardholder Data",
+    "10": "Log and Monitor All Access to System Components and Cardholder Data",
+    "11": "Test Security of Systems and Networks Regularly",
+    "12": "Support Information Security with Organizational Policies",
 }
 
 PCI_CONTROL_TITLES = {
+    "1.3": "Network access to and from untrusted networks restricted",
     "1.5": "Network security controls (firewall) in place",
     "2.2": "System configuration standards (hardened services)",
+    "4.2": "Strong cryptography for cardholder data in transit (TLS)",
     "5.2": "Anti-malware mechanisms deployed and maintained",
     "6.2": "System software patches kept current",
+    "6.3": "Security vulnerabilities identified and managed",
     "7.2": "Least-privilege access control",
+    "8.2": "User and account lifecycle management",
     "8.3": "Strong authentication (passwords, lockout)",
+    "9.4": "Removable media controls",
     "10.2": "Audit trails for access and actions",
     "10.4": "Time synchronization for logs",
+    "10.5": "Audit log retention",
     "11.5": "Change detection and integrity monitoring",
 }
 
+# Host checks provide direct or partial automated evidence across the
+# technical PCI-DSS 4.0 requirements. Controls that are organizational,
+# physical or at-rest-encryption controls stay explicit gaps below.
 PCI_MAPPING: dict[str, list[tuple[str, str]]] = {
+    # Req 1 — network security controls and segmentation.
     "FIRE-4512": [("1.5", "direct")],
+    "DBS-1008": [("1.3", "partial"), ("8.3", "partial")],
+    "NAME-4016": [("1.3", "partial"), ("2.2", "partial")],
+    "NETW-3030": [("1.3", "partial"), ("2.2", "partial")],
+    "NETW-3032": [("1.3", "partial"), ("11.5", "partial")],
+    "NFS-3000": [("1.3", "partial"), ("2.2", "partial")],
+    "NFS-3005": [("1.3", "partial")],
+    # Req 2 — secure configuration standards.
+    "BOOT-5122": [("2.2", "partial")],
+    "BOOT-5124": [("2.2", "partial")],
+    "CONT-8104": [("2.2", "partial")],
+    "CONT-8107": [("2.2", "partial"), ("7.2", "partial")],
+    "CONT-8108": [("2.2", "partial")],
+    "DBS-1000": [("2.2", "partial")],
+    "DBS-1006": [("2.2", "partial")],
+    "DBS-1804": [("2.2", "partial")],
+    "FS-3010": [("2.2", "partial")],
+    "FS-3011": [("2.2", "partial"), ("7.2", "partial")],
+    "FS-3012": [("2.2", "partial"), ("7.2", "partial")],
+    "FS-3013": [("2.2", "partial"), ("7.2", "partial")],
+    "FS-3015": [("2.2", "partial")],
+    "HRDN-7220": [("2.2", "partial")],
+    "HTTP-6622": [("2.2", "partial"), ("4.2", "partial")],
+    "INSE-8016": [("2.2", "partial")],
+    "KERN-5820": [("2.2", "partial")],
+    "KERN-5822": [("2.2", "partial")],
+    "MACF-6234": [("2.2", "partial"), ("7.2", "partial")],
+    "MAIL-8816": [("2.2", "partial"), ("4.2", "partial")],
+    "PHP-2320": [("2.2", "partial")],
+    "SCHD-7230": [("2.2", "partial")],
+    "SHLL-6202": [("2.2", "partial")],
     "SSH-7408": [("2.2", "partial")],
-    "AUTH-9230": [("8.3", "partial")],
-    "AUTH-9252": [("8.3", "partial")],
-    "AUTH-9350": [("8.3", "partial")],
-    "AUTH-9408": [("8.3", "partial")],
-    "AUTH-9328": [("7.2", "partial")],
-    "AUTH-9341": [("7.2", "partial")],
-    "AUTH-9234": [("7.2", "partial")],
-    "AUTH-9262": [("2.2", "partial")],
-    "TIME-3104": [("10.4", "direct")],
-    "TIME-3105": [("10.4", "partial")],
-    "PKGS-7380": [("6.2", "partial")],
+    "AUTH-9262": [("2.2", "partial"), ("8.3", "partial")],
+    # Req 4 — strong cryptography in transit.
+    "TLS-4500": [("4.2", "partial")],
+    # Req 5 — malicious software protection.
     "MALW-3280": [("5.2", "partial")],
     "MALW-3288": [("5.2", "partial")],
     "MALW-3292": [("5.2", "partial")],
-    "FINT-4350": [("11.5", "partial")],
-    "FINT-4402": [("11.5", "partial")],
-    "FINT-4316": [("11.5", "partial")],
-    "LOGG-2138": [("10.2", "partial")],
-    "LOGG-2154": [("10.2", "partial")],
+    # Req 6 — patching and vulnerability management.
+    "KERN-5830": [("6.2", "partial")],
+    "KRNL-5790": [("6.2", "partial")],
+    "PKGS-7300": [("6.2", "partial")],
+    "PKGS-7301": [("6.2", "partial")],
+    "PKGS-7302": [("6.2", "partial")],
+    "PKGS-7303": [("6.2", "partial")],
+    "PKGS-7345": [("6.2", "partial")],
+    "PKGS-7346": [("6.2", "partial")],
+    "PKGS-7380": [("6.2", "partial")],
+    "PKGS-7381": [("6.2", "partial")],
+    "PKGS-7388": [("6.2", "partial")],
+    "PKGS-7392": [("6.2", "partial")],
+    "PKGS-7398": [("6.2", "partial")],
+    "PKGS-7304": [("6.3", "partial")],
+    # Req 7 — least privilege and access restriction.
+    "AUTH-9234": [("7.2", "partial")],
+    "AUTH-9283": [("7.2", "partial")],
+    "AUTH-9328": [("7.2", "partial")],
+    "AUTH-9341": [("7.2", "partial")],
+    "FILE-6310": [("7.2", "partial"), ("11.5", "partial")],
+    "FILE-6311": [("7.2", "partial")],
+    "FILE-6312": [("7.2", "partial")],
+    "FILE-6362": [("7.2", "partial")],
+    "FILE-7524": [("7.2", "partial"), ("11.5", "partial")],
+    "FILE-7525": [("7.2", "partial"), ("11.5", "partial")],
+    # Req 8 — user identification and authentication.
+    "AUTH-9230": [("8.3", "partial")],
+    "AUTH-9252": [("8.3", "partial")],
+    "AUTH-9340": [("8.2", "partial")],
+    "AUTH-9350": [("8.3", "partial")],
+    "AUTH-9408": [("8.3", "partial")],
+    "DBS-1001": [("8.3", "partial")],
+    "DBS-1002": [("7.2", "partial"), ("8.3", "partial")],
+    "DBS-1003": [("7.2", "partial"), ("8.3", "partial")],
+    "DBS-1004": [("8.3", "partial")],
+    "DBS-1005": [("7.2", "partial"), ("8.3", "partial")],
+    # Req 9 — removable media handled under physical access controls.
+    "USB-1000": [("9.4", "partial")],
+    # Req 10 — logging, time synchronization and retention.
     "ACCT-5000": [("10.2", "partial")],
     "ACCT-5001": [("10.2", "partial")],
     "ACCT-5002": [("10.2", "partial")],
     "ACCT-5003": [("10.2", "partial")],
     "ACCT-5004": [("10.2", "partial")],
     "ACCT-5005": [("10.2", "partial")],
-    "ACCT-5006": [("10.2", "partial")],
-    "ACCT-5007": [("10.2", "partial")],
+    "ACCT-5006": [("10.2", "partial"), ("10.5", "partial")],
+    "ACCT-5007": [("10.2", "partial"), ("10.5", "partial")],
+    "LOGG-2138": [("10.2", "partial")],
+    "LOGG-2154": [("10.2", "partial")],
     "LOGG-2150": [("10.2", "partial")],
+    "PKGS-7305": [("10.2", "partial")],
+    "TIME-3104": [("10.4", "direct")],
+    "TIME-3105": [("10.4", "partial")],
+    # Req 11 — integrity monitoring, anomaly review and change detection.
+    "FILE-6374": [("11.5", "partial")],
+    "FINT-4316": [("11.5", "partial")],
+    "FINT-4350": [("11.5", "partial")],
+    "FINT-4402": [("11.5", "partial")],
+    "FS-3014": [("11.5", "partial")],
+    "KRNL-5788": [("11.5", "partial")],
+    "NETW-3035": [("11.5", "partial")],
+    "NETW-3200": [("11.5", "partial")],
+    "PROC-3602": [("11.5", "partial")],
 }
 
-PCI_UNMAPPED: dict[str, str] = dict(UNMAPPED_REASONS)
+PCI_UNMAPPED: dict[str, str] = {
+    "CPU-1620": "resource health is an operational control, not a PCI-DSS check",
+    "MEM-2914": "resource health is an operational control, not a PCI-DSS check",
+    "PROC-3612": "resource health is an operational control, not a PCI-DSS check",
+    "STOR-6310": "disk capacity is an operational control, not a PCI-DSS check",
+    "TOOL-5002": "security-tool inventory has no direct PCI-DSS automated check",
+    "DBS-1007": "database backup configuration is an operational control",
+}
 PCI_UNMAPPED.update(
     {
         tid: "no PCI-DSS 4.0 requirement maps to this check"
         for tid in TEST_CIS
-        if tid not in PCI_MAPPING
+        if tid not in PCI_MAPPING and tid not in PCI_UNMAPPED
     }
+)
+
+PCI_COVERAGE_STATEMENT = (
+    "Best-effort host evidence for PCI-DSS v4.0: requirements 1 (network "
+    "controls), 2 (secure configuration), 4 (TLS in transit), 5 "
+    "(anti-malware), 6 (patching and vulnerability management), 7 (least "
+    "privilege), 8 (authentication), 9 (removable media), 10 (audit "
+    "logging, time sync and retention) and 11 (integrity and anomaly "
+    "monitoring) have automated direct/partial checks. Requirement 3 "
+    "(stored account data protection/encryption) and requirement 12 "
+    "(policies, awareness and third-party governance) remain manual "
+    "organizational controls, and requirement 9 covers removable media "
+    "only; complete assessor evidence requires human procedures."
 )
 
 SOC2_SECTION_NAMES = {"CC7": "System Operations"}
@@ -837,6 +946,7 @@ FRAMEWORKS: dict[str, Framework] = {
         titles=PCI_CONTROL_TITLES,
         mapping=PCI_MAPPING,
         unmapped=PCI_UNMAPPED,
+        coverage_statement=PCI_COVERAGE_STATEMENT,
     ),
     "soc2-cc7": Framework(
         id="soc2-cc7",

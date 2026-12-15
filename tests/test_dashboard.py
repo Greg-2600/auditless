@@ -342,6 +342,7 @@ def test_index_compliance_coverage_surfaces_unmapped(client):
     assert "Object.entries(c.unmapped" in html
     assert "Why it is unmapped" in html
     assert "loadCoverage();" in html
+    assert "c.coverage_statement" in html
 
 
 def test_index_offers_debian13_compliance_framework(client):

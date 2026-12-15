@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PCI-DSS v4.0 compliance overlay expanded to all twelve requirement
+  sections and 94 mapped test IDs, with a `coverage_statement` in the
+  controls API and dashboard coverage card naming the explicit manual
+  gaps (Requirements 3 and 12, and physical controls beyond removable
+  media) (roadmap 71).
 - Custom compliance framework authoring: `auditless compliance lint
   FRAMEWORK.yaml` validates a YAML framework (sections, controls,
   direct/partial test-ID mappings and explicit unmapped reasons) offline

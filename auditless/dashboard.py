@@ -1676,7 +1676,8 @@ async function loadCoverage(){
  try{const c=await api("/api/compliance/controls?framework="+encodeURIComponent(fw));
   const mapped=Object.keys(c.mapping||{}).length;
   const unmapped=Object.entries(c.unmapped||{}).sort((a,b)=>a[0].localeCompare(b[0]));
-  sum.innerHTML=`<b>${esc(c.benchmark)}</b> &mdash; ${mapped} mapped test IDs, ${unmapped.length} extended (non-CIS) checks`;
+  const statement=c.coverage_statement?"<p class='hist'>"+esc(c.coverage_statement)+"</p>":"";
+  sum.innerHTML=`<b>${esc(c.benchmark)}</b> &mdash; ${mapped} mapped test IDs, ${unmapped.length} extended (non-CIS) checks`+statement;
   un.innerHTML=unmapped.length?("<table><tr><th>Test ID</th><th>Why it is unmapped</th></tr>"+
    unmapped.map(([tid,why])=>`<tr><td><code>${esc(tid)}</code></td><td>${esc(why)}</td></tr>`).join("")+
    "</table>"):"<p class='hist'>no unmapped checks for this framework</p>";}
@@ -2635,7 +2636,7 @@ def _compliance_controls_payload(framework: str) -> dict:
         active = framework_by_ref(framework)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="unknown framework") from exc
-    return {
+    payload = {
         "benchmark": f"{active.title} {active.version}",
         "framework": active.id,
         "framework_ref": active.ref,
@@ -2649,6 +2650,9 @@ def _compliance_controls_payload(framework: str) -> dict:
         },
         "unmapped": active.unmapped,
     }
+    if active.coverage_statement:
+        payload["coverage_statement"] = active.coverage_statement
+    return payload
 
 
 def _latest_completed_report(host_id: str) -> dict | None:

@@ -465,7 +465,7 @@ out-of-scope checks are explicitly listed, never silent):
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
 - CIS Rocky Linux 9 / AlmaLinux OS 9 Benchmarks v3.0.1
 - PCI-DSS v4.0, SOC 2 CC7 2017, ISO/IEC 27001:2022 Annex A and HIPAA
-  Security Rule technical safeguards (focused overlays: firewall, auth,
+  Security Rule technical safeguards (overlays: firewall, auth,
   logging, integrity, anomaly detection, availability, configuration and
   vulnerability management)
 
@@ -473,6 +473,14 @@ The ISO/IEC 27001:2022 overlay maps only controls with automated
 technical evidence (mostly Annex A.8, plus access, authentication and
 records in A.5); organizational, people and physical controls stay
 explicit gaps for a human audit.
+
+The PCI-DSS v4.0 overlay maps every shipped check to technical
+requirements 1, 2, 4, 5, 6, 7, 8, 9, 10 and 11 or an explicit residual
+gap, and exposes a `coverage_statement` through the controls catalog
+(shown on the dashboard Compliance coverage card). Requirement 3
+(stored account data protection) and requirement 12 (policies,
+awareness and third-party governance) remain manual organizational
+controls, and requirement 9 covers removable media only.
 
 The HIPAA overlay (`hipaa@2013`) maps checks to the 45 CFR §164.312
 technical safeguards: access control, audit controls, integrity,
