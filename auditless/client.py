@@ -374,7 +374,7 @@ class ApiClient:
         report_id: str,
         format: str = "json",  # pylint: disable=redefined-builtin
     ) -> Any:
-        """Persisted report re-rendered as json, md or text (GET .../report)."""
+        """Persisted report re-rendered as json, md, text, html or pdf."""
         return self._request(
             "GET",
             f"/api/reports/{report_id}/report",

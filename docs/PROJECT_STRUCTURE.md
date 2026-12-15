@@ -33,6 +33,7 @@ auditless/
 │   ├── host_import.py      # CSV/JSON host inventory import and export
 │   ├── html_report.py      # Standalone HTML report output
 │   ├── notifiers.py        # Slack/Teams/PagerDuty webhook envelopes
+│   ├── pdf_report.py       # Dependency-free PDF report output
 │   ├── php_hardening.py    # PHP-FPM/opcache hardening checks
 │   ├── pylint_check_authoring.py # Check-authoring Pylint rules
 │   ├── redaction.py        # `--redact hosts,ips,users` report redaction
@@ -86,7 +87,7 @@ auditless/
 - **CLI Interface**: `auditless/cli.py`
 - **Security Checks**: `auditless/checks.py` plus the `checks_*.py` modules
 - **Configuration**: `auditless/config.py` (YAML profile system)
-- **Report Engine**: `auditless/report.py`, `html_report.py`, `ci_outputs.py`
+- **Report Engine**: `auditless/report.py`, `html_report.py`, `pdf_report.py`, `ci_outputs.py`
 - **Web API + UI**: `auditless/dashboard.py` (FastAPI routes and UI)
 - **Persistence**: `auditless/store.py` (SQLite + 0600 key files)
 - **Test Suite**: `tests/` (offline unit tests + optional containerized e2e)

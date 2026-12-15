@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PDF report export: `--format pdf` writes a deterministic, printable PDF
+  with no new runtime dependency, and stored reports can be re-rendered as
+  PDF or HTML through `GET /api/reports/{id}/report`. All `--redact` kinds
+  apply before the PDF is generated (roadmap 104).
 - Custom Pylint checker (`auditless/pylint_check_authoring.py`) enforces
   the check-authoring rules on every `check_*` function: literal
   category, registry or literal test ID, and a non-empty remediation

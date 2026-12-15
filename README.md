@@ -309,7 +309,8 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   machine-readable schema at `/openapi.json`)
 - `POST /api/scans` starts a scan (same CLI pipeline — same checks,
   same reports); poll `GET /api/scans/{id}`; `GET .../report?format=md`
-  re-renders finished reports; `GET /api/profiles` lists scan profiles
+  re-renders finished reports (also `html`, `pdf`, `json` and `text`);
+  `GET /api/profiles` lists scan profiles
 - `GET /api/scans/{id}/events` streams live progress as Server-Sent
   Events (`status` frames until a final `done`/`error`), so the UI can
   update without polling; browser `EventSource` clients pass the bearer
@@ -824,7 +825,7 @@ python -m auditless <hostname> <username> <password> [options]
 | `--check-timeout SECONDS` | 120.0 | Per-check ceiling for the parallel runner (WARN placeholder on expiry; ≤0 disables) |
 | `--deadline SECONDS` | 0 (off) | Global scan deadline; renders a partial report with completed checks on expiry |
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
-| `--format {text\|md\|json\|html\|sarif\|junit}` | text | Output format |
+| `--format {text\|md\|json\|html\|pdf\|sarif\|junit}` | text | Output format |
 | `--output PATH` | stdout | Report file destination |
 | `--fail-on-fail` | — | Exit 1 when any FAIL finding is reported |
 | `--fail-on-warn` | — | Exit 1 when any WARN or FAIL finding is reported |
@@ -1228,6 +1229,17 @@ Generated: 2026-01-08 15:30:42 UTC
 | ✅ PASS | Memory | 42% available | No action | System Resources |
 | ✅ PASS | Crypto mining | No activity detected | Continue monitoring | Malware/Backdoors |
 ```
+
+### PDF Format
+
+`--format pdf` renders the same report data as the HTML output into a
+printable PDF without adding a runtime dependency: the generator writes a
+plain PDF 1.4 document with the built-in Helvetica and Courier fonts, wraps
+long findings, and paginates large check lists. It is deterministic for a
+given report payload and works on air-gapped hosts. All `--redact` kinds are
+applied before the PDF is written. Stored reports can be re-rendered with
+`GET /api/reports/{id}/report?format=pdf` (HTML is available through the
+same route).
 
 ### JSON Format
 
@@ -3310,7 +3322,7 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
   - Avoid false positives from expected configurations
 
 - ✅ **Enhanced CLI** — New command-line arguments
-  - `--format {text|md|json|html|sarif|junit}` — Choose output format
+  - `--format {text|md|json|html|pdf|sarif|junit}` — Choose output format
   - `--profile <path>` — Load YAML configuration profile
   - Backward compatible with v1.x
 
@@ -3461,6 +3473,11 @@ without a network connection and prints cleanly from a browser. CSS is
 inline, there are no scripts or external assets, and host-controlled text
 is HTML-escaped. It includes summary, category, check and open-port
 sections plus a print stylesheet.
+
+A PDF report rendered with `--format pdf` carries the same sections and
+uses only built-in PDF fonts, so it can be generated on an air-gapped host
+or attached to a ticket without a browser. Large reports paginate
+automatically, and the dashboard exposes both formats for stored reports.
 
 ---
 

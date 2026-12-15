@@ -6,7 +6,7 @@
 > Last refreshed 2026-12-15 after #284; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **101 shipped / 68 pending** (169 items). Suite: **1766 passed / 16 skipped** (e2e in CI).
+> Status: **102 shipped / 67 pending** (169 items). Suite: **1773 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -168,7 +168,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 ## P3 — Reports, integrations, CLI (103–120)
 
 - [x] 103 — [P3] Standalone HTML. `reports` (effort: M) (done: `--format html`)
-- [ ] 104 — [P3] PDF report export (via HTML → print pipeline, no new runtime dep if possible). `reports` (effort: M)
+- [x] 104 — [P3] PDF report export (via HTML → print pipeline, no new runtime dep if possible). `reports` (effort: M) (done: `--format pdf` writes a deterministic PDF 1.4 report with built-in fonts, automatic wrapping and pagination, redaction-before-render, and stored-report re-rendering via `/api/reports/{id}/report?format=pdf`)
 - [x] 105 — [P3] CI machine-readable outputs: SARIF (`--format sarif`) for code-scanning ingestion + JUnit XML for test-tab ingestion. `reports` (effort: M) (done: `--format sarif` emits valid SARIF 2.1.0 with test IDs, severity levels, fingerprints and rules for all checks, while `--format junit` maps fail/warn/unknown to failure/pass-with-output/skipped; both stay offline and redaction-aware)
 - [x] 106 — [P3] CycloneDX + SPDX report artifacts alongside existing SBOM attestation. `reports` (effort: S) (done: `auditless sbom --format cyclonedx|spdx` emits deterministic BOMs; merged in #225)
 - [x] 107 — [P3] Prometheus metrics endpoint (`/metrics`: scans, scores, durations). `api` (effort: S) (done: guarded Prometheus text exposition with report counts by status, hardening-index and scan-duration aggregates, and in-memory queue depth; only aggregate values are exposed, never hostnames or payloads)

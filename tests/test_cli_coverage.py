@@ -271,6 +271,40 @@ def test_main_writes_standalone_html_output(
     assert "Hardening index" in document
 
 
+def test_main_writes_pdf_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--format pdf` writes a valid PDF and honours hostname redaction."""
+    _stub_scan(monkeypatch)
+    output = tmp_path / "report.pdf"
+    assert cli.main(["h", "u", "pw", "--format", "pdf", "--output", str(output)]) == 0
+    document = output.read_bytes()
+    assert document.startswith(b"%PDF-1.4")
+    assert b"Hardening index:" in document
+    assert b"Port 22:" in document
+
+    redacted = tmp_path / "report-redacted.pdf"
+    assert (
+        cli.main(
+            [
+                "h",
+                "u",
+                "pw",
+                "--format",
+                "pdf",
+                "--redact",
+                "hosts",
+                "--output",
+                str(redacted),
+            ]
+        )
+        == 0
+    )
+    payload = redacted.read_bytes()
+    assert b"[REDACTED-HOST]" in payload
+    assert b"Auditless Security Report" in payload
+
+
 def test_module_entrypoint_propagates_cli_exit_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
