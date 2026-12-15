@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Remediation risk-badge taxonomy expanded with `reboot`,
+  `data-loss-risk` and `irreversible` (primary or secondary
+  `risk_badges`), plus per-badge approval policies: higher-risk badges
+  require typed confirmation, are refused by non-interactive Ansible,
+  Puppet and Chef exports, and are surfaced in the catalog APIs, CLI
+  metadata and dashboard proposal chips (roadmap 84).
 - Remediation metrics on the fleet dashboard and
   `GET /api/remediation/metrics`: aggregates proposals, applies,
   preflight failures, verification outcomes, per-fix success rate and

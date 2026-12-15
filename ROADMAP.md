@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-14 after #277; delivered items were verified
+> Last refreshed 2026-12-15 after #279; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **95 shipped / 74 pending** (169 items). Suite: **1725 passed / 16 skipped** (e2e in CI).
+> Status: **96 shipped / 73 pending** (169 items). Suite: **1737 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -143,7 +143,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 ## v3.0.0 — Remediation engine (83–102)
 
 - [ ] 83 — [P2] 20 additional `Remediation` entries (sshd, sysctl, pwquality, firewall, cron perms, logrotate, journald, PHP, DB anon-users) **plus** entries for shipped checks (udev `authorized_default=0`, `aideinit`/`tripwire --init` + schedule, USBGuard baseline). `remediation` (effort: L)
-- [ ] 84 — [P2] Risk-badge taxonomy expansion (`safe`/`service` today → + `reboot`, `data-loss-risk`, `irreversible`) with per-badge approval policy. `remediation` (effort: M)
+- [x] 84 — [P2] Risk-badge taxonomy expansion (`safe`/`service` today → + `reboot`, `data-loss-risk`, `irreversible`) with per-badge approval policy. `remediation` (effort: M) (done: `RISK_BADGES` adds `reboot`, `data-loss-risk` and `irreversible` as primary or secondary `risk_badges`; `APPROVAL_POLICIES` escalates those badges to typed confirmation and refuses non-interactive config-management exports, while shell export prompts and catalog/proposal/UI metadata expose badges and policy)
 - [ ] 85 — [P2] Dry-run diff preview (unified diff of files the fix would change, fetched first). `remediation` (effort: M)
 - [ ] 86 — [P2] Automatic rollback snapshot (backup touched files, one-click revert, revert verified by rescan). `remediation` (effort: M)
 - [x] 87 — [P2] Least-privilege sudo scoping docs + scoped sudoers example (exact commands remediator needs, nothing more). `docs` (effort: S) (done: `docs/SUDO_SCOPING.md` and `examples/sudoers/auditless` grant only root-owned per-fix wrappers, with no passwordless shells or blanket ALL)
