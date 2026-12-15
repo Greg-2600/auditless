@@ -331,6 +331,19 @@ def test_index_compare_reports_controls(client):
     assert "esc(x.test_id" in html
 
 
+def test_index_compliance_controls_link_to_propose_approve(client):
+    """Failed control rows open the report's propose/approve fix flow."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert "showComp('${x.host_id}','${x.id}')" in html
+    assert "x.remediations" in html
+    assert "proposeFixes('${esc(rid)}','${esc(r.id)}')" in html
+    assert "no matching fix in catalog" in html
+    assert "<th>Fixes</th>" in html
+
+
 def test_index_compliance_coverage_surfaces_unmapped(client):
     """The UI lists mapped counts and every extended check per framework."""
     import urllib.request

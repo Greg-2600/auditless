@@ -1066,6 +1066,38 @@ def _score_of(status: str) -> float:
     return {"pass": 1.0, "warn": 0.5, "fail": 0.0}.get(status, 0.0)
 
 
+def _control_remediations(tests: list[dict]) -> list[dict[str, Any]]:
+    """Fixes matching failed or warning checks behind a control.
+
+    Uses the same test-ID and item matching as proposal generation, so a
+    linked fix is exactly one the propose/approve flow can execute.
+    """
+    from .remediations import REMEDIATIONS
+
+    links: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for test in tests:
+        if test.get("status") not in ("warn", "fail"):
+            continue
+        test_id = test.get("test_id", "")
+        item = test.get("item", "")
+        for entry in REMEDIATIONS:
+            if not entry.matches(test_id, item):
+                continue
+            key = (entry.id, test_id, item)
+            links[key] = {
+                "id": entry.id,
+                "title": entry.title,
+                "risk": entry.risk,
+                "risk_badges": entry.badges,
+                "test_id": test_id,
+                "item": item,
+                "status": test.get("status", ""),
+                "approval": entry.approval_policy["approval"],
+                "requires_confirmation": entry.requires_confirmation,
+            }
+    return [links[key] for key in sorted(links)]
+
+
 def _section_for(control: str, sections: dict[str, str]) -> str:
     """Return the longest configured section prefix for ``control``.
 
@@ -1177,6 +1209,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
                 "status": worst,
                 "score": round(score * 100) if score is not None else None,
                 "tests": bucket["tests"],
+                "remediations": _control_remediations(bucket["tests"]),
             }
         )
         sec = sections.setdefault(
@@ -1262,6 +1295,7 @@ def compliance_evidence(
             "level": control["level"],
             "status": control["status"],
             "score": control["score"],
+            "remediations": control["remediations"],
             "evidence": [
                 {
                     "test_id": test["test_id"],

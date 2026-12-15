@@ -79,6 +79,66 @@ def test_compliance_warn_halves_control():
     assert summary["overall_score"] == 50
 
 
+def test_compliance_controls_link_failed_checks_to_matching_fixes():
+    """Failed/warn checks link to the exact fixes propose/approve can run."""
+    report = {
+        "summary": {"hardening_index": 50},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "PasswordAuthentication",
+                "status": "fail",
+                "recommendation": "",
+            },
+            {
+                "test_id": "SSH-7408",
+                "item": "PermitRootLogin",
+                "status": "warn",
+                "recommendation": "",
+            },
+            {
+                "test_id": "USB-1000",
+                "item": "USB storage",
+                "status": "pass",
+                "recommendation": "",
+            },
+            {
+                "test_id": "KERN-5820",
+                "item": "Kernel hardening",
+                "status": "fail",
+                "recommendation": "",
+            },
+        ],
+    }
+    summary = compliance_summary(report, "cis-ubuntu22")
+    by_control = {control["control"]: control for control in summary["controls"]}
+    ssh_fixes = by_control["5.2"]["remediations"]
+    assert [fix["id"] for fix in ssh_fixes] == [
+        "ssh-password-auth",
+        "ssh-root-login",
+    ]
+    assert ssh_fixes[0] == {
+        "id": "ssh-password-auth",
+        "title": "Disable SSH password authentication",
+        "risk": "service",
+        "risk_badges": ["service"],
+        "test_id": "SSH-7408",
+        "item": "PasswordAuthentication",
+        "status": "fail",
+        "approval": "operator",
+        "requires_confirmation": False,
+    }
+    assert [fix["id"] for fix in by_control["3.2"]["remediations"]] == ["kernel-sysctl"]
+    # Passing checks and fixed controls never advertise a fix.
+    assert by_control["1.1.23"]["status"] == "pass"
+    assert by_control["1.1.23"]["remediations"] == []
+    evidence = compliance_evidence(report, "cis-ubuntu22")
+    ev_ssh = next(
+        control for control in evidence["controls"] if control["control"] == "5.2"
+    )
+    assert ev_ssh["remediations"] == ssh_fixes
+
+
 def test_compliance_evidence_traces_control_verdicts():
     """Every control carries the detail that proved each contributing check."""
     report = {
@@ -878,6 +938,7 @@ def test_host_compliance_endpoint(client, monkeypatch):
     assert done["status"] == "done"
     comp = client.host_compliance(host["id"])
     assert comp["benchmark"].startswith("CIS Ubuntu Linux")
+    assert comp["report_id"] == done["id"]
     by_control = {c["control"]: c for c in comp["controls"]}
     assert by_control["1.4.1"]["status"] == "pass"
     assert by_control["5.2"]["status"] == "warn"
@@ -885,6 +946,7 @@ def test_host_compliance_endpoint(client, monkeypatch):
     assert [e["test_id"] for e in comp["extended"]] == ["STOR-6310"]
     versioned = client.compliance_v1_host(host["id"])
     assert versioned["api_version"] == "v1"
+    assert versioned["report_id"] == comp["report_id"]
     assert versioned["controls"] == comp["controls"]
     assert versioned["coverage"] == comp["coverage"]
     pinned = client.compliance_v1_host(host["id"], framework="cis-ubuntu22@v2.0.0")
@@ -897,6 +959,8 @@ def test_host_compliance_endpoint(client, monkeypatch):
     assert ev_by_control["1.4.1"]["evidence"][0]["detail"] == (
         "grub password set on 10.1.2.3"
     )
+    assert ev_by_control["1.4.1"]["remediations"] == []
+    assert ev_by_control["5.2"]["remediations"] == by_control["5.2"]["remediations"]
     redacted = client.compliance_v1_host_evidence(host["id"], redact="ips,users")
     detail = redacted["controls"][0]["evidence"][0]["detail"]
     assert redacted["redaction"] == ["ips", "users"]
@@ -917,6 +981,40 @@ def test_host_compliance_endpoint(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_host_evidence("missing")
     assert exc_info.value.status == 404
+
+
+def test_host_compliance_endpoint_surfaces_report_fixes(client):
+    """Host compliance controls link failed checks to executable proposals."""
+    from auditless import dashboard
+
+    host = client.create_host("fixhost", "10.5.5.6", "u")
+    report = {
+        "summary": {"hardening_index": 50},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "PasswordAuthentication",
+                "category": "SSH",
+                "status": "fail",
+                "details": "password login enabled",
+                "recommendation": "",
+            }
+        ],
+    }
+    dashboard.get_store().save_report(
+        "fix-report-1", "fixhost", "u", "done", report, None, host["id"], 1.0, 2.0
+    )
+    comp = client.host_compliance(host["id"], framework="cis-ubuntu22")
+    assert comp["report_id"] == "fix-report-1"
+    ssh = next(control for control in comp["controls"] if control["control"] == "5.2")
+    assert [
+        (fix["id"], fix["requires_confirmation"]) for fix in ssh["remediations"]
+    ] == [("ssh-password-auth", False)]
+    evidence = client.compliance_v1_host_evidence(host["id"], framework="cis-ubuntu22")
+    ev_ssh = next(
+        control for control in evidence["controls"] if control["control"] == "5.2"
+    )
+    assert ev_ssh["remediations"] == ssh["remediations"]
 
 
 def test_compliance_controls_catalog(client):
