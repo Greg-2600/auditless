@@ -34,6 +34,7 @@ auditless/
 │   ├── html_report.py      # Standalone HTML report output
 │   ├── notifiers.py        # Slack/Teams/PagerDuty webhook envelopes
 │   ├── php_hardening.py    # PHP-FPM/opcache hardening checks
+│   ├── pylint_check_authoring.py # Check-authoring Pylint rules
 │   ├── redaction.py        # `--redact hosts,ips,users` report redaction
 │   ├── remediations.py     # Fix catalog (dry-run scripts)
 │   ├── report.py           # Report formatting (text/md/json)

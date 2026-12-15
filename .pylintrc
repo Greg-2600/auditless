@@ -1,5 +1,6 @@
 [MASTER]
 ignore=__pycache__
+load-plugins=auditless.pylint_check_authoring
 
 [MESSAGES CONTROL]
 disable=
