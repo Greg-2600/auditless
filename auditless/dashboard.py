@@ -1285,6 +1285,11 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div class="toolbar"><button style="margin:0" onclick="loadRemediationMetrics()">Refresh</button></div>
 <div id="remmetrics" class="hist">loading&hellip;</div>
 </div>
+<div class="card"><h3 style="margin-top:0">Remediation history <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; per host, before/after index</span></h3>
+<div class="toolbar"><select id="rhhost" onchange="loadRemediationHistory()"></select>
+<button style="margin:0" onclick="loadRemediationHistory()">Refresh</button></div>
+<div id="remhist" class="hist">select a host to see remediation history</div>
+</div>
 <div class="card"><h3 style="margin-top:0">Compliance coverage <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; mapped vs extended checks</span></h3>
 <div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
 <button style="margin:0" onclick="loadCoverage()">Refresh</button></div>
@@ -1697,6 +1702,31 @@ async function loadRemediationMetrics(){
     `<td>${pct(x.success_rate)}</td><td>${secs(x.mttr_seconds)}</td></tr>`).join("")+
    "</table>";}
  catch(e){el.textContent="unavailable"}}
+async function loadRemediationHistoryHosts(){
+ const sel=document.getElementById("rhhost");
+ if(!sel)return;
+ const prev=sel.value;
+ try{const hs=await api("/api/hosts");
+  sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} (${esc(h.hostname)})</option>`).join(""):"";
+  if(hs.some(h=>h.id===prev))sel.value=prev;
+  if(hs.length)loadRemediationHistory();
+  else document.getElementById("remhist").textContent="no saved hosts yet \u2014 add one under Saved hosts below to track remediation history";}
+ catch(e){document.getElementById("remhist").textContent="unavailable"}}
+async function loadRemediationHistory(){
+ const host=(document.getElementById("rhhost")||{}).value||"";
+ const el=document.getElementById("remhist");
+ if(!host){el.textContent="add a saved host to track remediation history";return}
+ try{const h=await api("/api/hosts/"+encodeURIComponent(host)+"/remediation-history?limit=50");
+  if(!h.length){el.textContent="no remediation history for this host \u2014 propose and apply a fix from a saved report";return}
+  const when=x=>x.applied_at||x.preflight_failed_at||x.approved_at||x.proposed_at;
+  const idx=v=>v==null?"&ndash;":esc(String(v));
+  const delta=x=>x.delta==null?"":` <span class="${x.delta>=0?"pass":"err"}">(${x.delta>=0?"+":""}${esc(String(x.delta))})</span>`;
+  el.innerHTML="<table><tr><th>Fix</th><th>When</th><th>By</th><th>Before</th><th>After</th><th>Status</th></tr>"+
+   h.map(x=>`<tr><td>${esc(x.title||x.remediation_id)}<br><span style="color:var(--dim)">${esc(x.remediation_id)}</span></td>`+
+    `<td>${when(x)?esc(new Date(when(x)*1000).toLocaleString()):"&ndash;"}</td>`+
+    `<td>${esc(x.actor||"unknown")}</td><td>${idx(x.before_index)}</td>`+
+    `<td>${idx(x.after_index)}${delta(x)}</td><td>${esc(x.status||"")}</td></tr>`).join("")+"</table>";}
+ catch(e){el.textContent="unavailable"}}
 async function loadCoverage(){
  const fw=(document.getElementById("covfw")||{}).value||"cis-ubuntu22";
  const sum=document.getElementById("covsum"),un=document.getElementById("covunmapped");
@@ -2061,6 +2091,7 @@ restoreReportFilters();
 loadReports();
 loadFleet();
 loadRemediationMetrics();
+loadRemediationHistoryHosts();
 loadCoverage();
 loadTrendHosts();
 loadHeatmap();
@@ -3450,6 +3481,23 @@ def api_host_trend(host_id: str, limit: int = 100) -> list[dict]:
 
 
 @app.get(
+    "/api/hosts/{host_id}/remediation-history",
+    summary="Per-host remediation history",
+    dependencies=_guarded,
+)
+def api_host_remediation_history(
+    host_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict]:
+    """Remediation attempts for a saved host with before/after index."""
+    from .remediations import remediation_history
+
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    return remediation_history(get_store(), host_id, limit)
+
+
+@app.get(
     "/api/search",
     summary="Search hosts, reports, check IDs and CVE strings",
     dependencies=_guarded,
@@ -3644,6 +3692,13 @@ def api_propose_remediations(
             proposal["proposal_id"],
             proposal["remediation_id"],
         )
+        _audit(
+            actor,
+            "remediation.context",
+            "remediation",
+            proposal["proposal_id"],
+            report_id,
+        )
         proposals.append(proposal)
     return proposals
 
@@ -3685,6 +3740,13 @@ def api_apply_remediation(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    _audit(
+        actor,
+        "remediation.host",
+        "remediation",
+        proposal_id,
+        data.host_id,
+    )
     _audit(
         actor,
         "remediation.approve",

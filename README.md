@@ -609,6 +609,13 @@ completed or failed, pending verifications, per-fix success rate
 scan). Metrics are grouped by remediation id with their mapped test IDs
 and all catalog fixes are listed even at zero activity.
 
+Per-host outcomes are available from the **Remediation history** card or
+`GET /api/hosts/{host}/remediation-history`: each proposal reports what
+ran, who proposed/approved/applied it, when, whether preflight failed or
+verification is pending/verified/failed, and the hardening index before
+and after (with delta). History is reconstructed from the audit trail and
+survives restarts; actors are the authenticated API token names.
+
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
 

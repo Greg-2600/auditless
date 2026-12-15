@@ -344,6 +344,20 @@ def test_index_compliance_controls_link_to_propose_approve(client):
     assert "<th>Fixes</th>" in html
 
 
+def test_index_remediation_history_card(client):
+    """The dashboard shows per-host remediation outcomes with index deltas."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("rhhost", "remhist"):
+        assert f'id="{control}"' in html
+    assert "/remediation-history?limit=50" in html
+    assert "loadRemediationHistoryHosts();" in html
+    assert "x.before_index" in html and "x.after_index" in html
+    assert "no remediation history for this host" in html
+
+
 def test_index_compliance_coverage_surfaces_unmapped(client):
     """The UI lists mapped counts and every extended check per framework."""
     import urllib.request
@@ -710,6 +724,7 @@ def test_openapi_spec_is_complete(client):
         "/api/schedules/{schedule_id}",
         "/api/schedules/{schedule_id}/run",
         "/api/hosts/{host_id}/trend",
+        "/api/hosts/{host_id}/remediation-history",
         "/api/fleet",
         "/api/fleet/health",
         "/api/fleet/heatmap",

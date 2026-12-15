@@ -444,6 +444,17 @@ class ApiClient:
         )
         return result
 
+    def host_remediation_history(
+        self, host_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Per-host remediation history (GET .../remediation-history)."""
+        result: list[dict[str, Any]] = self._request(
+            "GET",
+            f"/api/hosts/{host_id}/remediation-history",
+            params={"limit": str(limit)},
+        )
+        return result
+
     def search(self, query: str, limit: int = 20) -> dict[str, Any]:
         """Search hosts, reports and check IDs (GET /api/search)."""
         result: dict[str, Any] = self._request(

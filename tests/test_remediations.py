@@ -15,6 +15,7 @@ from auditless.remediations import (
     Remediation,
     dangerous_commands,
     propose_for_report,
+    remediation_history,
     remediation_metrics,
 )
 
@@ -466,6 +467,25 @@ def test_propose_and_apply_flow(client, monkeypatch):
     ) in events
     assert dash.get_store().verify_audit()["ok"] is True
 
+    history = client.host_remediation_history(host["id"])
+    usb_history = next(
+        row for row in history if row["proposal_id"] == usb["proposal_id"]
+    )
+    assert usb_history["remediation_id"] == "usb-storage"
+    assert usb_history["title"] == "Disable USB storage via modprobe"
+    assert usb_history["report_id"] == stored_id
+    assert usb_history["status"] == "verified"
+    assert usb_history["actor"] == "anonymous"
+    assert usb_history["before_index"] == 60
+    assert usb_history["after_index"] is None
+    assert usb_history["verification_job_id"] == result["verification_job_id"]
+    assert client.host_remediation_history(host["id"], limit=1) == history[:1]
+    empty_host = client.create_host("no-history", "10.9.9.6", "root", auth="password")
+    assert client.host_remediation_history(empty_host["id"]) == []
+    with pytest.raises(ApiError) as exc_info:
+        client.host_remediation_history("missing")
+    assert exc_info.value.status == 404
+
     with pytest.raises(ApiError) as exc_info:
         client.apply_remediation("missing", host["id"], password="x")
     assert exc_info.value.status == 404
@@ -669,3 +689,90 @@ def test_apply_needs_credential_for_password_host(client):
     with pytest.raises(ApiError) as exc_info:
         client.apply_remediation(proposal["proposal_id"], host["id"])
     assert exc_info.value.status == 400
+
+
+def test_remediation_history_builds_before_after_and_preflight(tmp_path, monkeypatch):
+    """History links host, actor, timestamps, index delta and statuses."""
+    from auditless.store import Store
+
+    store = Store(tmp_path / "data")
+    store.save_report(
+        "before-r1",
+        "h",
+        "u",
+        "done",
+        {"summary": {"hardening_index": 55}},
+        None,
+        None,
+        1.0,
+        2.0,
+    )
+    store.save_report(
+        "verify-job",
+        "h",
+        "u",
+        "done",
+        {"summary": {"hardening_index": 90}},
+        None,
+        "host-1",
+        20.0,
+        21.0,
+    )
+    ticks = iter([float(100 + offset) for offset in range(13)])
+    monkeypatch.setattr("auditless.store.time.time", lambda: next(ticks))
+    events = [
+        ("alice", "remediation.propose", "p1", "ssh-password-auth"),
+        ("alice", "remediation.context", "p1", "before-r1"),
+        ("bob", "remediation.host", "p1", "host-1"),
+        ("bob", "remediation.approve", "p1", "ssh-password-auth"),
+        ("bob", "remediation.apply", "p1", "ssh-password-auth"),
+        ("bob", "remediation.verify", "p1", "verify-job"),
+        ("carol", "remediation.propose", "p2", "usb-storage"),
+        ("carol", "remediation.context", "p2", "before-r1"),
+        ("carol", "remediation.host", "p2", "host-1"),
+        ("carol", "remediation.approve", "p2", "usb-storage"),
+        ("carol", "remediation.preflight_failed", "p2", "usb-storage"),
+        ("dave", "remediation.propose", "p3", "usb-storage"),
+        ("dave", "remediation.host", "p3", "other-host"),
+    ]
+    for actor, action, proposal_id, detail in events:
+        store.audit(actor, action, "remediation", proposal_id, detail)
+
+    history = remediation_history(store, "host-1")
+    assert [row["proposal_id"] for row in history] == ["p2", "p1"]
+    applied = history[1]
+    assert applied["status"] == "verified"
+    assert applied["actor"] == "bob"
+    assert applied["report_id"] == "before-r1"
+    assert applied["before_index"] == 55
+    assert applied["after_index"] == 90
+    assert applied["delta"] == 35
+    assert applied["proposed_at"] == 100.0
+    assert applied["applied_at"] == 104.0
+    assert applied["verification_job_id"] == "verify-job"
+    failed = history[0]
+    assert failed["status"] == "preflight_failed"
+    assert failed["actor"] == "carol"
+    assert failed["before_index"] == 55
+    assert failed["after_index"] is None
+    assert failed["delta"] is None
+    assert remediation_history(store, "host-1", limit=1) == history[:1]
+
+
+def test_remediation_history_marks_pending_and_failed_verification(tmp_path):
+    """Missing/failed verification rows become pending/failed states."""
+    from auditless.store import Store
+
+    store = Store(tmp_path / "data")
+    store.save_report("failed-job", "h", "u", "error", None, "boom", "host-1", 1.0, 2.0)
+    for proposal_id, job_id in (("pending", "missing-job"), ("failed", "failed-job")):
+        store.audit(
+            "a", "remediation.propose", "remediation", proposal_id, "usb-storage"
+        )
+        store.audit("a", "remediation.host", "remediation", proposal_id, "host-1")
+        store.audit("a", "remediation.apply", "remediation", proposal_id, "usb-storage")
+        store.audit("a", "remediation.verify", "remediation", proposal_id, job_id)
+    history = remediation_history(store, "host-1")
+    by_id = {row["proposal_id"]: row for row in history}
+    assert by_id["pending"]["status"] == "verification_pending"
+    assert by_id["failed"]["status"] == "verification_failed"
