@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-15 after #281; delivered items were verified
+> Last refreshed 2026-12-15 after #282; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **98 shipped / 71 pending** (169 items). Suite: **1743 passed / 16 skipped** (e2e in CI).
+> Status: **99 shipped / 70 pending** (169 items). Suite: **1748 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -144,7 +144,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 
 - [ ] 83 — [P2] 20 additional `Remediation` entries (sshd, sysctl, pwquality, firewall, cron perms, logrotate, journald, PHP, DB anon-users) **plus** entries for shipped checks (udev `authorized_default=0`, `aideinit`/`tripwire --init` + schedule, USBGuard baseline). `remediation` (effort: L)
 - [x] 84 — [P2] Risk-badge taxonomy expansion (`safe`/`service` today → + `reboot`, `data-loss-risk`, `irreversible`) with per-badge approval policy. `remediation` (effort: M) (done: `RISK_BADGES` adds `reboot`, `data-loss-risk` and `irreversible` as primary or secondary `risk_badges`; `APPROVAL_POLICIES` escalates those badges to typed confirmation and refuses non-interactive config-management exports, while shell export prompts and catalog/proposal/UI metadata expose badges and policy)
-- [ ] 85 — [P2] Dry-run diff preview (unified diff of files the fix would change, fetched first). `remediation` (effort: M)
+- [x] 85 — [P2] Dry-run diff preview (unified diff of files the fix would change, fetched first). `remediation` (effort: M) (done: `POST /api/remediations/{proposal_id}/preview` fetches each target file read-only over SSH and renders deterministic unified diffs from pure transforms matching the fix scripts; proposals/catalog list `preview_files`, the dashboard offers a Preview diff action, and offline tests cover idempotence, missing files and read-only fetches)
 - [ ] 86 — [P2] Automatic rollback snapshot (backup touched files, one-click revert, revert verified by rescan). `remediation` (effort: M)
 - [x] 87 — [P2] Least-privilege sudo scoping docs + scoped sudoers example (exact commands remediator needs, nothing more). `docs` (effort: S) (done: `docs/SUDO_SCOPING.md` and `examples/sudoers/auditless` grant only root-owned per-fix wrappers, with no passwordless shells or blanket ALL)
 - [ ] 88 — [P2] Approval workflow: propose → second-operator approve → apply (4-eyes for `service`+ risk). `api` (effort: M)

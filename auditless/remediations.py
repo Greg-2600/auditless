@@ -31,10 +31,11 @@ same confirmation before running any line.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -142,6 +143,14 @@ def dangerous_commands(script: Iterable[str]) -> list[str]:
 
 
 @dataclass(frozen=True)
+class PreviewSpec:
+    """One file a fix would change, with a pure before/after transform."""
+
+    path: str
+    transform: Callable[[str], str]
+
+
+@dataclass(frozen=True)
 class Remediation:
     """One reviewable fix for a class of failed findings."""
 
@@ -157,6 +166,7 @@ class Remediation:
     script: list[str] = field(default_factory=list)
     preflight: list[str] = field(default_factory=list)  # read-only go/no-go probes
     risk_badges: list[str] = field(default_factory=list)  # extra badges
+    preview: list[PreviewSpec] = field(default_factory=list)  # dry-run file diffs
 
     def __post_init__(self) -> None:
         unknown = [badge for badge in self.badges if badge not in RISK_BADGES]
@@ -218,6 +228,126 @@ class Remediation:
         """Dangerous or high-risk fixes require typing the exact id."""
         return bool(self.approval_policy["requires_confirmation"])
 
+    @property
+    def preview_files(self) -> list[str]:
+        """Target files whose current contents drive the dry-run diff."""
+        return [spec.path for spec in self.preview]
+
+
+def _set_sshd_directive(directive: str, value: str) -> Callable[[str], str]:
+    """Mirror the fix's sed replacement plus grep-guarded append."""
+    pattern = re.compile(rf"^#?\s*{re.escape(directive)}\s+.*")
+    replacement = f"{directive} {value}"
+
+    def transform(content: str) -> str:
+        lines = content.splitlines()
+        if any(pattern.search(line) for line in lines):
+            updated = [replacement if pattern.search(line) else line for line in lines]
+            result = "\n".join(updated)
+            return result + "\n" if content.endswith("\n") else result
+        if content and not content.endswith("\n"):
+            content += "\n"
+        return content + replacement + "\n"
+
+    return transform
+
+
+def _append_if_missing(content: str, guard: str, line: str) -> str:
+    """Mirror a grep -q guard followed by an echo append."""
+    if re.search(guard, content, re.MULTILINE):
+        return content
+    if content and not content.endswith("\n"):
+        content += "\n"
+    return content + line + "\n"
+
+
+def _preview_profile(content: str) -> str:
+    """Preview both guarded appends to /etc/profile."""
+    content = _append_if_missing(content, r"^TMOUT=900\b", "TMOUT=900; export TMOUT")
+    return _append_if_missing(
+        content,
+        r"^HISTSIZE=",
+        "HISTSIZE=5000; HISTFILESIZE=10000; export HISTSIZE HISTFILESIZE",
+    )
+
+
+KERNEL_SYSCTL_VALUES: tuple[str, ...] = (
+    "net.ipv4.conf.all.rp_filter=1",
+    "net.ipv4.conf.default.rp_filter=1",
+    "net.ipv4.conf.all.accept_source_route=0",
+    "net.ipv4.conf.default.accept_source_route=0",
+    "net.ipv4.conf.all.send_redirects=0",
+    "net.ipv4.conf.default.send_redirects=0",
+    "net.ipv4.icmp_echo_ignore_broadcasts=1",
+    "net.ipv4.icmp_ignore_bogus_error_responses=1",
+    "fs.suid_dumpable=0",
+    "kernel.dmesg_restrict=1",
+    "kernel.kptr_restrict=2",
+    "kernel.yama.ptrace_scope=1",
+)
+
+
+def _preview_kernel_sysctl(_content: str) -> str:
+    """Persistent sysctl file is overwritten with the fixed value list."""
+    return "\n".join(KERNEL_SYSCTL_VALUES) + "\n"
+
+
+def _preview_usb_storage(_content: str) -> str:
+    """modprobe rule is overwritten with the same single line."""
+    return "install usb-storage /bin/true\n"
+
+
+def unified_diff(path: str, before: str, after: str) -> str:
+    """Return a deterministic unified diff (empty string when unchanged)."""
+    if before == after:
+        return ""
+    label = path.lstrip("/")
+    lines = difflib.unified_diff(
+        before.splitlines(),
+        after.splitlines(),
+        fromfile=f"a/{label}",
+        tofile=f"b/{label}",
+        lineterm="",
+    )
+    return "\n".join(lines)
+
+
+def preview_fetch_command(path: str) -> str:
+    """Read-only command printing a file, exiting 3 when it is absent."""
+    return (
+        'sudo -S sh -c \'if [ -e "$1" ]; then cat -- "$1"; else exit 3; fi\' _ '
+        + shlex.quote(path)
+    )
+
+
+def preview_remediation(entry: Remediation, files: dict[str, str]) -> dict[str, Any]:
+    """Compute the unified diff ``entry`` would produce from fetched files.
+
+    ``files`` maps target paths to their current contents. A path missing
+    from the mapping is treated as a new file (empty current content).
+    Nothing is executed or written.
+    """
+    rendered: list[dict[str, Any]] = []
+    for spec in entry.preview:
+        before = files.get(spec.path, "")
+        after = spec.transform(before)
+        rendered.append(
+            {
+                "path": spec.path,
+                "exists": spec.path in files,
+                "changed": before != after,
+                "diff": unified_diff(spec.path, before, after),
+            }
+        )
+    combined = "\n".join(item["diff"] for item in rendered if item["diff"])
+    return {
+        "remediation_id": entry.id,
+        "dry_run": True,
+        "changed": any(item["changed"] for item in rendered),
+        "files": rendered,
+        "diff": combined,
+    }
+
 
 REMEDIATIONS: list[Remediation] = [
     Remediation(
@@ -248,6 +378,12 @@ REMEDIATIONS: list[Remediation] = [
             PREFLIGHT_SSHD_BINARY,
             PREFLIGHT_SSHD_SYNTAX,
         ],
+        preview=[
+            PreviewSpec(
+                "/etc/ssh/sshd_config",
+                _set_sshd_directive("PasswordAuthentication", "no"),
+            )
+        ],
     ),
     Remediation(
         id="ssh-root-login",
@@ -277,6 +413,12 @@ REMEDIATIONS: list[Remediation] = [
             PREFLIGHT_SSHD_BINARY,
             PREFLIGHT_SSHD_SYNTAX,
         ],
+        preview=[
+            PreviewSpec(
+                "/etc/ssh/sshd_config",
+                _set_sshd_directive("PermitRootLogin", "prohibit-password"),
+            )
+        ],
     ),
     Remediation(
         id="shell-timeout",
@@ -295,6 +437,7 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sh -c \"grep -q '^HISTSIZE=' /etc/profile || echo 'HISTSIZE=5000; HISTFILESIZE=10000; export HISTSIZE HISTFILESIZE' >> /etc/profile\"",
         ],
         preflight=[PREFLIGHT_DISK],
+        preview=[PreviewSpec("/etc/profile", _preview_profile)],
     ),
     Remediation(
         id="kernel-sysctl",
@@ -314,10 +457,17 @@ REMEDIATIONS: list[Remediation] = [
         test_ids=["KERN-5820"],
         match_item="Kernel hardening",
         script=[
-            'sudo -S sh -c \'for kv in net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1 net.ipv4.conf.all.accept_source_route=0 net.ipv4.conf.default.accept_source_route=0 net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.default.send_redirects=0 net.ipv4.icmp_echo_ignore_broadcasts=1 net.ipv4.icmp_ignore_bogus_error_responses=1 fs.suid_dumpable=0 kernel.dmesg_restrict=1 kernel.kptr_restrict=2 kernel.yama.ptrace_scope=1; do if sysctl -w "$kv" >/dev/null 2>&1; then echo "OK $kv"; else echo "SKIP $kv (read-only?)"; fi; done\'',
-            "sudo -S sh -c \"printf '%s\\n' 'net.ipv4.conf.all.rp_filter=1' 'net.ipv4.conf.default.rp_filter=1' 'net.ipv4.conf.all.accept_source_route=0' 'net.ipv4.conf.default.accept_source_route=0' 'net.ipv4.conf.all.send_redirects=0' 'net.ipv4.conf.default.send_redirects=0' 'net.ipv4.icmp_echo_ignore_broadcasts=1' 'net.ipv4.icmp_ignore_bogus_error_responses=1' 'fs.suid_dumpable=0' 'kernel.dmesg_restrict=1' 'kernel.kptr_restrict=2' 'kernel.yama.ptrace_scope=1' > /etc/sysctl.d/99-auditless.conf\"",
+            "sudo -S sh -c 'for kv in "
+            + " ".join(KERNEL_SYSCTL_VALUES)
+            + '; do if sysctl -w "$kv" >/dev/null 2>&1; then echo "OK $kv"; else echo "SKIP $kv (read-only?)"; fi; done\'',
+            "sudo -S sh -c \"printf '%s\\n' "
+            + " ".join(f"'{value}'" for value in KERNEL_SYSCTL_VALUES)
+            + ' > /etc/sysctl.d/99-auditless.conf"',
         ],
         preflight=[PREFLIGHT_DISK],
+        preview=[
+            PreviewSpec("/etc/sysctl.d/99-auditless.conf", _preview_kernel_sysctl)
+        ],
     ),
     Remediation(
         id="usb-storage",
@@ -335,6 +485,12 @@ REMEDIATIONS: list[Remediation] = [
             "sudo -S sh -c \"echo 'install usb-storage /bin/true' > /etc/modprobe.d/disable-usb-storage.conf\"",
         ],
         preflight=[PREFLIGHT_DISK],
+        preview=[
+            PreviewSpec(
+                "/etc/modprobe.d/disable-usb-storage.conf",
+                _preview_usb_storage,
+            )
+        ],
     ),
 ]
 
@@ -368,6 +524,7 @@ def fix_catalog_as_dicts(
             "idempotence": entry.idempotence,
             "services": list(entry.services),
             "test_ids": list(entry.test_ids),
+            "preview_files": entry.preview_files,
             "requires_confirmation": entry.requires_confirmation,
         }
         for entry in fix_catalog(entries)
@@ -966,6 +1123,7 @@ def propose_for_report(report: dict) -> list[dict]:
                         "status": check.get("status", ""),
                         "script": list(entry.script),
                         "preflight": list(entry.preflight),
+                        "preview_files": entry.preview_files,
                         "dangerous_patterns": hazards,
                         "requires_confirmation": entry.requires_confirmation,
                     }

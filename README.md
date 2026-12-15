@@ -585,8 +585,12 @@ curl -X POST http://127.0.0.1:8080/api/remediations/<proposal>/apply \
 # -> per-command results + verification_job_id; poll it, then diff.
 ```
 
-The UI "fix" link on any saved report shows proposals with risk badges
-and an Approve & apply button with live results. The badge taxonomy is
+The UI "fix" link on any saved report shows proposals with risk badges,
+a Preview diff button (read-only file fetch over SSH showing the unified
+diff the fix would make) and an Approve & apply button with live results.
+The preview route is `POST /api/remediations/{proposal_id}/preview`
+(`ApiClient.preview_remediation`); it never runs preflight or fix commands.
+The badge taxonomy is
 `safe` (file writes), `service` (reloads a service), `reboot`,
 `data-loss-risk` and `irreversible`; an entry may carry secondary
 `risk_badges`. Per-badge approval policy keeps `safe`/`service` on
