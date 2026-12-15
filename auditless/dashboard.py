@@ -1889,16 +1889,17 @@ async function loadReports(){
    `<div><a onclick="viewReport('${x.id}')">${esc(x.hostname)}</a> &mdash; ${x.status}`+
    (x.hardening_index!=null?` &mdash; <b>${x.hardening_index}/100</b>`:"")+
    ` <a onclick="setDiff('A','${x.id}')">A</a> <a onclick="setDiff('B','${x.id}')">B</a> `+
-   (x.host_id?`<a onclick="showComp('${x.host_id}')">compliance</a> `:"")+
+   (x.host_id?`<a onclick="showComp('${x.host_id}','${x.id}')">compliance</a> `:"")+
    `<a onclick="proposeFixes('${x.id}')">fix</a> `+
    `<a onclick="delReport('${x.id}')">delete</a></div>`).join(""):"no saved reports yet &mdash; run a scan or adjust the filters to find one";}
  catch(e){document.getElementById("reps").textContent="unavailable"}}
 async function viewReport(id){const r=await api("/api/reports/"+id);
  window._repHost=r.host_id||null;
  if(r.report)render(r.report);else status("report has no payload")}
-async function proposeFixes(id){
- const ps=await api("/api/reports/"+id+"/remediations",{method:"POST"});
- if(!ps.length){status("no safe fixes proposed for this report");return}
+async function proposeFixes(id,only){
+ let ps=await api("/api/reports/"+id+"/remediations",{method:"POST"});
+ if(only)ps=ps.filter(p=>p.remediation_id===only);
+ if(!ps.length){status(only?"no matching fix proposed for this control":"no safe fixes proposed for this report");return}
  window._props=Object.fromEntries(ps.map(p=>[p.proposal_id,p]));
  document.getElementById("diff").innerHTML="<h3>Proposed fixes (dry-run — nothing executed)</h3>"+
   ps.map(p=>`<div class="card"><b>${esc(p.title)}</b> `+
@@ -1939,19 +1940,27 @@ async function setDiff(which,id){
  document.getElementById("cmpstat").textContent=
   (which==="A"?"baseline A":"current B")+": "+(picked?picked.text:"");
  document.getElementById("cmpout").scrollIntoView({behavior:"smooth",block:"nearest"})}
-async function showComp(hostId){
+async function showComp(hostId,reportId){
  const fw=(document.getElementById("compfw")||{}).value||"auto";
  const c=await api("/api/hosts/"+hostId+"/compliance?framework="+fw);
+ const rid=reportId||c.report_id||"";
+ window._repHost=hostId;
+ const fixes=x=>{
+  const links=(x.remediations||[]).map(r=>rid
+   ?`<a onclick="proposeFixes('${esc(rid)}','${esc(r.id)}');return false">${esc(r.title)}</a> <span style="color:var(--dim)">${esc(r.id)}</span>`
+   :`${esc(r.title)} <span style="color:var(--dim)">${esc(r.id)}</span>`).join("<br>");
+  return links||(x.status==="fail"||x.status==="warn"?'<span style="color:var(--dim)">no matching fix in catalog</span>':"")};
  const rows=c.controls.map(x=>`<tr><td>${esc(x.control)}<br><span style="color:var(--dim)">${esc(x.title)}</span></td>`+
   `<td>${x.level}</td><td class="${x.status}"><b>${esc(String(x.status).toUpperCase())}</b></td>`+
-  `<td>${x.score??"n/a"}</td><td>${x.tests.map(t=>esc(t.test_id)).join(", ")}</td></tr>`).join("");
+  `<td>${x.score??"n/a"}</td><td>${x.tests.map(t=>esc(t.test_id)).join(", ")}</td>`+
+  `<td>${fixes(x)}</td></tr>`).join("");
  const secs=Object.entries(c.sections).map(([k,v])=>
   `<tr><td>${esc(v.section)}</td><td class="${v.score==null?"unknown":v.score>=75?"pass":v.score>=60?"warn":"fail"}"><b>${v.score??"n/a"}</b></td><td>${v.controls}</td></tr>`).join("");
  document.getElementById("diff").innerHTML=
   `<h3>CIS compliance: <span class="score ${c.overall_score==null?"unknown":lvl(c.overall_score)}">${c.overall_score??"n/a"}/100</span></h3>`+
   `<p class="hist">${esc(c.benchmark)} &mdash; coverage ${c.coverage.mapped_checks}/${c.coverage.total_checks} checks (${c.coverage.percent}%) &mdash; ${c.extended.length} extended (non-CIS) checks</p>`+
   `<h4>By section</h4><table><tr><th>Section</th><th>Score</th><th>Controls</th></tr>${secs}</table>`+
-  `<h4>Controls</h4><table><tr><th>Control</th><th>Level</th><th>Status</th><th>Score</th><th>Tests</th></tr>${rows}</table>`}
+  `<h4>Controls</h4><table><tr><th>Control</th><th>Level</th><th>Status</th><th>Score</th><th>Tests</th><th>Fixes</th></tr>${rows}</table>`}
 async function runDiff(){
  const a=document.getElementById("cmpA").value;
  const b=document.getElementById("cmpB").value;
@@ -2684,8 +2693,8 @@ def _compliance_controls_payload(framework: str) -> dict:
     return payload
 
 
-def _latest_completed_report(host_id: str) -> dict | None:
-    """Newest completed stored report payload for a host, if any."""
+def _latest_completed_report_entry(host_id: str) -> tuple[str, dict] | None:
+    """Newest completed stored report id and payload for a host, if any."""
     import json as _json
 
     for row in get_store().list_reports(host_id, limit=20):
@@ -2693,8 +2702,14 @@ def _latest_completed_report(host_id: str) -> dict | None:
             full = get_store().get_report(row["id"])
             if full and full.get("report_json"):
                 parsed: dict = _json.loads(full["report_json"])
-                return parsed
+                return str(row["id"]), parsed
     return None
+
+
+def _latest_completed_report(host_id: str) -> dict | None:
+    """Newest completed stored report payload for a host, if any."""
+    entry = _latest_completed_report_entry(host_id)
+    return entry[1] if entry else None
 
 
 def _check_compliance_framework(framework: str) -> None:
@@ -2716,14 +2731,16 @@ def _host_compliance_payload(host_id: str, framework: str) -> dict:
     _check_compliance_framework(framework)
     if not get_store().get_host(host_id):
         raise HTTPException(status_code=404, detail="unknown host")
-    latest = _latest_completed_report(host_id)
+    latest = _latest_completed_report_entry(host_id)
     if latest is None:
         raise HTTPException(status_code=409, detail="no completed report")
+    report_id, report = latest
     try:
-        result = compliance_summary(latest, framework)
+        result = compliance_summary(report, framework)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
+    result["report_id"] = report_id
     return result
 
 

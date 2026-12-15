@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compliance controls now link failed and warning checks to matching
+  remediation fixes: host compliance and evidence payloads include
+  per-control `remediations` metadata plus the source `report_id`, and
+  the dashboard control table opens the propose/approve fix flow for a
+  failed control (roadmap 80).
 - Remediation risk-badge taxonomy expanded with `reboot`,
   `data-loss-risk` and `irreversible` (primary or secondary
   `risk_badges`), plus per-badge approval policies: higher-risk badges

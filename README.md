@@ -561,6 +561,12 @@ stay blank instead of inventing a change).
   (worst contributing check wins), per-section scores, a 0–100 overall
   score, coverage (mapped vs total), and the non-CIS "extended" checks.
   The UI renders it with a framework picker.
+- Failed and warning controls carry a `remediations` list with each
+  matching fix's id, title, risk badges and approval requirement (using
+  the same test-ID/item matching as proposals). The host compliance
+  payload includes its `report_id`, and the dashboard's control table
+  links each failing control straight into that report's propose/approve
+  fix flow; the per-control evidence export includes the same links.
 
 ### Guided remediation (propose → approve → verify)
 
