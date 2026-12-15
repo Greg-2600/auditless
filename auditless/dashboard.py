@@ -1281,6 +1281,10 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="trend"></div>
 <div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select></div>
 </div>
+<div class="card"><h3 style="margin-top:0">Remediation metrics <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; MTTR &amp; fix success rate</span></h3>
+<div class="toolbar"><button style="margin:0" onclick="loadRemediationMetrics()">Refresh</button></div>
+<div id="remmetrics" class="hist">loading&hellip;</div>
+</div>
 <div class="card"><h3 style="margin-top:0">Compliance coverage <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; mapped vs extended checks</span></h3>
 <div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
 <button style="margin:0" onclick="loadCoverage()">Refresh</button></div>
@@ -1670,6 +1674,29 @@ async function loadFleet(force){
     `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`}).join("")+
    "</table>"):"no saved hosts yet &mdash; add one under Saved hosts below or run a manual scan";}
  catch(e){document.getElementById("fleet").textContent="unavailable"}}
+async function loadRemediationMetrics(){
+ const el=document.getElementById("remmetrics");
+ try{const m=await api("/api/remediation/metrics");
+  const rows=m.by_remediation||[];
+  const t=m.totals||{};
+  const active=rows.some(x=>(x.proposed||0)+(x.approved||0)+(x.applied||0)+
+   (x.preflight_failed||0)+(x.verification_succeeded||0)+
+   (x.verification_failed||0)+(x.verification_pending||0)>0);
+  if(!active){el.innerHTML="no remediation activity yet &mdash; propose a fix from a saved report to start tracking MTTR and success rate";return}
+  const pct=v=>v==null?"&ndash;":esc(String(v))+"%";
+  const secs=v=>v==null?"&ndash;":esc(String(v))+"s";
+  el.innerHTML=`<div><b>${esc(String(t.applied||0))}</b> applied &mdash; success rate: ${pct(t.success_rate)} &mdash; MTTR: ${secs(t.mttr_seconds)}</div>`+
+   "<table><tr><th>Fix</th><th>Checks</th><th>Proposed</th><th>Applied</th>"+
+   "<th>Preflight failed</th><th>Verified</th><th>Pending</th><th>Success</th><th>MTTR</th></tr>"+
+   rows.map(x=>`<tr><td>${esc(x.title||x.remediation_id)}<br><span style="color:var(--dim)">${esc(x.remediation_id)}</span></td>`+
+    `<td>${esc((x.test_ids||[]).join(", "))}</td>`+
+    `<td>${esc(String(x.proposed||0))}</td><td>${esc(String(x.applied||0))}</td>`+
+    `<td>${esc(String(x.preflight_failed||0))}</td>`+
+    `<td>${esc(String(x.verification_succeeded||0))}/${esc(String((x.verification_succeeded||0)+(x.verification_failed||0)))}</td>`+
+    `<td>${esc(String(x.verification_pending||0))}</td>`+
+    `<td>${pct(x.success_rate)}</td><td>${secs(x.mttr_seconds)}</td></tr>`).join("")+
+   "</table>";}
+ catch(e){el.textContent="unavailable"}}
 async function loadCoverage(){
  const fw=(document.getElementById("covfw")||{}).value||"cis-ubuntu22";
  const sum=document.getElementById("covsum"),un=document.getElementById("covunmapped");
@@ -2023,6 +2050,7 @@ loadCompareHosts();
 restoreReportFilters();
 loadReports();
 loadFleet();
+loadRemediationMetrics();
 loadCoverage();
 loadTrendHosts();
 loadHeatmap();
@@ -3535,6 +3563,18 @@ def api_remediation_catalog() -> list[dict]:
         }
         for r in REMEDIATIONS
     ]
+
+
+@app.get(
+    "/api/remediation/metrics",
+    summary="Remediation MTTR and fix success rate",
+    dependencies=_guarded,
+)
+def api_remediation_metrics() -> dict:
+    """Aggregate remediation outcomes from the latest 1000 audit records."""
+    from .remediations import remediation_metrics
+
+    return remediation_metrics(get_store())
 
 
 class RemediationApply(BaseModel):

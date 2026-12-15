@@ -6,7 +6,7 @@
 > Last refreshed 2026-12-14 after #275; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **93 shipped / 76 pending** (169 items). Suite: **1709 passed / 16 skipped** (e2e in CI).
+> Status: **94 shipped / 75 pending** (169 items). Suite: **1712 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -161,7 +161,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 99 — [P2] Remediation coverage matrix in docs (check → fix → risk → verify). `docs` (effort: S) (done: `docs/REMEDIATION_COVERAGE.md` is generated from the live catalog by `scripts/remediation_coverage.py`, lists every check/risk/verify mapping, and a test fails when the document is stale)
 - [x] 100 — [P2] Dangerous-fix guardrails (blocklist patterns like `rm -rf`, require typed confirmation). `remediation` (effort: S)
 - [ ] 101 — [P2] Fix testing against weakened-target fixtures (prove each fix flips its check in e2e). `tests` (effort: M)
-- [ ] 102 — [P2] Remediation metrics (MTTR per check, fix success rate) on fleet view. `dashboard` (effort: M)
+- [x] 102 — [P2] Remediation metrics (MTTR per check, fix success rate) on fleet view. `dashboard` (effort: M) (done: `GET /api/remediation/metrics` aggregates the latest audit trail into per-fix proposals, applies, preflight failures, verification success/failure/pending counts, success rate and apply-to-verify MTTR, and the dashboard Remediation metrics card renders them with a zero-activity empty state)
 
 ---
 

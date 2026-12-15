@@ -273,6 +273,139 @@ def fix_catalog_as_dicts(
     ]
 
 
+def remediation_metrics(store: Any) -> dict[str, Any]:
+    """Aggregate remediation outcomes from the audit trail.
+
+    MTTR is the elapsed time from ``remediation.apply`` to the terminal
+    verification audit record for successful fixes. Fix success rate is
+    successful verification scans divided by terminal verification scans;
+    pending verifications are tracked separately. Counts cover the latest
+    1000 audit records (matching ``Store.list_audit``'s cap).
+    """
+    records = sorted(
+        store.list_audit(limit=1000), key=lambda row: int(row.get("id", 0))
+    )
+    counts: dict[str, dict[str, int]] = {}
+
+    def bucket(remediation_id: str) -> dict[str, int]:
+        if remediation_id not in counts:
+            counts[remediation_id] = {
+                "proposed": 0,
+                "approved": 0,
+                "applied": 0,
+                "preflight_failed": 0,
+                "verification_succeeded": 0,
+                "verification_failed": 0,
+                "verification_pending": 0,
+            }
+        return counts[remediation_id]
+
+    for catalog_entry in REMEDIATIONS:
+        bucket(catalog_entry.id)
+
+    proposal_remediation: dict[str, str] = {}
+    apply_ts: dict[str, float] = {}
+    verify_jobs: dict[str, str] = {}
+    scan_terminal: dict[str, tuple[str, float]] = {}
+    action_counts = {
+        "remediation.propose": "proposed",
+        "remediation.approve": "approved",
+        "remediation.apply": "applied",
+        "remediation.preflight_failed": "preflight_failed",
+    }
+
+    for row in records:
+        action = str(row.get("action", ""))
+        target_id = str(row.get("target_id", ""))
+        detail = str(row.get("detail", ""))
+        timestamp = float(row.get("ts", 0.0))
+        if action in ("scan.completed", "scan.failed"):
+            scan_terminal[target_id] = (
+                "succeeded" if action == "scan.completed" else "failed",
+                timestamp,
+            )
+            continue
+        if action == "remediation.verify":
+            if target_id:
+                verify_jobs[target_id] = detail
+            continue
+        if action not in action_counts:
+            continue
+        if not detail:
+            continue
+        proposal_remediation[target_id] = detail
+        bucket(detail)[action_counts[action]] += 1
+        if action == "remediation.apply":
+            apply_ts[target_id] = timestamp
+
+    mttr_samples: dict[str, list[float]] = {}
+    for proposal_id, job_id in verify_jobs.items():
+        remediation_id = proposal_remediation.get(proposal_id, "unknown")
+        bucket(remediation_id)
+        outcome = scan_terminal.get(job_id)
+        if outcome is None:
+            bucket(remediation_id)["verification_pending"] += 1
+        elif outcome[0] == "succeeded":
+            bucket(remediation_id)["verification_succeeded"] += 1
+            if proposal_id in apply_ts:
+                elapsed = max(0.0, outcome[1] - apply_ts[proposal_id])
+                mttr_samples.setdefault(remediation_id, []).append(elapsed)
+        else:
+            bucket(remediation_id)["verification_failed"] += 1
+
+    catalog = {entry.id: entry for entry in fix_catalog()}
+    rows: list[dict[str, Any]] = []
+    for remediation_id in sorted(counts):
+        values = counts[remediation_id]
+        entry = catalog.get(remediation_id)
+        completed = values["verification_succeeded"] + values["verification_failed"]
+        samples = mttr_samples.get(remediation_id, [])
+        rows.append(
+            {
+                "remediation_id": remediation_id,
+                "title": entry.title if entry is not None else remediation_id,
+                "test_ids": list(entry.test_ids) if entry is not None else [],
+                **values,
+                "success_rate": (
+                    round(values["verification_succeeded"] / completed * 100, 1)
+                    if completed
+                    else None
+                ),
+                "mttr_seconds": (
+                    round(sum(samples) / len(samples), 1) if samples else None
+                ),
+            }
+        )
+
+    totals = {
+        key: sum(row[key] for row in rows)
+        for key in (
+            "proposed",
+            "approved",
+            "applied",
+            "preflight_failed",
+            "verification_succeeded",
+            "verification_failed",
+            "verification_pending",
+        )
+    }
+    terminal = totals["verification_succeeded"] + totals["verification_failed"]
+    all_samples = [sample for samples in mttr_samples.values() for sample in samples]
+    totals["success_rate"] = (
+        round(totals["verification_succeeded"] / terminal * 100, 1)
+        if terminal
+        else None
+    )
+    totals["mttr_seconds"] = (
+        round(sum(all_samples) / len(all_samples), 1) if all_samples else None
+    )
+    return {
+        "audit_records": len(records),
+        "totals": totals,
+        "by_remediation": rows,
+    }
+
+
 def render_fix_catalog_text(entries: Iterable[Remediation] | None = None) -> str:
     """Render the remediation catalog as a deterministic plain-text table."""
     selected = fix_catalog(entries)
