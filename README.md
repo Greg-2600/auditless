@@ -869,6 +869,9 @@ auditless checks show SSH-7408
 
 `checks show` prints one check's description, category, verdict and
 remediation links; unknown IDs exit non-zero with a pointer to `checks list`.
+A custom Pylint checker (`auditless/pylint_check_authoring.py`, loaded by
+`.pylintrc`) keeps every `check_*` function aligned with a literal category,
+a test ID and a remediation hint (see `docs/CHECK_AUTHORING.md`).
 
 ```json
 [

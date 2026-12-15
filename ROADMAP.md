@@ -6,7 +6,7 @@
 > Last refreshed 2026-12-15 after #284; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **100 shipped / 69 pending** (169 items). Suite: **1748 passed / 16 skipped** (e2e in CI).
+> Status: **101 shipped / 68 pending** (169 items). Suite: **1766 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -221,7 +221,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 144 — [P4] E2E live-fire range expansion (more distros in `tests/test_e2e.py`, weakened-target matrix). `tests` (effort: L)
 - [ ] 145 — [P4] Performance regression suite (per-check timings published as artifact). `perf` (effort: M)
 - [x] 146 — [P4] Type-strictness ratchet (mypy `disallow_untyped_defs` on new modules, grandfather old). `quality` (effort: M) (done: mypy enforces `disallow_untyped_defs` and `disallow_incomplete_defs` across the package)
-- [ ] 147 — [P4] Pylint custom checker for check-authoring rules (every check has test ID, category, remediation link). `quality` (effort: M)
+- [x] 147 — [P4] Pylint custom checker for check-authoring rules (every check has test ID, category, remediation link). `quality` (effort: M) (done: `auditless/pylint_check_authoring.py` loaded by `.pylintrc` enforces a literal category, registry/literal test ID and non-empty remediation hint on every `check_*` function via `W9701`–`W9703`, with synthetic and live-module tests)
 - [ ] 148 — [P4] Docs site (MkDocs + `docs/` as source, versioned per release, hosted on GH Pages). `docs` (effort: M)
 - [x] 149 — [P4] Check-authoring cookbook (`docs/CHECK_AUTHORING.md` mirroring `REMEDIATION_AUTHORING.md`) + template generator (`auditless new-check`). `docs` (effort: M) (done: `docs/CHECK_AUTHORING.md` documents the probe, registry, runner, compliance and test workflow, and `auditless new-check NAME --test-id ID` emits a validated, copy-paste scaffold using the live registry while refusing duplicate names and IDs)
 - [x] 150 — [P4] Architecture Decision Records (`docs/adr/`: naming, scheduler, store backend, auth model). `docs` (effort: S) (done: `docs/adr/` records Accepted decisions for naming, scheduler split, SQLite persistence, and bearer-token auth, with an index and a conformance test)

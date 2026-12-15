@@ -162,6 +162,24 @@ ruff check auditless tests
 black --check auditless tests
 ```
 
+## Lint enforcement
+
+A custom Pylint checker (`auditless/pylint_check_authoring.py`, loaded by
+`.pylintrc`) enforces the authoring metadata on every top-level `check_*`
+function in the `checks*.py` modules:
+
+- `W9701` (`check-authoring-missing-category`): a non-empty literal
+  `category = "..."` assignment is required.
+- `W9702` (`check-authoring-missing-test-id`): the function must be
+  registered in `CHECK_TEST_IDS` or assign a non-empty literal
+  `test_id = "..."`.
+- `W9703` (`check-authoring-missing-remediation`): every `_pass`, `_warn`,
+  `_fail` and `_unknown` call needs a non-empty remediation/recommendation
+  argument.
+
+The normal `pylint auditless/ --fail-under=10.0` gate runs these checks
+alongside the rest of the linters.
+
 ## Checklist before opening a PR
 
 - [ ] New test ID is unique and registered (`CHECK_TEST_IDS`).
