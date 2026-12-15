@@ -611,11 +611,20 @@ auditless fix export --id ssh-password-auth --id usb-storage --output fixes.sh
 auditless fix export --format sh
 # On the offline host
 sudo sh fixes.sh
+
+# Or carry the same fixes into configuration management
+auditless fix export --format ansible --output fixes-playbook.yml
+auditless fix export --format puppet --output fixes.pp
+auditless fix export --format chef --output fixes.rb
 ```
 
 Use `auditless fix list [--format json]` to discover catalog ids, risk,
-services, test IDs and preconditions without exporting scripts. Exported
-lines keep `sudo -S` and the same preflight guard as an approved apply.
+services, test IDs and preconditions without exporting scripts. Shell
+export lines keep `sudo -S` and the same preflight guard as an approved
+apply. Ansible (`become: true`), Puppet and Chef exports run as root,
+drop the interactive `sudo -S` prefix, keep the preflight guards, and
+refuse dangerous fixes because they need the shell export's typed
+confirmation.
 
 ### Unattended schedules, trends & drift alerts
 

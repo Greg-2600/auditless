@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-14 after #275; delivered items were verified
+> Last refreshed 2026-12-14 after #277; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **94 shipped / 75 pending** (169 items). Suite: **1712 passed / 16 skipped** (e2e in CI).
+> Status: **95 shipped / 74 pending** (169 items). Suite: **1725 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -156,7 +156,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 94 — [P2] Pre-flight safety checks (disk space, config syntax `sshd -t`/`visudo -c`, service existence) before apply. `remediation` (effort: M) (done: every fix declares read-only `preflight` probes — 50 MB free disk plus sshd binary and `sshd -t` for service fixes — and a failing probe aborts the apply with `409` and an audit record before any fix command runs)
 - [x] 95 — [P2] Post-apply service reload discipline (only touched services, `systemctl reload` preferred over restart). `remediation` (effort: S) (done: catalog entries declare `services`, SSH fixes prefer `systemctl reload` over legacy `service`/restart, and a conformance test rejects undeclared services or restarts in every fix script)
 - [x] 96 — [P2] Remediation audit-trail linkage (proposal/approval/apply/verify all hash-chained). `trust` (effort: S) (done: propose, approve, apply, preflight-failure and verify actions append hash-chained audit records, and the remediation test verifies the chain)
-- [ ] 97 — [P2] Ansible/Puppet/Chef export of approved fixes (take the verified fix to config management). `integrations` (effort: M)
+- [x] 97 — [P2] Ansible/Puppet/Chef export of approved fixes (take the verified fix to config management). `integrations` (effort: M) (done: `auditless fix export --format ansible|puppet|chef` renders reviewable playbook/manifest/recipe artifacts with the same preflight guards, root-run commands without interactive `sudo -S`, and dangerous-fix refusal; offline tests validate YAML and generated command strings)
 - [x] 98 — [P2] Shell-script export (`auditless fix export --format sh`) for air-gapped hosts. `cli` (effort: S) (done: `auditless fix export` renders every catalog fix, or a repeatable/comma-separated `--id` subset, as one reviewable POSIX shell script to stdout or `--output`, with risk/test-ID/precondition comments and tests)
 - [x] 99 — [P2] Remediation coverage matrix in docs (check → fix → risk → verify). `docs` (effort: S) (done: `docs/REMEDIATION_COVERAGE.md` is generated from the live catalog by `scripts/remediation_coverage.py`, lists every check/risk/verify mapping, and a test fails when the document is stale)
 - [x] 100 — [P2] Dangerous-fix guardrails (blocklist patterns like `rm -rf`, require typed confirmation). `remediation` (effort: S)

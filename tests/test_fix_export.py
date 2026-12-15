@@ -1,19 +1,26 @@
-"""Tests for offline remediation shell export and catalog (items 98, 166)."""
+"""Tests for offline remediation exports and catalog (items 97, 98, 166)."""
 
 import json
 import pathlib
+import re
 
 import pytest
+import yaml
 
 from auditless.cli import main
 from auditless.remediations import (
     DANGEROUS_PATTERNS,
+    EXPORT_FORMATS,
     REMEDIATIONS,
     Remediation,
     dangerous_commands,
     fix_catalog,
     fix_catalog_as_dicts,
+    render_ansible_export,
+    render_chef_export,
     render_fix_catalog_text,
+    render_fix_export,
+    render_puppet_export,
     render_shell_export,
 )
 
@@ -207,3 +214,140 @@ def test_export_gates_dangerous_fix_with_typed_confirmation() -> None:
     assert "read -r _auditless_confirm" in text
     assert "dangerous fix not confirmed" in text
     assert text.index("read -r") < text.index(entry.script[0])
+
+
+def test_render_fix_export_dispatches_formats() -> None:
+    """The dispatcher covers every supported format and rejects others."""
+    selected = [REMEDIATIONS[0]]
+    assert render_fix_export(selected) == render_shell_export(selected)
+    for fmt in EXPORT_FORMATS:
+        assert render_fix_export(None, fmt) == render_fix_export(None, fmt)
+    with pytest.raises(ValueError, match="unsupported export format"):
+        render_fix_export(fmt="powershell")
+
+
+def test_ansible_export_is_valid_playbook_without_interactive_sudo() -> None:
+    """Ansible export parses as YAML and keeps preflight guards."""
+    text = render_ansible_export()
+    assert text.startswith("---\n# Auditless remediation export for Ansible")
+    playbook = yaml.safe_load(text)
+    play = playbook[0]
+    assert play["hosts"] == "all"
+    assert play["become"] is True
+    assert len(play["tasks"]) == len(REMEDIATIONS)
+    assert {task["name"].split(":", 1)[0] for task in play["tasks"]} == {
+        entry.id for entry in REMEDIATIONS
+    }
+    assert "sudo -S " not in text
+    assert "# --- usb-storage:" in text
+    assert "# preconditions:" in text
+    usb = next(
+        task for task in play["tasks"] if task["name"].startswith("usb-storage:")
+    )
+    cmd = usb["ansible.builtin.shell"]["cmd"]
+    assert cmd.startswith("set -e\n")
+    assert "auditless: preflight failed; aborted" in cmd
+    assert "echo 'install usb-storage /bin/true'" in cmd
+
+
+def test_puppet_export_defines_class_with_guarded_execs() -> None:
+    """Puppet export wraps each fix in a preflight-guarded exec resource."""
+    text = render_puppet_export()
+    assert "class auditless_fixes {" in text
+    assert "include auditless_fixes" in text
+    assert "sudo -S " not in text
+    assert "auditless: preflight failed; aborted" in text
+    assert "provider  => 'shell'" in text
+    for entry in REMEDIATIONS:
+        assert f"exec {{ 'auditless-{entry.id}':" in text
+        assert f"# --- {entry.id}:" in text
+
+
+def test_puppet_export_escapes_quotes_and_backslashes() -> None:
+    """Puppet single-quoted strings escape both backslashes and quotes."""
+    entry = Remediation(
+        id="quote-fix",
+        title="Quote's \\ fix",
+        risk="safe",
+        description="d",
+        preconditions="p",
+        script=["echo 'a\\b'"],
+    )
+    text = render_puppet_export([entry])
+    assert "# --- quote-fix: Quote's \\ fix ---" in text
+    assert "\\'set -e" in text
+    assert "a\\\\b" in text
+
+
+def test_chef_export_defines_guarded_execute_resources() -> None:
+    """Chef export emits parseable command strings for every fix."""
+    text = render_chef_export()
+    assert "sudo -S " not in text
+    for entry in REMEDIATIONS:
+        assert f"execute 'auditless-{entry.id}' do" in text
+        assert f"# --- {entry.id}:" in text
+    pattern = re.compile(r"""command \['/bin/sh', '-c', ("(?:\\.|[^"\\])*")\]""")
+    matches = pattern.findall(text)
+    assert len(matches) == len(REMEDIATIONS)
+    programs = [json.loads(match) for match in matches]
+    assert all(program.startswith("set -e\n") for program in programs)
+    assert all("auditless: preflight failed; aborted" in p for p in programs)
+    assert any("install usb-storage /bin/true" in p for p in programs)
+
+
+def test_config_export_preserves_non_sudo_lines() -> None:
+    """Lines without the interactive prefix are kept verbatim."""
+    entry = Remediation(
+        id="plain",
+        title="Plain fix",
+        risk="safe",
+        description="d",
+        preconditions="p",
+        script=["echo hi", "sudo -S cp a b"],
+    )
+    text = render_chef_export([entry])
+    match = re.search(r"""command \['/bin/sh', '-c', ("(?:\\.|[^"\\])*")\]""", text)
+    assert match is not None
+    program = json.loads(match.group(1))
+    assert "echo hi\ncp a b\n" in program
+    assert "sudo -S" not in program
+
+
+@pytest.mark.parametrize(
+    "renderer",
+    [render_ansible_export, render_puppet_export, render_chef_export],
+)
+def test_config_exports_refuse_dangerous_fixes(renderer) -> None:
+    """Config management cannot prompt, so dangerous fixes require sh."""
+    with pytest.raises(ValueError, match="requires interactive confirmation"):
+        renderer([_dangerous_entry()])
+
+
+@pytest.mark.parametrize(
+    ("fmt", "marker"),
+    [
+        ("ansible", "hosts: all"),
+        ("puppet", "class auditless_fixes {"),
+        ("chef", "execute 'auditless-usb-storage' do"),
+    ],
+)
+def test_cli_exports_config_management_formats(
+    capsys: pytest.CaptureFixture[str], fmt: str, marker: str
+) -> None:
+    """The CLI exports selected fixes for each config management format."""
+    assert main(["fix", "export", "--format", fmt, "--id", "usb-storage"]) == 0
+    out = capsys.readouterr().out
+    assert marker in out
+    assert "sudo -S " not in out
+    assert "ssh-password-auth" not in out
+
+
+def test_cli_refuses_dangerous_fix_for_config_export(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A dangerous fix fails cleanly instead of emitting unguarded config."""
+    monkeypatch.setattr("auditless.remediations.REMEDIATIONS", [_dangerous_entry()])
+    assert main(["fix", "export", "--format", "ansible"]) == 2
+    err = capsys.readouterr().err
+    assert "requires interactive confirmation" in err
+    assert "use --format sh" in err
