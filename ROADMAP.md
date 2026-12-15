@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-15 after #280; delivered items were verified
+> Last refreshed 2026-12-15 after #281; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **97 shipped / 72 pending** (169 items). Suite: **1740 passed / 16 skipped** (e2e in CI).
+> Status: **98 shipped / 71 pending** (169 items). Suite: **1743 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -149,7 +149,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 87 — [P2] Least-privilege sudo scoping docs + scoped sudoers example (exact commands remediator needs, nothing more). `docs` (effort: S) (done: `docs/SUDO_SCOPING.md` and `examples/sudoers/auditless` grant only root-owned per-fix wrappers, with no passwordless shells or blanket ALL)
 - [ ] 88 — [P2] Approval workflow: propose → second-operator approve → apply (4-eyes for `service`+ risk). `api` (effort: M)
 - [ ] 89 — [P2] Scheduled remediation windows (apply only in maintenance window, auto-verify after). `scheduler` (effort: M)
-- [ ] 90 — [P2] Remediation history per host (what ran, when, by whom, before/after index). `dashboard` (effort: M)
+- [x] 90 — [P2] Remediation history per host (what ran, when, by whom, before/after index). `dashboard` (effort: M) (done: `GET /api/hosts/{id}/remediation-history` reconstructs each proposal from the audit trail with actor, timestamps, verification status and before/after hardening index plus delta; the dashboard Remediation history card renders it and client parity tests cover the route)
 - [x] 91 — [P2] `REMEDIATION_AUTHORING.md` conformance test (every entry has risk, idempotence proof, verify-check mapping). `tests` (effort: S) (done: every catalog entry carries an explicit `idempotence` proof, and the conformance test checks risk, non-empty metadata, unique IDs, and that `test_ids` are real registry checks)
 - [ ] 92 — [P2] Idempotence guarantee: re-applying a fix is a no-op (tested per remediation). `remediation` (effort: M)
 - [ ] 93 — [P2] Fix-plan bundles (one approval applies N related fixes as a transaction with per-step results). `api` (effort: M)

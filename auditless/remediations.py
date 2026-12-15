@@ -507,6 +507,163 @@ def remediation_metrics(store: Any) -> dict[str, Any]:
     }
 
 
+def remediation_history(
+    store: Any, host_id: str, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Per-host remediation outcomes reconstructed from the audit trail.
+
+    The API writes ``remediation.context`` (source report id) and
+    ``remediation.host`` (target host id) next to the existing propose,
+    approve, apply and verify records, so metrics stay unchanged while the
+    history can still link a proposal to its host. Verification job ids are
+    stored report ids, which supply the before/after hardening index.
+    Newest activity is returned first.
+    """
+    records = sorted(
+        store.list_audit(limit=1000), key=lambda row: int(row.get("id", 0))
+    )
+    entries: dict[str, dict[str, Any]] = {}
+
+    def entry_for(proposal_id: str) -> dict[str, Any]:
+        if proposal_id not in entries:
+            entries[proposal_id] = {
+                "proposal_id": proposal_id,
+                "host_id": "",
+                "remediation_id": "",
+                "report_id": "",
+                "proposed_at": None,
+                "proposed_by": "",
+                "approved_at": None,
+                "approved_by": "",
+                "applied_at": None,
+                "applied_by": "",
+                "preflight_failed_at": None,
+                "preflight_failed_by": "",
+                "verify_started_at": None,
+                "verify_started_by": "",
+                "verification_job_id": "",
+                "_last_ts": 0.0,
+            }
+        return entries[proposal_id]
+
+    for row in records:
+        action = str(row.get("action", ""))
+        proposal_id = str(row.get("target_id", ""))
+        detail = str(row.get("detail", ""))
+        actor = str(row.get("actor", ""))
+        timestamp = float(row.get("ts", 0.0))
+        if action == "remediation.propose" and proposal_id:
+            entry = entry_for(proposal_id)
+            entry["remediation_id"] = detail or entry["remediation_id"]
+            entry["proposed_at"] = timestamp
+            entry["proposed_by"] = actor
+            entry["_last_ts"] = max(entry["_last_ts"], timestamp)
+        elif action == "remediation.context" and proposal_id:
+            entry = entry_for(proposal_id)
+            entry["report_id"] = detail
+            entry["_last_ts"] = max(entry["_last_ts"], timestamp)
+        elif action == "remediation.host" and proposal_id:
+            entry = entry_for(proposal_id)
+            entry["host_id"] = detail
+            entry["_last_ts"] = max(entry["_last_ts"], timestamp)
+        elif action == "remediation.approve" and proposal_id:
+            entry = entry_for(proposal_id)
+            entry["approved_at"] = timestamp
+            entry["approved_by"] = actor
+            entry["_last_ts"] = max(entry["_last_ts"], timestamp)
+        elif action == "remediation.apply" and proposal_id:
+            entry = entry_for(proposal_id)
+            entry["applied_at"] = timestamp
+            entry["applied_by"] = actor
+            entry["_last_ts"] = max(entry["_last_ts"], timestamp)
+        elif action == "remediation.preflight_failed" and proposal_id:
+            entry = entry_for(proposal_id)
+            entry["preflight_failed_at"] = timestamp
+            entry["preflight_failed_by"] = actor
+            entry["_last_ts"] = max(entry["_last_ts"], timestamp)
+        elif action == "remediation.verify" and proposal_id:
+            entry = entry_for(proposal_id)
+            entry["verification_job_id"] = detail
+            entry["verify_started_at"] = timestamp
+            entry["verify_started_by"] = actor
+            entry["_last_ts"] = max(entry["_last_ts"], timestamp)
+
+    catalog = {entry.id: entry for entry in fix_catalog()}
+    history: list[dict[str, Any]] = []
+    for proposal_id, entry in sorted(
+        entries.items(), key=lambda item: (-item[1]["_last_ts"], item[0])
+    ):
+        if entry["host_id"] != host_id:
+            continue
+        report_id = entry["report_id"]
+        before_row = store.get_report(report_id) if report_id else None
+        before_index = (
+            before_row.get("hardening_index") if before_row is not None else None
+        )
+        job_id = entry["verification_job_id"]
+        after_row = store.get_report(job_id) if job_id else None
+        after_index = (
+            after_row.get("hardening_index") if after_row is not None else None
+        )
+        verify_status: str | None = None
+        if job_id:
+            if after_row is None:
+                verify_status = "verification_pending"
+            elif after_row.get("status") == "done":
+                verify_status = "verified"
+            elif after_row.get("status") == "error":
+                verify_status = "verification_failed"
+            else:
+                verify_status = "verification_pending"
+        if entry["preflight_failed_at"] is not None:
+            status = "preflight_failed"
+            actor = entry["preflight_failed_by"]
+            timestamp = entry["preflight_failed_at"]
+        elif entry["applied_at"] is not None:
+            status = verify_status or "applied"
+            actor = entry["applied_by"]
+            timestamp = entry["applied_at"]
+        elif entry["approved_at"] is not None:
+            status = "approved"
+            actor = entry["approved_by"]
+            timestamp = entry["approved_at"]
+        else:
+            status = "proposed"
+            actor = entry["proposed_by"]
+            timestamp = entry["proposed_at"]
+        remediation_id = entry["remediation_id"]
+        fix = catalog.get(remediation_id)
+        delta = (
+            after_index - before_index
+            if isinstance(after_index, int) and isinstance(before_index, int)
+            else None
+        )
+        history.append(
+            {
+                "proposal_id": proposal_id,
+                "host_id": host_id,
+                "remediation_id": remediation_id,
+                "title": fix.title if fix is not None else remediation_id,
+                "risk": fix.risk if fix is not None else "",
+                "test_ids": list(fix.test_ids) if fix is not None else [],
+                "report_id": report_id,
+                "status": status,
+                "actor": actor,
+                "timestamp": timestamp,
+                "proposed_at": entry["proposed_at"],
+                "approved_at": entry["approved_at"],
+                "applied_at": entry["applied_at"],
+                "preflight_failed_at": entry["preflight_failed_at"],
+                "verify_started_at": entry["verify_started_at"],
+                "verification_job_id": job_id,
+                "before_index": before_index,
+                "after_index": after_index,
+                "delta": delta,
+            }
+        )
+    return history[: max(1, min(limit, 500))]
+
+
 def render_fix_catalog_text(entries: Iterable[Remediation] | None = None) -> str:
     """Render the remediation catalog as a deterministic plain-text table."""
     selected = fix_catalog(entries)
