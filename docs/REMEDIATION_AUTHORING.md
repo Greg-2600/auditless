@@ -91,6 +91,9 @@ Remediation(
 - [ ] Dry-run (`GET /api/remediations`, propose endpoint) shows the script,
       preflight probes and `preview` targets; preview transforms match the
       script and are idempotent (a second pass produces an empty diff).
+      Applying snapshots those preview targets first, and
+      `POST /api/remediations/{proposal_id}/rollback` restores them before a
+      verification rescan, so rollback stays deterministic too.
 - [ ] Unit test: propose matches the finding; preflight failures abort; apply
       executes lines in order with `use_cache=False` (see
       `tests/test_remediations.py`). The shared

@@ -617,6 +617,13 @@ a Preview diff button (read-only file fetch over SSH showing the unified
 diff the fix would make) and an Approve & apply button with live results.
 The preview route is `POST /api/remediations/{proposal_id}/preview`
 (`ApiClient.preview_remediation`); it never runs preflight or fix commands.
+Before an approved fix runs, the pre-fix contents of its preview target
+files are snapshotted over SSH (if the backup fails, no fix command runs).
+`POST /api/remediations/{proposal_id}/rollback`
+(`ApiClient.rollback_remediation`) restores those files (or removes files
+that did not exist) as root, then starts a verification rescan; the UI
+offers a **Rollback fix** button after apply. Rollback snapshots live with
+the in-memory proposal, like approvals.
 The badge taxonomy is
 `safe` (file writes), `service` (reloads a service), `reboot`,
 `data-loss-risk` and `irreversible`; an entry may carry secondary

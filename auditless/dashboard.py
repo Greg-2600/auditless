@@ -2007,8 +2007,24 @@ async function approveFix(pid){
   `<td>${esc((x.stdout||x.stderr||"").slice(0,200))}</td></tr>`).join("");
  document.getElementById("diff").innerHTML+=
   `<h3>Apply results</h3><table><tr><th>Command</th><th>Exit</th><th>Output</th></tr>${rows}</table>`+
-  `<p class="hist">Verification scan: <a onclick="show('${r.verification_job_id}')">${r.verification_job_id}</a> (polls automatically)</p>`;
+  `<p class="hist">Verification scan: <a onclick="show('${r.verification_job_id}')">${r.verification_job_id}</a> (polls automatically)</p>`+
+  `<button onclick="rollbackFix('${pid}')">Rollback fix</button><div id="fixroll-${pid}" class="hist"></div>`;
  cur=r.verification_job_id;poll();loadHist();}
+async function rollbackFix(pid){
+ const pw=prompt("SSH/sudo password to roll back the fix (empty for key-auth hosts):","")||"";
+ const hid=window._repHost||(hostsel.value||prompt("Host id to roll back:","")||"");
+ if(!hid){status('<span class="err">no host selected</span>');return}
+ const out=document.getElementById("fixroll-"+pid);
+ try{const r=await api("/api/remediations/"+pid+"/rollback",{method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({host_id:hid,password:pw})});
+  const rows=r.results.map(x=>`<tr><td><code>${esc(x.command.slice(0,60))}</code></td>`+
+   `<td class="${x.exit_code===0?"pass":"fail"}"><b>${x.exit_code}</b></td>`+
+   `<td>${esc((x.stdout||x.stderr||"").slice(0,200))}</td></tr>`).join("");
+  if(out)out.innerHTML=`<h4>Rollback results</h4><table><tr><th>Command</th><th>Exit</th><th>Output</th></tr>${rows}</table>`+
+   `<p>Rollback verification scan: <a onclick="show('${r.verification_job_id}')">${r.verification_job_id}</a></p>`;
+  cur=r.verification_job_id;poll();loadHist();}
+ catch(e){if(out)out.textContent="rollback failed: "+e.message}}
 async function delReport(id){await api("/api/reports/"+id,{method:"DELETE"});loadReports()}
 async function setDiff(which,id){
  const sel=document.getElementById(which==="A"?"cmpA":"cmpB");
@@ -3725,6 +3741,16 @@ class RemediationApply(BaseModel):
     )
 
 
+class RemediationRollbackRequest(BaseModel):
+    """Host target for restoring the pre-apply rollback snapshot."""
+
+    host_id: str
+    password: SecretStr | None = Field(
+        default=None,
+        description="SSH/sudo password (memory-only; key hosts may omit).",
+    )
+
+
 @app.post(
     "/api/reports/{report_id}/remediations",
     summary="Propose fixes for a report (dry-run)",
@@ -3865,9 +3891,11 @@ def api_apply_remediation(
     """Execute the proposal script over SSH, then start a verify rescan.
 
     Returns per-command results plus the verification job id; poll the
-    job and diff to prove the finding flipped.
+    job and diff to prove the finding flipped. Touched preview files are
+    snapshotted before the fix runs so ``.../rollback`` can restore them.
     """
     from .checks import _run, reset_command_cache
+    from .remediations import preview_fetch_command
     from .ssh_client import SSHSession, invalidate_sessions
 
     with _proposals_lock:
@@ -3909,6 +3937,8 @@ def api_apply_remediation(
     preflight_results = []
     results = []
     failed_preflight = ""
+    snapshot: dict[str, str | None] = {}
+    snapshot_failure = ""
     try:
         with SSHSession(
             hostname=base["hostname"],
@@ -3933,6 +3963,21 @@ def api_apply_remediation(
                     failed_preflight = line
                     break
             if not failed_preflight:
+                for path in proposal.get("preview_files", []):
+                    code, out, err = _run(
+                        ssh,
+                        preview_fetch_command(path),
+                        password,
+                        use_cache=False,
+                    )
+                    if code == 0:
+                        snapshot[path] = out
+                    elif code == 3:
+                        snapshot[path] = None
+                    else:
+                        snapshot_failure = f"{path}: {(err or out)[-200:]}"
+                        break
+            if not failed_preflight and not snapshot_failure:
                 for line in proposal["script"]:
                     code, out, err = _run(ssh, line, password, use_cache=False)
                     results.append(
@@ -3962,6 +4007,27 @@ def api_apply_remediation(
                 "results": preflight_results,
             },
         )
+    if snapshot_failure:
+        _audit(
+            actor,
+            "remediation.snapshot_failed",
+            "remediation",
+            proposal_id,
+            proposal["remediation_id"],
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "rollback snapshot failed; no fix commands were run",
+                "error": snapshot_failure,
+            },
+        )
+
+    with _proposals_lock:
+        stored = _proposals.get(proposal_id)
+        if stored is not None:
+            stored["rollback_snapshot"] = snapshot
+            stored["rollback_host_id"] = data.host_id
 
     # The fix may restart services (sshd); drop pooled sessions so the
     # verification rescan redials instead of racing a dying connection.
@@ -3990,6 +4056,106 @@ def api_apply_remediation(
     return {
         "preflight": preflight_results,
         "results": results,
+        "verification_job_id": job.id,
+        "rollback_available": True,
+        "snapshot_files": sorted(snapshot),
+    }
+
+
+@app.post(
+    "/api/remediations/{proposal_id}/rollback",
+    summary="Restore the pre-apply snapshot and verify with a rescan",
+    dependencies=_guarded,
+)
+def api_rollback_remediation(
+    proposal_id: str,
+    data: RemediationRollbackRequest,
+    actor: str = Depends(require_token),
+) -> dict:
+    """Restore files backed up before an apply, then start a verify rescan."""
+    from .checks import _run, reset_command_cache
+    from .remediations import rollback_commands
+    from .ssh_client import SSHSession, invalidate_sessions
+
+    with _proposals_lock:
+        proposal = _proposals.get(proposal_id)
+        snapshot = (
+            dict(proposal["rollback_snapshot"])
+            if proposal is not None and "rollback_snapshot" in proposal
+            else None
+        )
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="unknown proposal")
+    if snapshot is None:
+        raise HTTPException(
+            status_code=409,
+            detail="no rollback snapshot; apply this fix before rolling back",
+        )
+    if proposal.get("rollback_host_id") != data.host_id:
+        raise HTTPException(
+            status_code=400,
+            detail="rollback host must match the host that applied the fix",
+        )
+    try:
+        base, run_params = resolve_host_scan(
+            data.host_id,
+            {"password": data.password.get_secret_value() if data.password else ""},
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    password = run_params.get("password", "")
+    results = []
+    try:
+        with SSHSession(
+            hostname=base["hostname"],
+            username=base["username"],
+            password=password,
+            port=base["port"],
+            timeout=10.0,
+            key_path=base.get("key_path") or None,
+        ) as ssh:
+            reset_command_cache()
+            for line in rollback_commands(snapshot):
+                code, out, err = _run(ssh, line, password, use_cache=False)
+                results.append(
+                    {
+                        "command": line,
+                        "exit_code": code,
+                        "stdout": out[-500:],
+                        "stderr": err[-500:],
+                    }
+                )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"rollback failed: {exc}") from exc
+
+    invalidate_sessions(base["hostname"], base["port"], base["username"])
+    _audit(
+        actor,
+        "remediation.rollback",
+        "remediation",
+        proposal_id,
+        proposal["remediation_id"],
+    )
+    job = start_scan({**base, "password": password})
+    _audit(
+        actor,
+        "remediation.rollback_verify",
+        "remediation",
+        proposal_id,
+        job.id,
+    )
+    worker = threading.Thread(
+        target=_run_job, args=(job, {**run_params}, data.host_id, actor)
+    )
+    worker.daemon = True
+    worker.start()
+    return {
+        "proposal_id": proposal_id,
+        "results": results,
+        "reverted_files": sorted(snapshot),
         "verification_job_id": job.id,
     }
 
