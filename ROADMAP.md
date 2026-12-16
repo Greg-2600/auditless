@@ -6,7 +6,7 @@
 > Last refreshed 2026-12-16 after #288; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **106 shipped / 63 pending** (169 items). Suite: **1813 passed / 16 skipped** (e2e in CI).
+> Status: **107 shipped / 62 pending** (169 items). Suite: **1813 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -90,7 +90,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 46 — [P2] Threshold policies per group (not just per host) + hysteresis (no flapping alerts). `scheduler` (effort: M)
 - [x] 47 — [P2] Drift-alert digest mode (daily summary instead of per-run spam). `scheduler` (effort: S) (done: `notify_on=digest` batches a 24-hour window into one `scan.digest` event and records `digest.sent`, so restarts do not repeat the daily summary)
 - [ ] 48 — [P2] Fleet concurrency auto-tuning (bounded pool already — add load-adaptive sizing + `--fleet-jobs`). `engine` (effort: M)
-- [ ] 49 — [P2] Fleet scan queue with priorities + cancellation. `api` (effort: M)
+- [x] 49 — [P2] Fleet scan queue with priorities + cancellation. `api` (effort: M) (done: `POST /api/fleet/scan` queues work behind a bounded worker pool ordered by `priority`/`host_priorities`, `GET /api/fleet/queue` reports active jobs by priority, and `POST /api/scans/{id}/cancel` cancels queued jobs immediately or discards a running scan's report cooperatively with `scan.cancel` audit records; `ApiClient.fleet_scan`, `fleet_queue` and `cancel_scan` cover the routes)
 - [x] 50 — [P2] Host health (SSH reachability) pre-check with cached status + last-seen. `dashboard` (effort: S) (done: `/api/fleet/health` probes saved hosts per SSH port with a 60-second cache, reports last-seen from the newest stored report, and the dashboard fleet table shows cached status with a forced-refresh action)
 - [ ] 51 — [P2] Bastion 3-hop chains + per-hop key types audit; document `AllowTcpForwarding` requirement per hop. `ssh` (effort: M)
 - [ ] 52 — [P2] SSH certificate auth support (in addition to keys/passwords). `ssh` (effort: M)
