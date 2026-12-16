@@ -1219,8 +1219,29 @@ overflow:hidden;padding:3px;color:#fff;font-size:11px;line-height:1.15}
 overflow:hidden;text-overflow:ellipsis}
 .hmempty{position:absolute;inset:0;display:flex;align-items:center;
 justify-content:center;color:var(--dim)}
+.skip{position:absolute;left:-9999px;top:0;z-index:100;background:var(--acc);
+color:#fff;padding:8px 12px;border-radius:0 0 6px 0;text-decoration:none}
+.skip:focus{left:0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,
+textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);
+outline-offset:2px}
+@media (max-width:720px){
+ body{padding:12px}
+ .row{grid-template-columns:1fr!important}
+ .card{overflow-x:auto}
+ .toolbar{flex-wrap:wrap}
+ .toolbar input,.toolbar select{min-width:0;flex:1 1 100%}
+ .toolbar button{flex:1 1 auto}
+ button{min-height:44px}
+ input,select,textarea{font-size:16px}
+ .score{font-size:36px}
+ .heatmap{height:320px}
+}
 @media print{
  body{background:#fff;color:#000;padding:0}
+ .skip{display:none!important}
  body>.wrap>*:not(#result){display:none!important}
  .wrap{max-width:none;margin:0}
  #result .card{background:#fff;border-color:#bbb;break-inside:avoid}
@@ -1232,13 +1253,16 @@ justify-content:center;color:var(--dim)}
 </style>
 </head>
 <body>
-<div class="wrap">
+<a class="skip" href="#main">Skip to main content</a>
+<main id="main" class="wrap" tabindex="-1">
+<header>
 <h1>Auditless</h1>
 <div class="sub">Agentless Linux security scanner &mdash; hardening index, checks &amp; remediation &mdash; <a style="color:var(--acc)" href="/docs">API reference (Swagger)</a>
 <button id="themeBtn" style="margin:0;padding:4px 10px;font-size:12px" onclick="toggleTheme()" aria-label="Switch to light theme">Light mode</button></div>
+</header>
 <div class="card" id="tokbar" style="display:none;border-color:var(--yel)">
 <h3 style="margin-top:0">API token required</h3>
-<div class="toolbar"><input id="tokinput" type="password" placeholder="paste bearer token"></div>
+<div class="toolbar"><input id="tokinput" type="password" placeholder="paste bearer token" aria-label="API token"></div>
 <div class="toolbar"><button style="margin:0" onclick="saveTok()">Save for this tab</button>
 <button style="margin:0" onclick="clearTok()">Clear</button></div>
 <div class="note">Set <code>AUDITLESS_TOKEN</code> on the server. The token lives in
@@ -1246,19 +1270,19 @@ session storage only &mdash; never persisted.</div>
 </div>
 <div class="card">
 <h3 style="margin-top:0">Search <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts, reports, check IDs &amp; CVEs (Ctrl+K)</span></h3>
-<div class="toolbar"><input id="searchq" placeholder="web-01, FIRE-4512, CVE-2024-&hellip;" oninput="runSearch()"></div>
-<div id="searchres" class="hist">type a hostname, test ID or CVE to search saved data</div>
+<div class="toolbar"><input id="searchq" placeholder="web-01, FIRE-4512, CVE-2024-&hellip;" oninput="runSearch()" aria-label="Search hosts, reports, checks and CVEs"></div>
+<div id="searchres" class="hist" aria-live="polite">type a hostname, test ID or CVE to search saved data</div>
 </div>
 <div class="card">
 <h3 style="margin-top:0">New scan</h3>
-<div style="margin-bottom:8px"><label>Saved host (optional &mdash; overrides manual fields)</label><select id="hostsel" onchange="hostPick()"><option value="">manual entry</option></select></div>
+<div style="margin-bottom:8px"><label for="hostsel">Saved host (optional &mdash; overrides manual fields)</label><select id="hostsel" onchange="hostPick()"><option value="">manual entry</option></select></div>
 <div class="row">
-<div><label>Hostname / IP</label><input id="host" placeholder="192.168.1.100"></div>
-<div><label>SSH username</label><input id="user" placeholder="admin"></div>
-<div><label>SSH password</label><input id="pass" type="password" placeholder="required"></div>
-<div><label>SSH port</label><input id="port" value="22"></div>
+<div><label for="host">Hostname / IP</label><input id="host" placeholder="192.168.1.100"></div>
+<div><label for="user">SSH username</label><input id="user" placeholder="admin"></div>
+<div><label for="pass">SSH password</label><input id="pass" type="password" placeholder="required"></div>
+<div><label for="port">SSH port</label><input id="port" value="22"></div>
 </div>
-<div style="margin-bottom:8px"><label>Network range (optional &mdash; scans every host with the port above open)</label>
+<div style="margin-bottom:8px"><label for="net">Network range (optional &mdash; scans every host with the port above open)</label>
 <input id="net" placeholder="192.168.1.0/24 or 192.168.1.10-20" style="max-width:420px"></div>
 <div class="opts">
 <label><input type="checkbox" id="strict"> strict host-key checking</label>
@@ -1269,11 +1293,11 @@ session storage only &mdash; never persisted.</div>
 <div class="note">A range probes each address for open SSH first, then scans only responsive hosts
 (up to 256 addresses; CIDR, hyphen range or single IP). Password stays in server memory for the
 run only &mdash; never stored or logged. Binds to localhost; do not expose without auth + TLS.</div>
-<div id="status" style="margin-top:10px"></div>
+<div id="status" style="margin-top:10px" role="status" aria-live="polite"></div>
 </div>
 <div class="card"><h3 style="margin-top:0">Recent scans (this session)</h3><div id="hist" class="hist">loading&hellip;</div></div>
 <div class="card"><h3 style="margin-top:0">API tokens</h3>
-<div class="toolbar"><input id="tokname" placeholder="token name (e.g. ci-pipe)"></div>
+<div class="toolbar"><input id="tokname" placeholder="token name (e.g. ci-pipe)" aria-label="Token name"></div>
 <button style="margin:0" onclick="addToken()">Create token</button>
 <div id="tokout" class="hist" style="margin-top:8px"></div>
 <div id="toks" class="hist" style="margin-top:8px">loading&hellip;</div></div>
@@ -1287,26 +1311,26 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <button style="margin:0" onclick="scanFleet()">Scan all (parallel)</button></div>
 <div id="fleet" class="hist">loading&hellip;</div>
 <div id="trend"></div>
-<div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select></div>
+<div class="toolbar"><select id="compfw" aria-label="Fleet compliance framework"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select></div>
 </div>
 <div class="card"><h3 style="margin-top:0">Remediation metrics <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; MTTR &amp; fix success rate</span></h3>
 <div class="toolbar"><button style="margin:0" onclick="loadRemediationMetrics()">Refresh</button></div>
 <div id="remmetrics" class="hist">loading&hellip;</div>
 </div>
 <div class="card"><h3 style="margin-top:0">Remediation history <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; per host, before/after index</span></h3>
-<div class="toolbar"><select id="rhhost" onchange="loadRemediationHistory()"></select>
+<div class="toolbar"><select id="rhhost" onchange="loadRemediationHistory()" aria-label="Remediation history host"></select>
 <button style="margin:0" onclick="loadRemediationHistory()">Refresh</button></div>
 <div id="remhist" class="hist">select a host to see remediation history</div>
 </div>
 <div class="card"><h3 style="margin-top:0">Compliance coverage <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; mapped vs extended checks</span></h3>
-<div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
+<div class="toolbar"><select id="covfw" onchange="loadCoverage()" aria-label="Compliance coverage framework"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
 <button style="margin:0" onclick="loadCoverage()">Refresh</button></div>
 <div id="covsum" class="hist">loading&hellip;</div>
 <div id="covunmapped" class="hist"></div>
 </div>
 <div class="card"><h3 style="margin-top:0">Compliance trend <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; score over time, section deltas</span></h3>
-<div class="toolbar"><select id="cthost" onchange="loadComplianceTrend()"></select>
-<select id="ctfw" onchange="loadComplianceTrend()"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
+<div class="toolbar"><select id="cthost" onchange="loadComplianceTrend()" aria-label="Compliance trend host"></select>
+<select id="ctfw" onchange="loadComplianceTrend()" aria-label="Compliance trend framework"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
 <button style="margin:0" onclick="loadComplianceTrend()">Refresh</button></div>
 <div id="ctsum" class="hist">select a host &mdash; add one under Saved hosts below to track compliance over time</div>
 <div id="ctdelta" class="hist"></div>
@@ -1314,7 +1338,7 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 </div>
 <div class="card"><h3 style="margin-top:0">Heatmap <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts / issues at a glance</span></h3>
 <div class="toolbar">
-<select id="hmmode" onchange="loadHeatmap()" style="max-width:180px"><option value="host">by host</option><option value="issue">by issue</option></select>
+<select id="hmmode" onchange="loadHeatmap()" style="max-width:180px" aria-label="Heatmap mode"><option value="host">by host</option><option value="issue">by issue</option></select>
 <button style="margin:0" onclick="loadHeatmap()">Refresh</button>
 </div>
 <div id="hmlegend" class="note"></div>
@@ -1323,45 +1347,45 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 </div>
 <div class="card"><h3 style="margin-top:0">Scan schedules</h3>
 <div class="row" style="grid-template-columns:1fr 1fr 140px 120px">
-<div><label>Host</label><select id="schedhost"></select></div>
-<div><label>Name</label><input id="schedname" placeholder="nightly"></div>
-<div><label>Cron</label><input id="schedcron" value="0 3 * * *"></div>
-<div><label>Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option><option value="digest">digest (daily summary)</option></select></div>
+<div><label for="schedhost">Host</label><select id="schedhost"></select></div>
+<div><label for="schedname">Name</label><input id="schedname" placeholder="nightly"></div>
+<div><label for="schedcron">Cron</label><input id="schedcron" value="0 3 * * *"></div>
+<div><label for="schednotify">Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option><option value="digest">digest (daily summary)</option></select></div>
 </div>
 <div class="row" style="grid-template-columns:1fr 120px">
-<div><label>Webhook URL (optional, stored server-side, never shown)</label><input id="schedhook" placeholder="https://hooks.example.com/..."></div>
-<div><label>Min index</label><input id="schedmin" placeholder="70"></div>
+<div><label for="schedhook">Webhook URL (optional, stored server-side, never shown)</label><input id="schedhook" placeholder="https://hooks.example.com/..."></div>
+<div><label for="schedmin">Min index</label><input id="schedmin" placeholder="70"></div>
 </div>
 <button onclick="addSched()">Add schedule</button>
 <div id="scheds" class="hist" style="margin-top:10px">loading&hellip;</div>
 </div>
 <div class="card"><h3 style="margin-top:0">Compare reports <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; pick any two runs for a host</span></h3>
 <div class="row" style="grid-template-columns:1fr 1fr 1fr 130px">
-<div><label>Host</label><select id="cmpHost" onchange="loadCompareReports()"><option value="">all saved reports</option></select></div>
-<div><label>Baseline (A)</label><select id="cmpA"></select></div>
-<div><label>Current (B)</label><select id="cmpB"></select></div>
+<div><label for="cmpHost">Host</label><select id="cmpHost" onchange="loadCompareReports()"><option value="">all saved reports</option></select></div>
+<div><label for="cmpA">Baseline (A)</label><select id="cmpA"></select></div>
+<div><label for="cmpB">Current (B)</label><select id="cmpB"></select></div>
 <div><label>&nbsp;</label><button id="cmpGo" style="margin:0" onclick="runDiff()" disabled>Compare</button></div>
 </div>
 <div class="note">Checks are matched by test ID; the newest 200 reports for the selected host are listed. The A/B shortcuts in Saved reports prefill these selectors.</div>
 <div class="toolbar"><button style="margin:0" onclick="loadCompareHosts()">Refresh list</button></div>
-<div id="cmpstat" class="hist"></div><div id="cmpout"></div></div>
+<div id="cmpstat" class="hist" aria-live="polite"></div><div id="cmpout"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved reports (persisted)</h3>
 <div class="row" style="grid-template-columns:1fr 150px 150px 150px 140px">
-<div><label>Host contains</label><input id="repq" placeholder="web-01" onchange="loadReports()"></div>
-<div><label>Status</label><select id="repstatus" onchange="loadReports()"><option value="">any</option><option value="done">done</option><option value="error">error</option></select></div>
-<div><label>Since (UTC date)</label><input id="repsince" type="date" onchange="loadReports()"></div>
-<div><label>Until (UTC date)</label><input id="repuntil" type="date" onchange="loadReports()"></div>
+<div><label for="repq">Host contains</label><input id="repq" placeholder="web-01" onchange="loadReports()"></div>
+<div><label for="repstatus">Status</label><select id="repstatus" onchange="loadReports()"><option value="">any</option><option value="done">done</option><option value="error">error</option></select></div>
+<div><label for="repsince">Since (UTC date)</label><input id="repsince" type="date" onchange="loadReports()"></div>
+<div><label for="repuntil">Until (UTC date)</label><input id="repuntil" type="date" onchange="loadReports()"></div>
 <div><label>&nbsp;</label><button style="margin:0" onclick="copyReportView()">Copy view link</button></div>
 </div>
 <div class="toolbar"><button style="margin:0" onclick="loadReports()">Refresh</button><span class="note">Filters sync to the URL; copy it to share this view.</span></div>
 <div id="reps" class="hist">loading&hellip;</div><div id="diff"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved hosts</h3>
 <div class="row" style="grid-template-columns:1fr 1fr 1fr 100px 110px">
-<div><label>Name</label><input id="hname" placeholder="prod-web-01"></div>
-<div><label>Hostname / IP</label><input id="hhost" placeholder="192.168.1.100"></div>
-<div><label>SSH username</label><input id="huser" placeholder="admin"></div>
-<div><label>Port</label><input id="hport" value="22"></div>
-<div><label>Auth</label><select id="hauth"><option value="password">password</option><option value="key">key</option></select></div>
+<div><label for="hname">Name</label><input id="hname" placeholder="prod-web-01"></div>
+<div><label for="hhost">Hostname / IP</label><input id="hhost" placeholder="192.168.1.100"></div>
+<div><label for="huser">SSH username</label><input id="huser" placeholder="admin"></div>
+<div><label for="hport">Port</label><input id="hport" value="22"></div>
+<div><label for="hauth">Auth</label><select id="hauth"><option value="password">password</option><option value="key">key</option></select></div>
 </div>
 <button onclick="addHost()">Add host</button>
 <div id="hosts" class="hist" style="margin-top:10px">loading&hellip;</div>
@@ -1374,15 +1398,15 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <button style="margin:0" onclick="exportHosts('json')">Export JSON</button>
 </div>
 <div class="note">Header: name, hostname, username, port, auth. Invalid rows are listed and skipped; valid rows still import. The same hostname and username updates the saved host. Passwords and private keys are rejected.</div>
-<div id="hostimpstat" class="hist"></div></div>
-<div style="margin-top:10px"><label>Private key for selected host (write-only, stored 0600, never readable back)</label>
-<div class="toolbar"><select id="keyhost"></select></div>
+<div id="hostimpstat" class="hist" aria-live="polite"></div></div>
+<div style="margin-top:10px"><label for="keytext">Private key for selected host (write-only, stored 0600, never readable back)</label>
+<div class="toolbar"><select id="keyhost" aria-label="Host for private key"></select></div>
 <textarea id="keytext" rows="4" style="width:100%;background:#0d1117;border:1px solid var(--line);color:var(--txt);border-radius:6px" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
 <div class="toolbar"><button style="margin:0" onclick="putKey()">Save key</button>
 <button style="margin:0" onclick="delKey()">Delete key</button></div></div>
 </div>
-<div id="result"></div>
-</div>
+<div id="result" aria-live="polite"></div>
+</main>
 <script>
 let cur=null,timer=null,scanES=null,rangeTimer=null,rangeJobs=[],rangeReports={},rangeSummary="";
 let TOK=sessionStorage.getItem("auditless_tok")||"";
@@ -1849,7 +1873,12 @@ function hmRender(el){
    d.style.background=t.color||"#30363d";
    d.title=(t.label||"")+" — "+(t.sublabel||"")+"\\n"+
     (t.hosts||[]).map(x=>x.name+" ("+x.status+")").join("\\n");
+   d.setAttribute("role","button");
+   d.setAttribute("tabindex","0");
+   d.setAttribute("aria-label",(t.label||"tile")+" — "+(t.sublabel||""));
    d.onclick=(function(tile){return function(){hmSelect(tile)}})(t);
+   d.onkeydown=(function(tile){return function(e){
+    if(e.key==="Enter"||e.key===" "){e.preventDefault();hmSelect(tile)}}})(t);
    const lab=document.createElement("div");lab.className="hmlabel";
    lab.textContent=t.label||"";d.appendChild(lab);
    const sub=document.createElement("div");sub.className="hmsub";
@@ -2058,10 +2087,10 @@ function render(r){
     onclick="dl()">Download JSON</button>
    <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
     onclick="printReport()">Print report</button></h3>
-  <div class="toolbar"><select id="f" onchange="flt()"><option value="">all</option>
+  <div class="toolbar"><select id="f" onchange="flt()" aria-label="Filter checks by status"><option value="">all</option>
   <option value="fail">fail</option><option value="warn">warn</option>
   <option value="pass">pass</option><option value="unknown">unknown</option></select>
-  <input id="q" placeholder="filter text or test id&hellip;" oninput="flt()"></div>
+  <input id="q" placeholder="filter text or test id&hellip;" oninput="flt()" aria-label="Filter checks by text or test ID"></div>
   <table id="ct"><tr><th>Status</th><th>Test</th><th>Item</th><th>Details</th><th>Fix</th></tr>
   ${(r.checks||[]).map(c=>`<tr data-s="${c.status}"
    data-t="${esc((c.item+" "+c.details+" "+(c.test_id||"")).toLowerCase())}">
@@ -2099,10 +2128,26 @@ async function doSearch(){
    `<code>${esc(c.test_id)}</code> ${esc(c.name)}`).join("<br>"));
   el.innerHTML=parts.length?parts.join("<br><br>"):"no matches &mdash; try a hostname, test ID or CVE prefix";}
  catch(e){el.innerHTML='<span class="err">'+esc(e.message)+"</span>"}}
+function enhanceLinks(root){
+ (root||document).querySelectorAll("a[onclick]:not([href])").forEach(a=>{
+  if(!a.hasAttribute("tabindex"))a.setAttribute("tabindex","0");
+  if(!a.hasAttribute("role"))a.setAttribute("role","link");
+  if(!a.hasAttribute("aria-label"))a.setAttribute("aria-label",a.textContent.trim()||"action")});
+}
+document.addEventListener("keydown",e=>{
+ const a=e.target&&e.target.closest?e.target.closest("a[onclick]:not([href])"):null;
+ if(a&&(e.key==="Enter"||e.key===" ")){e.preventDefault();a.click()}});
+if(window.MutationObserver){
+ new MutationObserver(muts=>{
+  for(const m of muts)for(const n of m.addedNodes){
+   if(n.nodeType!==1)continue;
+   if(n.matches&&n.matches("a[onclick]:not([href])"))enhanceLinks(n.parentNode);
+   else enhanceLinks(n)}}).observe(document.body,{childList:true,subtree:true})}
 document.addEventListener("keydown",e=>{
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){
   const el=document.getElementById("searchq");
   if(el){e.preventDefault();el.focus();el.select()}}});
+enhanceLinks(document);
 initTheme();
 loadHist();
 loadHosts();

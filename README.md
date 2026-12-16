@@ -327,6 +327,10 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
 - `docs/OBSERVABILITY.md` includes a ready-to-import Grafana dashboard
   (`examples/grafana/auditless-dashboard.json`) plus ELK/ECS and Splunk
   field mappings for audit records and scan reports
+- The dashboard is keyboard- and screen-reader-friendly (skip link,
+  header/main landmarks, labelled form controls, focus-visible outlines
+  and keyboard-operable heatmap tiles and action links) and adapts to
+  narrow screens with a single-column mobile layout
 - The SSH password is write-only: in server memory for the run only —
   never stored, logged, or returned by the API. The dashboard binds to
   localhost; do not expose it to untrusted networks without authentication
