@@ -507,6 +507,28 @@ auditless compliance lint examples/compliance/custom-baseline.yaml
 See [docs/COMPLIANCE_AUTHORING.md](docs/COMPLIANCE_AUTHORING.md) for the
 schema and review checklist.
 
+#### Compliance PDF attestation pack
+
+Build an auditor-ready attestation from an archived JSON report offline
+(no SSH, store or API calls):
+
+```bash
+auditless compliance attestation current.json \
+  --framework cis-ubuntu22@v2.0.0 --output attestation.pdf
+
+# Machine-readable form for GRC or ticketing pipelines
+auditless compliance attestation current.json --framework hipaa --format json
+```
+
+The PDF records the scope (host, OS, kernel and evidence metadata), the
+scoring method and limitations, the pinned framework and tool versions,
+per-control verdicts with contributing test IDs, extended unmapped checks
+with reasons, and SHA-256 hashes of the source report, framework mapping
+and control evidence. It is deterministic (no wall-clock timestamp),
+paginates long inventories, accepts `-` for stdin, and supports
+`--redact hosts,ips,users` (redaction hides identities while keeping the
+source report hash).
+
 Auto-detection reads the report's OS string: Debian 13 (`trixie` or
 13), then Debian 12, Rocky Linux 9, AlmaLinux OS 9, the RHEL family
 (`rhel`, `red hat`, `centos`, `oracle`), then Ubuntu 24.04 (`noble` or

@@ -1170,16 +1170,24 @@ def _profile_cli(args: list[str]) -> int:
 
 
 def _compliance_cli(args: list[str]) -> int:
-    """Handle ``auditless compliance lint FRAMEWORK.yaml`` (exit code)."""
+    """Handle ``auditless compliance lint|attestation`` (exit code)."""
     if not args or args[0] in ("-h", "--help"):
         print("usage: auditless compliance lint FRAMEWORK.yaml")
+        print("usage: auditless compliance attestation REPORT.json [options]")
         print()
-        print("Validate a custom compliance framework YAML file offline:")
-        print("schema, control sections, canonical test IDs and coverage.")
+        print("Validate a custom compliance framework YAML file offline, or")
+        print("build an auditor-ready compliance PDF attestation pack from an")
+        print("archived JSON report (scope, method, versions and hashes).")
         print("Exit 0 when clean, 1 when problems are found, 2 on misuse.")
         return 0
+    if args[0] == "attestation":
+        return _compliance_attestation_cli(args[1:])
     if args[0] != "lint":
         print("usage: auditless compliance lint FRAMEWORK.yaml", file=sys.stderr)
+        print(
+            "usage: auditless compliance attestation REPORT.json [options]",
+            file=sys.stderr,
+        )
         return 2
     return _compliance_lint_cli(args[1:])
 
@@ -1213,6 +1221,76 @@ def _compliance_lint_cli(args: list[str]) -> int:
             print(f"error: {error}", file=sys.stderr)
         return 1
     print(f"compliance framework OK: {opts.framework}")
+    return 0
+
+
+def _compliance_attestation_cli(args: list[str]) -> int:
+    """Handle `auditless compliance attestation REPORT.json` (exit code)."""
+    import json
+
+    from . import compliance_attestation
+    from .executive import load_report
+
+    parser = argparse.ArgumentParser(
+        prog="auditless compliance attestation",
+        description=(
+            "Build an offline auditor-ready compliance attestation pack "
+            "from an archived JSON report."
+        ),
+    )
+    parser.add_argument("report", help="JSON report path ('-' for stdin)")
+    parser.add_argument(
+        "--framework",
+        default="auto",
+        help="framework id, pinned id@version ref, or auto (default: auto)",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["pdf", "json"],
+        default="pdf",
+        help="output format (default: pdf)",
+    )
+    parser.add_argument(
+        "--redact",
+        default=None,
+        metavar="KINDS",
+        help="comma-separated fields to redact (hosts, ips, users)",
+    )
+    parser.add_argument("--output", default=None, help="write to PATH")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    pdf_bytes: bytes | None = None
+    try:
+        kinds = parse_redact_kinds(opts.redact)
+        report = load_report(opts.report)
+        if opts.format == "json":
+            payload = compliance_attestation.build_attestation(
+                report, opts.framework, kinds
+            )
+            text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        else:
+            pdf_bytes = compliance_attestation.render_attestation_pdf(
+                report, opts.framework, kinds
+            )
+            text = ""
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if opts.output:
+        if pdf_bytes is not None:
+            Path(opts.output).write_bytes(pdf_bytes)
+        else:
+            Path(opts.output).write_text(text, encoding="utf-8")
+        print(f"Compliance attestation written to {opts.output}")
+    elif pdf_bytes is not None:
+        sys.stdout.buffer.write(pdf_bytes)
+        sys.stdout.buffer.flush()
+    else:
+        print(text, end="")
     return 0
 
 

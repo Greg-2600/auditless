@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-15 after #284; delivered items were verified
+> Last refreshed 2026-12-15 after #286; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **102 shipped / 67 pending** (169 items). Suite: **1773 passed / 16 skipped** (e2e in CI).
+> Status: **103 shipped / 66 pending** (169 items). Suite: **1783 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -132,7 +132,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 75 — [P2] Framework version pinning + deprecation (CIS v2.0.0 vs v3.0.0 side-by-side). `compliance` (effort: S) (done: every catalog entry exposes a version-qualified `id@version` ref accepted by the compliance API, scoring routes reject mismatched versions, and `deprecated`/`superseded_by` metadata keeps retired mappings scorable for historical rescoring with a warning)
 - [x] 76 — [P2] `auto` distro detection: test + document fallback chain; explicit `unknown-distro` verdict path. `compliance` (effort: S) (done: auto-detection tries Debian, RHEL-family markers, then Ubuntu; unknown/empty OS strings fall back to Ubuntu 22.04 but return a `detection` block with matched/fallback/reason so the fallback is explicit, with tests and README docs)
 - [x] 77 — [P2] Unmapped-checks transparency report per framework (never silent — already policy; add UI surface). `ui` (effort: S) (done: dashboard Compliance coverage card selects a framework, shows mapped test-ID counts, and lists every extended check with its documented reason via `/api/compliance/controls`)
-- [ ] 78 — [P2] Compliance PDF attestation pack (auditor-ready: scope, method, versions, hashes). `reports` (effort: M)
+- [x] 78 — [P2] Compliance PDF attestation pack (auditor-ready: scope, method, versions, hashes). `reports` (effort: M) (done: `auditless compliance attestation REPORT.json` emits a deterministic offline PDF (or JSON) with scope, method, limitations, pinned framework and tool versions, control verdicts, extended reasons, optional `--redact`, and SHA-256 hashes of the report, mapping and evidence)
 - [ ] 79 — [P2] Waivers/exceptions workflow (risk-accepted control with expiry + approver in audit trail). `compliance` (effort: M)
 - [x] 80 — [P2] Control → remediation linkage (every failed control links to a propose/approve fix). `remediation` (effort: M) (done: compliance controls and evidence include matched fix ids, risk badges and approval policy for failed/warn checks, host compliance carries its `report_id`, and dashboard control rows open the propose/approve flow filtered to that fix)
 - [ ] 81 — [P2] Multi-framework diff (same host scored against CIS+STIG+NIST side-by-side). `ui` (effort: M)
