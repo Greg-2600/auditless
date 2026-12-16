@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -230,7 +231,8 @@ def test_render_attestation_pdf_is_valid_and_deterministic() -> None:
     assert b"Scope" in first
     assert b"Method" in first
     assert b"Hashes \\(SHA-256\\)" in first
-    assert b"web-01.example.com" in first
+    rendered_text = re.findall(rb"\(([^()]*)\) Tj ET", first)
+    assert any(line == b"Hostname: web-01.example.com" for line in rendered_text)
     assert b"Overall compliance score: 50/100" in first
     assert b"SSH-7408\\(fail\\)" in first
     assert b"STOR-6310" in first
