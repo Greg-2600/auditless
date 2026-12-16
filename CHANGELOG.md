@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Fleet scan queue with priorities and cancellation:
+  `POST /api/fleet/scan` accepts `priority` (0–10, higher first) and
+  optional per-host `host_priorities`, queues work behind the bounded
+  worker pool, and `GET /api/fleet/queue` lists running then queued jobs
+  in priority order. `POST /api/scans/{id}/cancel` cancels queued jobs
+  immediately and discards the report of a running scan cooperatively
+  (terminal `canceled` status, `409` for finished jobs, `scan.cancel`
+  audit record, no persisted report), with `ApiClient.fleet_scan`,
+  `fleet_queue` and `cancel_scan` parity plus offline queue tests
+  (roadmap 49).
 - Compliance waivers (risk acceptance): `GET/POST
   /api/compliance/v1/hosts/{id}/waivers` and `DELETE
   /api/compliance/v1/waivers/{id}` (plus `ApiClient` methods and a dashboard

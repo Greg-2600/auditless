@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterator
 
 import contextlib
 import dataclasses
+import heapq
 import io
 import json
 import os
@@ -64,7 +65,8 @@ MAX_JOBS = 50
 MAX_REPORT_PAGE = 200
 MAX_HOST_PAGE = 500
 MAX_AUDIT_PAGE = 1000
-SCAN_STATUSES = {"queued", "running", "done", "error"}
+SCAN_STATUSES = {"queued", "running", "done", "error", "canceled"}
+TERMINAL_JOB_STATUSES = {"done", "error", "canceled"}
 REPORT_STATUSES = {"done", "error"}
 HEALTH_CACHE_TTL = 60.0
 HEALTH_PROBE_TIMEOUT = 1.0
@@ -204,13 +206,18 @@ class ScanJob:
     id: str
     hostname: str
     username: str
-    status: str = "queued"  # queued | running | done | error
+    status: str = "queued"  # queued | running | done | error | canceled
     progress: str = "queued"
+    priority: int = 0
+    cancel_requested: bool = False
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     report: dict | None = None
     error: str | None = None
     log: str = ""
+    _cancel_event: threading.Event = field(
+        default_factory=threading.Event, repr=False, compare=False
+    )
 
     def summary(self) -> dict:
         """Public summary safe for API responses."""
@@ -221,6 +228,8 @@ class ScanJob:
             "username": self.username,
             "status": self.status,
             "progress": self.progress,
+            "priority": self.priority,
+            "cancel_requested": self.cancel_requested,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "hardening_index": hardening,
@@ -274,6 +283,9 @@ class ScanRequest(BaseModel):
     check_package_hygiene: bool = False
     strict_host_key_checking: bool = Field(
         default=False, description="Reject unknown host keys (MITM protection)."
+    )
+    priority: int = Field(
+        default=0, ge=0, le=10, description="Queue priority; higher runs first."
     )
 
 
@@ -497,6 +509,8 @@ class ScanJobPublic(BaseModel):
     username: str
     status: str
     progress: str
+    priority: int = 0
+    cancel_requested: bool = False
     created_at: float
     finished_at: float | None = None
     hardening_index: int | None = None
@@ -701,13 +715,31 @@ def _persist_job(job: ScanJob, host_id: str | None, status: str | None = None) -
         pass
 
 
+def _job_canceled(job: ScanJob) -> bool:
+    """Whether cancellation was requested before a job reached a terminal state."""
+    return job.cancel_requested or job._cancel_event.is_set()
+
+
+def _mark_job_canceled(job: ScanJob) -> None:
+    """Move a running job to the terminal canceled state (discard report)."""
+    with _jobs_lock:
+        job.report = None
+        job.status = "canceled"
+        job.progress = "canceled"
+        job.finished_at = time.time()
+        job.error = "canceled"
+
+
 def _run_job(
     job: ScanJob, params: dict, host_id: str | None = None, actor: str = "unknown"
 ) -> None:
     # NOTE: the stored row is written with its terminal status BEFORE the
     # in-memory flag flips, so pollers that observe done/error are
     # guaranteed a matching stored row (no save race).
-    job.status = "running"
+    with _jobs_lock:
+        if _job_canceled(job) or job.status == "canceled":
+            return
+        job.status = "running"
     target = job.hostname
     if params.get("port") not in (None, "", 22, "22"):
         target = f"{job.hostname}:{params['port']}"
@@ -728,15 +760,23 @@ def _run_job(
     _append_job_log(job, "connecting over SSH and gathering system/check data")
 
     def _on_output(text: str) -> None:
+        if _job_canceled(job):
+            return
         clean = text.rstrip()
         if clean:
             _append_job_log(job, clean)
 
     try:
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         try:
             job.report = run_scan(params, log_cb=_on_output)
         except TypeError:
             job.report = run_scan(params)
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         summary = (job.report or {}).get("summary", {})
         hardening_index = summary.get("hardening_index")
         passed = summary.get("passed")
@@ -762,7 +802,19 @@ def _run_job(
         job.finished_at = time.time()
         _scrub_temp_key(params)
         _persist_job(job, host_id, status="done")
-        job.status = "done"
+        with _jobs_lock:
+            if _job_canceled(job):
+                # Cancellation arrived while the report was being persisted:
+                # drop the stored copy and surface only the canceled state.
+                with contextlib.suppress(Exception):
+                    get_store().delete_report(job.id)
+                job.report = None
+                job.status = "canceled"
+                job.progress = "canceled"
+                job.finished_at = time.time()
+                job.error = "canceled"
+                return
+            job.status = "done"
         _audit(
             actor,
             "scan.completed",
@@ -771,6 +823,9 @@ def _run_job(
             f"index={hardening_index}",
         )
     except Exception as exc:  # keep the job record, report the failure
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         job.progress = "failed"
         job.error = str(exc)[:1000]
         _append_job_log(job, f"scan failed: {job.error}")
@@ -789,15 +844,28 @@ def _scrub_temp_key(params: dict) -> None:
             Path(temp_key).unlink()
 
 
-def start_scan(params: dict) -> ScanJob:
-    """Validate params, register a job, and return it (caller runs it)."""
+def start_scan(params: dict, priority: int = 0) -> ScanJob:
+    """Validate params, register a job, and return it (caller runs it).
+
+    ``priority`` orders queued fleet work (0–10, higher runs first); the
+    scanner receives ``params`` unchanged so credentials never enter the job.
+    """
     hostname = (params.get("hostname") or "").strip()
     username = (params.get("username") or "").strip()
     password = params.get("password") or ""
     key_path = params.get("key_path") or ""
     if not hostname or not username or (not password and not key_path):
         raise ValueError("hostname, username and password (or key) are required")
-    job = ScanJob(id=uuid.uuid4().hex[:12], hostname=hostname, username=username)
+    if isinstance(priority, bool) or not isinstance(priority, int):
+        raise ValueError("priority must be an integer between 0 and 10")
+    if not 0 <= priority <= 10:
+        raise ValueError("priority must be between 0 and 10")
+    job = ScanJob(
+        id=uuid.uuid4().hex[:12],
+        hostname=hostname,
+        username=username,
+        priority=priority,
+    )
     _register_job(job)
     return job
 
@@ -1005,7 +1073,7 @@ def _scan_event_stream(
         if current != last:
             yield _sse_event("status", summary)
             last = current
-        if job.status in {"done", "error"}:
+        if job.status in TERMINAL_JOB_STATUSES:
             # The job may have advanced while the previous frame was being
             # written, so take a fresh terminal snapshot for the last frames.
             final = job.summary()
@@ -2637,7 +2705,7 @@ def api_start_scan(
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             params = run_params
-            job = start_scan({**base, "password": secret})
+            job = start_scan({**base, "password": secret}, priority=data.priority)
         else:
             params = {
                 "hostname": data.hostname,
@@ -2646,7 +2714,7 @@ def api_start_scan(
                 "key_path": "",
                 **overrides,
             }
-            job = start_scan(params)
+            job = start_scan(params, priority=data.priority)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Own thread (not BackgroundTasks): deterministic under both uvicorn
@@ -2785,6 +2853,41 @@ def api_delete_scan(job_id: str, actor: str = Depends(require_token)) -> dict:
         raise HTTPException(status_code=404, detail="unknown scan id")
     _audit(actor, "scan.delete", "scan", job_id)
     return {"deleted": job_id}
+
+
+@app.post(
+    "/api/scans/{job_id}/cancel",
+    dependencies=_guarded,
+    response_model=ScanJobPublic,
+    summary="Cancel a queued or running scan",
+)
+def api_cancel_scan(job_id: str, actor: str = Depends(require_token)) -> ScanJobPublic:
+    """Cancel a queued scan immediately or request a running scan to discard.
+
+    Queued jobs never start. Running jobs finish their current SSH operation
+    but their result is discarded and the job becomes ``canceled`` instead of
+    ``done`` (the remote command is cooperative, not forcefully killed).
+    Already-terminal jobs return ``409``.
+    """
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="unknown scan id")
+        if job.status in TERMINAL_JOB_STATUSES:
+            raise HTTPException(status_code=409, detail="scan already finished")
+        job.cancel_requested = True
+        job._cancel_event.set()
+        if job.status == "queued":
+            job.status = "canceled"
+            job.progress = "canceled"
+            job.finished_at = time.time()
+            job.error = "canceled"
+            state = "queued"
+        else:
+            job.progress = "cancelling"
+            state = "running"
+    _audit(actor, "scan.cancel", "scan", job_id, state)
+    return _public_job(job)
 
 
 @app.get(
@@ -4272,6 +4375,42 @@ class FleetScanRequest(BaseModel):
     max_concurrent: int = Field(
         default=4, ge=1, le=8, description="Cap simultaneous scans."
     )
+    priority: int = Field(
+        default=0, ge=0, le=10, description="Queue priority; higher runs first."
+    )
+    host_priorities: dict[str, int] | None = Field(
+        default=None,
+        description="Per-host priority overrides (0-10) for this fleet batch.",
+    )
+
+
+def _resolve_fleet_priorities(
+    hosts: list[dict], data: FleetScanRequest
+) -> dict[str, int]:
+    """Validate per-host priority overrides against the selected fleet."""
+    overrides = data.host_priorities
+    if overrides is None:
+        return {host["id"]: data.priority for host in hosts}
+    selected = {host["id"] for host in hosts}
+    unknown = sorted(set(overrides) - selected)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"host_priorities references unselected host(s): {', '.join(unknown)}",
+        )
+    priorities: dict[str, int] = {}
+    for host in hosts:
+        value = overrides.get(host["id"], data.priority)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= 10
+        ):
+            raise HTTPException(
+                status_code=400, detail="host_priorities values must be integers 0-10"
+            )
+        priorities[host["id"]] = value
+    return priorities
 
 
 @app.post(
@@ -4280,7 +4419,12 @@ class FleetScanRequest(BaseModel):
     dependencies=_guarded,
 )
 def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) -> dict:
-    """Start one persisted scan per host (bounded pool); returns job ids."""
+    """Queue one persisted scan per host in a bounded, priority-ordered pool.
+
+    Higher ``priority`` (or per-host ``host_priorities``) jobs are dequeued
+    first; ties keep the request order. Jobs stay ``queued`` until a worker
+    slot frees up and can be canceled through ``POST /api/scans/{id}/cancel``.
+    """
     store = get_store()
     targets = (
         [store.get_host(hid) for hid in (data.host_ids or [])]
@@ -4290,29 +4434,74 @@ def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) 
     if data.host_ids is not None and any(h is None for h in targets):
         raise HTTPException(status_code=404, detail="unknown host id")
     hosts = [h for h in targets if h is not None]
+    priorities = _resolve_fleet_priorities(hosts, data)
     secret = data.password.get_secret_value() if data.password else ""
-    slots = threading.Semaphore(min(max(1, data.max_concurrent), 8))
 
-    def _fleet_worker(job: ScanJob, params: dict, host_id: str, job_actor: str) -> None:
-        with slots:
-            _run_job(job, params, host_id, job_actor)
-
-    launched = []
+    prepared: list[tuple[dict, dict, str, int]] = []
     for host in hosts:
         try:
             base, run_params = resolve_host_scan(host["id"], {"password": secret})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        job = start_scan({**base, "password": secret})
-        worker = threading.Thread(
-            target=_fleet_worker,
-            args=(job, run_params, host["id"], actor),
-            daemon=True,
-        )
-        worker.start()
-        launched.append({"host_id": host["id"], "job_id": job.id})
-    _audit(actor, "fleet.scan", "fleet", "", f"hosts={len(launched)}")
+        prepared.append((base, run_params, host["id"], priorities[host["id"]]))
+
+    heap: list[tuple[int, int, ScanJob, dict, str]] = []
+    launched = []
+    for seq, (base, run_params, host_id, priority) in enumerate(prepared):
+        try:
+            job = start_scan({**base, "password": secret}, priority=priority)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        heapq.heappush(heap, (-priority, seq, job, run_params, host_id))
+        launched.append({"host_id": host_id, "job_id": job.id, "priority": priority})
+
+    queue_lock = threading.Lock()
+
+    def _fleet_worker() -> None:
+        while True:
+            with queue_lock:
+                if not heap:
+                    return
+                _, _, job, run_params, host_id = heapq.heappop(heap)
+            if job.status != "queued" or _job_canceled(job):
+                continue
+            _run_job(job, run_params, host_id, actor)
+
+    worker_count = min(max(1, data.max_concurrent), len(heap))
+    for _ in range(worker_count):
+        threading.Thread(target=_fleet_worker, daemon=True).start()
+    _audit(
+        actor,
+        "fleet.scan",
+        "fleet",
+        "",
+        f"hosts={len(launched)} max_concurrent={worker_count}",
+    )
     return {"jobs": launched}
+
+
+@app.get(
+    "/api/fleet/queue",
+    dependencies=_guarded,
+    response_model=list[ScanJobPublic],
+    summary="Active scan queue ordered by priority",
+)
+def api_fleet_queue() -> list[ScanJobPublic]:
+    """Running jobs first, then queued jobs by priority (higher first)."""
+    with _jobs_lock:
+        active = [
+            _jobs[job_id]
+            for job_id in _jobs_order
+            if job_id in _jobs and _jobs[job_id].status in {"queued", "running"}
+        ]
+    active.sort(
+        key=lambda job: (
+            0 if job.status == "running" else 1,
+            -job.priority,
+            job.created_at,
+        )
+    )
+    return [_public_job(job) for job in active]
 
 
 def _health_payload(sample: tuple[float, bool], *, cached: bool, port: int) -> dict:

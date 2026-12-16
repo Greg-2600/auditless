@@ -487,14 +487,36 @@ class ApiClient:
         host_ids: list[str] | None = None,
         password: str = "",
         max_concurrent: int = 4,
+        priority: int = 0,
+        host_priorities: dict[str, int] | None = None,
     ) -> dict[str, Any]:
-        """Scan many hosts in parallel (POST /api/fleet/scan)."""
-        payload: dict[str, Any] = {"max_concurrent": max_concurrent}
+        """Scan many hosts in parallel (POST /api/fleet/scan).
+
+        Jobs queue when ``max_concurrent`` slots are busy; higher ``priority``
+        (or per-host ``host_priorities``) runs first. Cancel queued/running
+        jobs with :meth:`cancel_scan`.
+        """
+        payload: dict[str, Any] = {
+            "max_concurrent": max_concurrent,
+            "priority": priority,
+        }
         if host_ids is not None:
             payload["host_ids"] = host_ids
         if password:
             payload["password"] = password
+        if host_priorities is not None:
+            payload["host_priorities"] = host_priorities
         result: dict[str, Any] = self._request("POST", "/api/fleet/scan", payload)
+        return result
+
+    def fleet_queue(self) -> list[dict[str, Any]]:
+        """Active running/queued scans ordered by priority (GET /api/fleet/queue)."""
+        result: list[dict[str, Any]] = self._request("GET", "/api/fleet/queue")
+        return result
+
+    def cancel_scan(self, job_id: str) -> dict[str, Any]:
+        """Cancel a queued or running scan (POST /api/scans/{id}/cancel)."""
+        result: dict[str, Any] = self._request("POST", f"/api/scans/{job_id}/cancel")
         return result
 
     def backup(self) -> dict[str, Any]:
@@ -741,7 +763,7 @@ class ApiClient:
     def wait_for(
         self, job_id: str, deadline: float = 30.0, interval: float = 0.3
     ) -> dict[str, Any]:
-        """Poll until a job reaches done/error.
+        """Poll until a job reaches done/error/canceled.
 
         Raises:
             TimeoutError: If the deadline passes first.
@@ -749,7 +771,7 @@ class ApiClient:
         end = time.time() + deadline
         while time.time() < end:
             job = self.get_scan(job_id)
-            if job["status"] in ("done", "error"):
+            if job["status"] in ("done", "error", "canceled"):
                 return job
             time.sleep(interval)
         raise TimeoutError(f"scan {job_id} did not finish within {deadline}s")

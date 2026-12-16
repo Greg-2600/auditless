@@ -752,6 +752,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   hosts are not registered as saved hosts.
 - **Fleet** (`GET /api/fleet`) returns one row per host with its latest
   index, report id, and report count — the UI fleet table.
+- **Fleet scan queue** (`POST /api/fleet/scan`) runs at most
+  `max_concurrent` jobs at once and queues the rest. Accepts `priority`
+  (0–10, higher first) and optional `host_priorities` overrides for the
+  batch; ties keep request order. `GET /api/fleet/queue` lists running
+  jobs first, then queued jobs in priority order, and
+  `POST /api/scans/{id}/cancel` cancels queued jobs immediately or
+  requests cancellation of a running scan (its result is discarded, the
+  job becomes `canceled`, and `409` is returned for finished jobs). Both
+  are exposed as `ApiClient.fleet_scan`, `fleet_queue` and `cancel_scan`.
 - **Heatmap** (`GET /api/fleet/heatmap?mode=host|issue`) returns grouped
   treemap data: host tiles sized by finding weight and coloured by
   hardening index, or issue tiles sized by affected hosts and coloured by
