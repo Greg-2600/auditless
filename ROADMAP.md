@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-16 after #288; delivered items were verified
-> in code and tests, not just by merge history. The 160–169 follow-up
-> wave is delivered; no small follow-ups remain queued.
-> Status: **107 shipped / 62 pending** (169 items). Suite: **1813 passed / 16 skipped** (e2e in CI).
+> Last refreshed 2026-12-16; delivered items were verified in code and
+> tests, not just by merge history. The 160–169 follow-up wave is
+> delivered; no small follow-ups remain queued.
+> Status: **108 shipped / 61 pending** (169 items). Suite: **1836 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -98,7 +98,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 54 — [P2] Kerberos/GSSAPI auth path (enterprise AD-joined fleets). `ssh` (effort: L)
 - [ ] 55 — [P2] Offline/air-gap bundle (`auditless bundle` → run elsewhere → `auditless ingest`). `cli` (effort: M)
 - [ ] 56 — [P2] `cron.py` ↔ `scheduler.py` consolidation (one scheduler; today two modules overlap). `scheduler` (effort: M)
-- [ ] 57 — [P2] Maintenance windows (suppress alerts during windows, still record). `scheduler` (effort: M)
+- [x] 57 — [P2] Maintenance windows (suppress alerts during windows, still record). `scheduler` (effort: M) (done: `AUDITLESS_MAINTENANCE_WINDOWS` parses semicolon-separated UTC windows with day ranges and overnight spans; due scans still persist reports, webhook alerts are suppressed with an `alert.suppressed` audit record, digests retry after the window, and `/api/scheduler/status` exposes configured/active windows and config errors)
 - [ ] 58 — [P2] Backup encryption + restore drill (`POST /api/maintenance/restore` tested in CI). `store` (effort: M)
 - [ ] 59 — [P2] SQLite → Postgres optional backend (fleet-scale deployments) with migration path + parity test (same scan → same score on both). `store` (effort: L)
 - [ ] 60 — [P2] Data retention policies (auto-prune old reports/snapshots/logs per policy). `store` (effort: M)

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Scheduler maintenance windows: `AUDITLESS_MAINTENANCE_WINDOWS` accepts
+  semicolon-separated UTC windows (`sat,sun 02:00-05:00`, `mon-fri
+  23:00-00:30`, `daily 01:00-02:00`) and suppresses scheduled webhook
+  alerts while a window is active. Scans still run and persist their
+  reports, each suppression is recorded as an `alert.suppressed` audit
+  record, digest delivery retries after the window ends, and
+  `GET /api/scheduler/status` reports configured windows, the active
+  window and config errors (roadmap 57).
 - Fleet scan queue with priorities and cancellation:
   `POST /api/fleet/scan` accepts `priority` (0–10, higher first) and
   optional per-host `host_priorities`, queues work behind the bounded
