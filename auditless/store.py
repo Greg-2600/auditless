@@ -125,6 +125,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT NOT NULL DEFAULT '',
     hash TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS compliance_waivers (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL,
+    framework TEXT NOT NULL,
+    control TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    approver TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    revoked_at REAL,
+    revoked_by TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -478,6 +491,96 @@ class Store:
             checked += 1
         return {"ok": True, "checked": checked, "broken_at": None}
 
+    # -- compliance waivers -------------------------------------------
+
+    def create_compliance_waiver(
+        self,
+        host_id: str,
+        framework: str,
+        control: str,
+        reason: str,
+        approver: str,
+        expires_at: float,
+        created_by: str = "",
+    ) -> dict:
+        """Record a time-boxed risk acceptance for one host control."""
+        waiver_id = uuid.uuid4().hex[:12]
+        with _connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO compliance_waivers"
+                " (id, host_id, framework, control, reason, approver,"
+                " created_by, created_at, expires_at, revoked_at, revoked_by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '')",
+                (
+                    waiver_id,
+                    host_id,
+                    framework,
+                    control,
+                    reason,
+                    approver,
+                    created_by,
+                    time.time(),
+                    float(expires_at),
+                ),
+            )
+        result = self.get_compliance_waiver(waiver_id)
+        assert result is not None
+        return result
+
+    def get_compliance_waiver(self, waiver_id: str) -> dict | None:
+        """Fetch one waiver record by id."""
+        with _connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM compliance_waivers WHERE id = ?", (waiver_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_compliance_waivers(
+        self,
+        host_id: str | None = None,
+        framework: str | None = None,
+        active_only: bool = False,
+        now: float | None = None,
+    ) -> list[dict]:
+        """Waivers newest first, optionally scoped and limited to active ones."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if host_id:
+            clauses.append("host_id = ?")
+            params.append(host_id)
+        if framework:
+            clauses.append("framework = ?")
+            params.append(framework)
+        if active_only:
+            clauses.append("revoked_at IS NULL AND expires_at > ?")
+            params.append(time.time() if now is None else now)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with _connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT * FROM compliance_waivers"
+                f"{where} ORDER BY created_at DESC, id DESC",
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_compliance_waiver(
+        self, waiver_id: str, revoked_by: str = ""
+    ) -> dict | None:
+        """Mark a waiver revoked (idempotent); returns the current row."""
+        with _connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM compliance_waivers WHERE id = ?", (waiver_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if row["revoked_at"] is None:
+                conn.execute(
+                    "UPDATE compliance_waivers SET revoked_at = ?, revoked_by = ?"
+                    " WHERE id = ?",
+                    (time.time(), revoked_by, waiver_id),
+                )
+        return self.get_compliance_waiver(waiver_id)
+
     # -- secret migration & rotation ----------------------------------
 
     def migrate_secrets(self) -> dict:
@@ -829,10 +932,9 @@ class Store:
 
         dest_dir = self.directory / "backups"
         dest_dir.mkdir(exist_ok=True)
-        dest = (
-            dest_dir
-            / f"auditless-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000:06d}.db"
-        )
+        now_ns = time.time_ns()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now_ns // 1_000_000_000))
+        dest = dest_dir / f"auditless-{stamp}-{now_ns % 1_000_000_000:09d}.db"
         with _connect(self.db_path) as source:
             target = sqlite3.connect(str(dest))
             try:

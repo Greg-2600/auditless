@@ -595,6 +595,35 @@ stay blank instead of inventing a change).
   links each failing control straight into that report's propose/approve
   fix flow; the per-control evidence export includes the same links.
 
+#### Compliance waivers (risk acceptance)
+
+A waiver risk-accepts one control on one host for a bounded time with a
+named approver. Create/list/revoke through the stable v1 namespace:
+
+```bash
+# Risk-accept control 5.2 until an epoch timestamp (must be in the future)
+curl -X POST http://127.0.0.1:8080/api/compliance/v1/hosts/<host_id>/waivers \
+  -H 'Content-Type: application/json' \
+  -d '{"framework":"cis-ubuntu22","control":"5.2","reason":"Compensating control","approver":"security-lead","expires_at":1798761600}'
+
+# All waivers (or active_only=true) for a host, optionally by framework
+curl "http://127.0.0.1:8080/api/compliance/v1/hosts/<host_id>/waivers?framework=cis-ubuntu22&active_only=true"
+
+# Revoke immediately
+curl -X DELETE http://127.0.0.1:8080/api/compliance/v1/waivers/<waiver_id>
+```
+
+The same operations are available as `ApiClient.list_compliance_waivers`,
+`create_compliance_waiver` and `revoke_compliance_waiver`, and on the
+dashboard's **Compliance waivers** card. Active, unexpired waivers leave the
+control's original verdict visible (`waived: true`, with approver and expiry)
+but exclude it from section and overall score denominators, so the score is
+not silently inflated; `waivers_applied` lists what was excluded. Expired or
+revoked waivers stop applying automatically, and creation/revocation write
+audit-trail records containing the waiver id, control, framework, approver
+and expiry. Frameworks must be explicit (`auto` is rejected) and a host may
+hold only one active waiver per framework control.
+
 ### Guided remediation (propose → approve → verify)
 
 Failed checks map to reviewable fix scripts (`auditless/remediations.py`).

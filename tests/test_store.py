@@ -241,6 +241,49 @@ def test_mark_schedule_run_swallows_storage_errors(store):
     store.mark_schedule_run(schedule["id"])
 
 
+def test_compliance_waiver_lifecycle(store):
+    """Waivers persist, filter by host/framework/expiry and revoke once."""
+    host = store.upsert_host("wv", "10.0.0.9", "u")
+    first = store.create_compliance_waiver(
+        host["id"],
+        "cis-ubuntu22",
+        "5.2",
+        "Compensating control",
+        "security-lead",
+        2000.0,
+        created_by="operator",
+    )
+    second = store.create_compliance_waiver(
+        host["id"],
+        "pci-dss4",
+        "2.2",
+        "Migration window",
+        "ciso",
+        500.0,
+        created_by="operator",
+    )
+    assert store.get_compliance_waiver("missing") is None
+    assert store.get_compliance_waiver(first["id"])["approver"] == "security-lead"
+    assert [row["id"] for row in store.list_compliance_waivers(host["id"])] == [
+        second["id"],
+        first["id"],
+    ]
+    assert [
+        row["id"]
+        for row in store.list_compliance_waivers(host["id"], framework="cis-ubuntu22")
+    ] == [first["id"]]
+    assert [
+        row["id"]
+        for row in store.list_compliance_waivers(host["id"], active_only=True, now=1000)
+    ] == [first["id"]]
+    assert store.list_compliance_waivers(host["id"], active_only=True, now=3000) == []
+    revoked = store.revoke_compliance_waiver(first["id"], revoked_by="alice")
+    assert revoked is not None and revoked["revoked_by"] == "alice"
+    again = store.revoke_compliance_waiver(first["id"], revoked_by="bob")
+    assert again is not None and again["revoked_by"] == "alice"
+    assert store.revoke_compliance_waiver("missing") is None
+
+
 def test_connect_rolls_back_failed_transaction(store):
     """Exceptions inside _connect roll back and propagate."""
     from auditless.store import _connect
