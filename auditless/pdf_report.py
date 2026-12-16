@@ -98,7 +98,8 @@ def _detail_text(value: Any) -> str:
 class _PdfDocument:
     """Tiny flowing-text PDF writer using the base-14 fonts."""
 
-    def __init__(self) -> None:
+    def __init__(self, footer: str = "Auditless Security Report") -> None:
+        self._footer_label = footer
         self._pages: list[list[str]] = []
         self._y = 0.0
         self._new_page()
@@ -156,7 +157,7 @@ class _PdfDocument:
         self.space(2.0)
 
     def _footer(self, page_number: int, total: int) -> None:
-        footer = f"Auditless Security Report  |  Page {page_number} of {total}"
+        footer = f"{self._footer_label}  |  Page {page_number} of {total}"
         self._pages[page_number - 1].append(
             f"BT /{FONT_REGULAR} 8 Tf 1 0 0 1 {MARGIN:g} 24 Tm "
             f"({_escape(footer)}) Tj ET"

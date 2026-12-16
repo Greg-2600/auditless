@@ -49,6 +49,13 @@ Welcome to the comprehensive documentation for **Auditless**
 The generated check-to-fix matrix lives in
 [REMEDIATION_COVERAGE.md](REMEDIATION_COVERAGE.md).
 
+## Compliance attestation
+
+Auditor-ready PDF and JSON attestation packs (scope, method, versions and
+SHA-256 hashes) are generated offline from archived reports with
+`auditless compliance attestation REPORT.json`. See the compliance
+section in [../README.md](../README.md#cis-compliance-mapping).
+
 ## Privilege scoping
 
 Fix application and privileged scan probes should use the least privilege

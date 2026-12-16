@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compliance PDF attestation packs: `auditless compliance attestation
+  REPORT.json [--framework ...] [--format pdf|json] [--redact ...]`
+  records scope, method, pinned framework/tool versions, control verdicts,
+  extended reasons and SHA-256 hashes of the source report, framework
+  mapping and evidence, deterministically and offline (roadmap 78).
 - PDF report export: `--format pdf` writes a deterministic, printable PDF
   with no new runtime dependency, and stored reports can be re-rendered as
   PDF or HTML through `GET /api/reports/{id}/report`. All `--redact` kinds

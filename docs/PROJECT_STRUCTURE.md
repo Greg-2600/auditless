@@ -22,6 +22,7 @@ auditless/
 │   ├── completions.py      # Bash/zsh/fish completion generation
 │   ├── compliance.py       # CIS mapping, catalog and scoring
 │   ├── compliance_authoring.py  # Custom framework YAML linting
+│   ├── compliance_attestation.py # Compliance PDF attestation pack
 │   ├── config.py           # Profile/configuration system
 │   ├── cron.py             # 5-field cron parser (stdlib)
 │   ├── dashboard.py        # FastAPI app + UI + all API routes
