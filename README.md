@@ -316,7 +316,8 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   update without polling; browser `EventSource` clients pass the bearer
   token as `?token=...` because the API cannot set request headers
 - `GET /api/scheduler/status` reports scheduler queue health: next runs,
-  lag, recent failures, and whether the scheduler worker is busy
+  lag, recent failures, whether the scheduler worker is busy, and the
+  configured maintenance windows plus any currently active one
 - `GET /api/search?q=...` searches saved hosts, stored reports, check IDs
   and CVE strings; the UI exposes the same search with `Ctrl+K`/`Cmd+K`
   and returns only safe metadata (matched test IDs, never raw evidence)
@@ -741,6 +742,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   to 30 seconds, so many hosts on the same cron do not all start at
   once. The overlap guard still skips a schedule that is already
   running; a later tick never stacks a second copy.
+- **Maintenance windows** suppress webhook alerts while planned work is
+  in progress without skipping the scan or losing its report. Set UTC
+  windows in `AUDITLESS_MAINTENANCE_WINDOWS` as semicolon-separated
+  `DAYS HH:MM-HH:MM` entries, for example
+  `sat,sun 02:00-05:00;mon-fri 23:00-00:30` (`daily`/`*` covers every
+  day; overnight windows include the next day's early minutes). Each
+  suppressed alert is recorded in the audit trail as `alert.suppressed`
+  with its schedule, report id and matching window; invalid config is
+  ignored (alerts still send) and reported by `/api/scheduler/status`.
 - **Trends** (`GET /api/hosts/{id}/trend`) return chronological hardening
   scores for charting; the UI draws per-host SVG sparklines.
 - **Range scan** (`POST /api/scans/range`) probes a network for hosts with
