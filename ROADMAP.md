@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-15 after #287; delivered items were verified
+> Last refreshed 2026-12-16 after #288; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **104 shipped / 65 pending** (169 items). Suite: **1799 passed / 16 skipped** (e2e in CI).
+> Status: **105 shipped / 64 pending** (169 items). Suite: **1805 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -74,7 +74,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 35 — [P1] Audit-trail UI viewer (hash chain, verify button mirrors `GET /api/audit/verify`). `ui` (effort: S) (done: the dashboard Audit trail card lists recent records and a Verify chain button reports valid/broken state from the existing API)
 - [x] 36 — [P1] Token management UI (mint/revoke/last-used) — today API-only. `ui` (effort: M) (done: the API tokens card mints a token shown once, lists last-used metadata, and revokes named tokens through `/api/tokens`)
 - [ ] 37 — [P1] Secrets migration/rotation UI affordances (today curl-only `POST /api/maintenance/*`). `ui` (effort: S)
-- [ ] 38 — [P1] Dashboard accessibility pass (keyboard nav, ARIA, contrast) + mobile layout. `ui` (effort: M)
+- [x] 38 — [P1] Dashboard accessibility pass (keyboard nav, ARIA, contrast) + mobile layout. `ui` (effort: M) (done: the dashboard has a skip link, header/main landmarks, associated labels or aria-labels on every form control, live-region status output, focus-visible outlines, keyboard-operable action links and heatmap tiles, and a responsive mobile layout, locked by offline HTML tests)
 - [x] 39 — [P1] Dark mode + print stylesheet for reports. `ui` (effort: S) (done: a persisted light/dark toggle follows the OS preference, and the report print button plus `@media print` stylesheet hide controls and chrome)
 - [x] 40 — [P1] CSRF + session hardening review for cookie paths (if any added); document bearer-only rationale; add CSP / `X-Frame-Options` / `X-Content-Type-Options` headers + XSS review of host-controlled rendering (hostnames, check output). `security` (effort: S) (done: ADR-0004 records the bearer-only decision, every response adds CSP, `X-Frame-Options`, `X-Content-Type-Options` and `Referrer-Policy`, and host-controlled output is escaped; `tests/test_security_headers.py` locks the headers)
 - [ ] 41 — [P1] Rate limiting on scan-start + auth endpoints (per-IP token bucket; `429` + `Retry-After`, covered by test). `api` (effort: S) (in flight: PR #136)

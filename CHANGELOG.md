@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dashboard accessibility and mobile layout pass: skip-to-content link,
+  semantic header/main landmarks, labels or `aria-label` names on every
+  form control, live-region scan status, visible focus outlines,
+  keyboard-operable action links and heatmap tiles, and responsive
+  single-column/mobile styles (roadmap 38).
 - CLI watch mode: `auditless HOST USER PASS --watch SECONDS` rescans on an
   interval with a live terminal dashboard (hardening index, delta vs the
   previous cycle, check counts, top risks and next actions), reuses one
