@@ -852,7 +852,7 @@ python -m auditless <hostname> <username> <password> [options]
 | `--fail-on-fail` | — | Exit 1 when any FAIL finding is reported |
 | `--fail-on-warn` | — | Exit 1 when any WARN or FAIL finding is reported |
 | `--fail-on-unknown` | — | Exit 1 when any UNKNOWN or FAIL finding is reported |
-| `--watch SECONDS` | — | Rescan on an interval with a live terminal dashboard (Ctrl-C to stop); `--output` writes the latest JSON report |
+| `--watch SECONDS` | — | Rescan on interval with live dashboard (Ctrl-C) |
 | `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
 | `--ask-password` | — | Interactive password prompt |
