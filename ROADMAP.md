@@ -6,7 +6,7 @@
 > Last refreshed 2026-12-16 after #288; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **107 shipped / 62 pending** (169 items). Suite: **1813 passed / 16 skipped** (e2e in CI).
+> Status: **108 shipped / 61 pending** (169 items). Suite: **1834 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -68,7 +68,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [x] 29 — [P1] Saved report views (filters as shareable query strings). `ui` (effort: S) (done: saved-report card filters by host, status and UTC date range, syncs them to the page URL for sharing, and restores them on reload)
 - [x] 30 — [P1] Per-host scan history timeline with index sparkline drill-down (click point → report). `ui` (effort: M) (done: the fleet trend chart's points are clickable and keyboard-focusable, and a chronological report list below the sparkline opens the selected archived report through `/api/reports/{id}`)
 - [x] 31 — [P1] Compare any two reports from UI (today API-only `/api/diff` + one button path — make it first-class). `ui` (effort: S) (done: dedicated compare card filters reports by host, offers baseline/current selectors and reuses `/api/diff`; A/B shortcuts prefill it and host-controlled text is escaped)
-- [ ] 32 — [P1] Host groups / tags (prod/staging, team) with group-level fleet rollups. `api` (effort: M)
+- [x] 32 — [P1] Host groups / tags (prod/staging, team) with group-level fleet rollups. `api` (effort: M) (done: hosts persist normalized `tags`; `GET /api/hosts?tag=...` and `GET /api/fleet?tag=...` filter by tag, `GET /api/fleet/groups` rolls up host counts, average/min/max latest index and latest report time per tag, tags round-trip through CSV/JSON inventory import/export, and `ApiClient` mirrors every route)
 - [x] 33 — [P1] API client (`client.py`) parity audit: every new endpoint gets a client method + test on day one. `api` (effort: S) (done: added stored-report re-render client method and an offline route/client parity test)
 - [x] 34 — [P1] OpenAPI examples + error schema consistency (`application/problem+json` for all 4xx/5xx). `api` (effort: S) (done: HTTP, validation and framework errors return RFC 7807 problem+json with a shared OpenAPI Problem schema and 4XX/5XX examples on every operation)
 - [x] 35 — [P1] Audit-trail UI viewer (hash chain, verify button mirrors `GET /api/audit/verify`). `ui` (effort: S) (done: the dashboard Audit trail card lists recent records and a Verify chain button reports valid/broken state from the existing API)

@@ -59,7 +59,7 @@ from .host_import import (
     render_csv,
     render_json,
 )
-from .store import Store
+from .store import Store, decode_tags, normalize_tags
 
 MAX_JOBS = 50
 MAX_REPORT_PAGE = 200
@@ -361,6 +361,10 @@ class HostCreate(BaseModel):
     jump_port: int = 22
     jump_username: str = ""
     jump_auth: str = Field(default="password", description="'password' or 'key'.")
+    tags: list[str] = Field(
+        default_factory=list,
+        description="Group labels such as prod, staging or team:payments.",
+    )
 
 
 class HostUpdate(BaseModel):
@@ -375,6 +379,7 @@ class HostUpdate(BaseModel):
     jump_port: int | None = None
     jump_username: str | None = None
     jump_auth: str | None = None
+    tags: list[str] | None = None
 
 
 class HostPublic(BaseModel):
@@ -392,6 +397,7 @@ class HostPublic(BaseModel):
     jump_username: str = ""
     jump_auth: str = "password"
     has_jump_key: int = 0
+    tags: list[str] = Field(default_factory=list)
     created_at: float
     updated_at: float
 
@@ -547,6 +553,32 @@ class HeatmapResponse(BaseModel):
     total_hosts: int
     total_tiles: int
     generated_at: float
+
+
+class FleetGroupHost(BaseModel):
+    """One host's latest fleet metrics inside a tag group."""
+
+    host_id: str
+    name: str
+    hostname: str
+    tags: list[str] = Field(default_factory=list)
+    latest_index: int | None = None
+    latest_report_id: str | None = None
+    latest_at: float | None = None
+    total_reports: int = 0
+
+
+class FleetGroup(BaseModel):
+    """Rollup of hosts sharing one tag."""
+
+    tag: str
+    host_count: int
+    scanned_hosts: int
+    average_index: float | None = None
+    min_index: int | None = None
+    max_index: int | None = None
+    latest_at: float | None = None
+    hosts: list[FleetGroupHost]
 
 
 def _register_job(job: ScanJob) -> None:
@@ -3381,6 +3413,7 @@ def _host_public(row: dict) -> HostPublic:
         jump_username=str(row.get("jump_username") or ""),
         jump_auth=str(row.get("jump_auth") or "password"),
         has_jump_key=int(row.get("has_jump_key") or 0),
+        tags=decode_tags(row.get("tags")),
         created_at=float(row["created_at"]),
         updated_at=float(row["updated_at"]),
     )
@@ -3394,6 +3427,7 @@ def _host_public(row: dict) -> HostPublic:
 )
 def api_list_hosts(
     host: str | None = None,
+    tag: str | None = None,
     since: str | None = None,
     until: str | None = None,
     limit: int | None = Query(default=None, ge=1, le=MAX_HOST_PAGE),
@@ -3401,13 +3435,22 @@ def api_list_hosts(
 ) -> list[HostPublic]:
     """Saved hosts (metadata only; key bytes never exposed).
 
-    Filters match host name/hostname substrings and created-at range; the
-    default response still includes every saved host.
+    Filters match host name/hostname substrings, one normalized host tag
+    and created-at range; the default response still includes every saved
+    host.
     """
     start, end = _time_range(since, until)
-    rows = get_store().list_hosts(
-        host=host, since=start, until=end, limit=limit, offset=offset
-    )
+    try:
+        rows = get_store().list_hosts(
+            host=host,
+            since=start,
+            until=end,
+            limit=limit,
+            offset=offset,
+            tag=tag,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return [_host_public(row) for row in rows]
 
 
@@ -3483,6 +3526,7 @@ def api_import_hosts(
                 jump_port=row.jump_port,
                 jump_username=row.jump_username,
                 jump_auth=row.jump_auth,
+                tags=list(row.tags),
             )
         except ValueError as exc:
             issues.append(RowIssue(row.row, str(exc)))
@@ -3537,6 +3581,7 @@ def api_create_host(
             jump_port=data.jump_port,
             jump_username=data.jump_username,
             jump_auth=data.jump_auth,
+            tags=data.tags,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -3577,6 +3622,12 @@ def api_update_host(
         raise HTTPException(
             status_code=400, detail="jump_auth must be 'password' or 'key'"
         )
+    tags: list[str] | None = None
+    if data.tags is not None:
+        try:
+            tags = normalize_tags(data.tags)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     updated = get_store().upsert_host(
         data.name or row["name"],
         data.hostname or row["hostname"],
@@ -3596,6 +3647,7 @@ def api_update_host(
             else row["jump_username"]
         ),
         jump_auth=data.jump_auth or row["jump_auth"],
+        tags=tags,
     )
     _audit(actor, "host.update", "host", host_id)
     return _host_public(updated)
@@ -4591,11 +4643,19 @@ def api_fleet_health(refresh: bool = False) -> list[dict]:
 @app.get(
     "/api/fleet", summary="Fleet overview: latest score per host", dependencies=_guarded
 )
-def api_fleet() -> list[dict]:
-    """One row per saved host with its latest hardening index."""
+def api_fleet(tag: str | None = None) -> list[dict]:
+    """One row per saved host with its latest hardening index.
+
+    The optional ``tag`` filter narrows the fleet to one host group.
+    """
+    store = get_store()
+    try:
+        hosts = store.list_hosts(tag=tag)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     fleet = []
-    for host in get_store().list_hosts():
-        rows = get_store().list_reports(host["id"], limit=1)
+    for host in hosts:
+        rows = store.list_reports(host["id"], limit=1)
         latest = rows[0] if rows else None
         fleet.append(
             {
@@ -4605,10 +4665,69 @@ def api_fleet() -> list[dict]:
                 "latest_index": latest["hardening_index"] if latest else None,
                 "latest_report_id": latest["id"] if latest else None,
                 "latest_at": latest["created_at"] if latest else None,
-                "total_reports": len(get_store().list_reports(host["id"], limit=1000)),
+                "total_reports": len(store.list_reports(host["id"], limit=1000)),
             }
         )
     return fleet
+
+
+@app.get(
+    "/api/fleet/groups",
+    dependencies=_guarded,
+    response_model=list[FleetGroup],
+    summary="Fleet rollups grouped by host tag",
+)
+def api_fleet_groups() -> list[FleetGroup]:
+    """Aggregate latest index metrics for every host tag.
+
+    Hosts carrying multiple tags appear in each group. Untagged hosts are
+    not part of a group; use ``GET /api/hosts?tag=...`` to filter hosts.
+    """
+    store = get_store()
+    grouped: dict[str, list[FleetGroupHost]] = {}
+    for host in store.list_hosts():
+        tags = decode_tags(host.get("tags"))
+        if not tags:
+            continue
+        rows = store.list_reports(host["id"], limit=1)
+        latest = rows[0] if rows else None
+        entry = FleetGroupHost(
+            host_id=str(host["id"]),
+            name=str(host["name"]),
+            hostname=str(host["hostname"]),
+            tags=tags,
+            latest_index=latest["hardening_index"] if latest else None,
+            latest_report_id=latest["id"] if latest else None,
+            latest_at=latest["created_at"] if latest else None,
+            total_reports=len(store.list_reports(host["id"], limit=1000)),
+        )
+        for tag in tags:
+            grouped.setdefault(tag, []).append(entry)
+    groups: list[FleetGroup] = []
+    for tag in sorted(grouped):
+        hosts = sorted(
+            grouped[tag],
+            key=lambda item: (item.name.lower(), item.hostname, item.host_id),
+        )
+        indexes = [item.latest_index for item in hosts if item.latest_index is not None]
+        times = [item.latest_at for item in hosts if item.latest_at is not None]
+        groups.append(
+            FleetGroup(
+                tag=tag,
+                host_count=len(hosts),
+                scanned_hosts=sum(
+                    1 for item in hosts if item.latest_report_id is not None
+                ),
+                average_index=(
+                    round(sum(indexes) / len(indexes), 1) if indexes else None
+                ),
+                min_index=min(indexes) if indexes else None,
+                max_index=max(indexes) if indexes else None,
+                latest_at=max(times) if times else None,
+                hosts=hosts,
+            )
+        )
+    return groups
 
 
 @app.get(

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Host tags / groups with fleet rollups: `tags` on host create, update,
+  import and export (normalized lowercase, bounded length and count) with
+  SQLite persistence plus legacy-DB migration. `GET /api/hosts?tag=...`
+  and `GET /api/fleet?tag=...` filter by tag, while
+  `GET /api/fleet/groups` aggregates host/scanned counts, average/min/max
+  latest hardening index and latest report time per tag, with
+  `ApiClient.list_hosts(tag=...)`, `fleet(tag=...)` and
+  `fleet_groups()` parity plus offline API/store/import tests
+  (roadmap 32).
 - Fleet scan queue with priorities and cancellation:
   `POST /api/fleet/scan` accepts `priority` (0–10, higher first) and
   optional per-host `host_priorities`, queues work behind the bounded
