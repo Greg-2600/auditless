@@ -852,11 +852,29 @@ python -m auditless <hostname> <username> <password> [options]
 | `--fail-on-fail` | — | Exit 1 when any FAIL finding is reported |
 | `--fail-on-warn` | — | Exit 1 when any WARN or FAIL finding is reported |
 | `--fail-on-unknown` | — | Exit 1 when any UNKNOWN or FAIL finding is reported |
+| `--watch SECONDS` | — | Rescan on interval with live dashboard (Ctrl-C) |
 | `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
 | `--ask-password` | — | Interactive password prompt |
 | `--enable-rootkit-scan` | — | Execute rkhunter if available on target |
 | `--check-package-hygiene` | — | Analyze orphaned/unused packages |
+
+#### Watch Mode
+
+Rescan a host on an interval and keep a compact terminal dashboard in view.
+Each cycle renders the hardening index, delta against the previous cycle,
+check counts, top risks ranked by severity x exposure, and next actions:
+
+```bash
+# Rescan every 60 seconds until Ctrl-C; keep the latest JSON snapshot
+auditless 192.168.1.100 admin - --ask-password --watch 60 \
+  --output latest-report.json
+```
+
+The password is prompted once, not on every cycle. Failed cycles show the
+error and retry on the next interval; the next successful frame still shows
+the delta against the last successful scan. `--watch` cannot be combined
+with `--serve`.
 
 #### Shell Completions
 

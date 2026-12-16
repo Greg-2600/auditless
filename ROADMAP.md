@@ -3,10 +3,10 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-15 after #286; delivered items were verified
+> Last refreshed 2026-12-15 after #287; delivered items were verified
 > in code and tests, not just by merge history. The 160–169 follow-up
 > wave is delivered; no small follow-ups remain queued.
-> Status: **103 shipped / 66 pending** (169 items). Suite: **1783 passed / 16 skipped** (e2e in CI).
+> Status: **104 shipped / 65 pending** (169 items). Suite: **1799 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -182,7 +182,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 115 — [P3] i18n scaffolding for UI strings (en first, community locales later). `ui` (effort: M)
 - [ ] 116 — [P3] CLI interactive TUI (`auditless interactive`: pick host → scan → browse results). `cli` (effort: L)
 - [x] 117 — [P3] Shell completions (bash/zsh/fish) for CLI flags + test IDs. `cli` (effort: S) (done: `auditless completions bash|zsh|fish` generates completions from the live parser and canonical test-ID registry, with comma-aware test-ID completion in bash and file completion for path options)
-- [ ] 118 — [P3] `--watch` mode (rescan on interval with terminal dashboard). `cli` (effort: M)
+- [x] 118 — [P3] `--watch` mode (rescan on interval with terminal dashboard). `cli` (effort: M) (done: `auditless ... --watch SECONDS` rescans on an interval with a live terminal dashboard showing hardening index, delta, counts, top risks and next actions; one password prompt is reused across cycles, failed cycles retry while keeping the last successful baseline for deltas, and `--output` writes the latest JSON report)
 - [x] 119 — [P3] Public status/health page for the dashboard service (`/healthz` extended: version, uptime, queue depth). `api` (effort: S) (done: `/healthz` stays public and reports status, version, uptime_seconds, and in-memory queued+running scan queue_depth)
 - [ ] 120 — [P3] MCP server (Model Context Protocol) exposing scans/reports to AI assistants, reusing bearer auth. `integrations` (effort: M)
 

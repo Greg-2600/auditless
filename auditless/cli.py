@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import math
 import os
 import sys
 import time
@@ -107,6 +108,17 @@ def _redact_arg(raw: str) -> set[str]:
         return parse_redact_kinds(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _positive_seconds(raw: str) -> float:
+    """argparse converter for ``--watch``: a finite interval above zero."""
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid interval: {raw}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("interval must be a positive number")
+    return value
 
 
 def _redact_payload(
@@ -346,6 +358,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Dashboard port (env AUDITLESS_PORT; default: 8080)",
     )
     parser.add_argument(
+        "--watch",
+        type=_positive_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="Rescan every SECONDS and show a live terminal dashboard "
+        "until interrupted (Ctrl-C)",
+    )
+    parser.add_argument(
         "--no-scheduler",
         action="store_true",
         help="Disable unattended scheduled scans while serving",
@@ -401,11 +421,122 @@ def _open_session(
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _strip_watch_args(argv: list[str]) -> list[str]:
+    """Drop ``--watch``/``--format``/``--output`` for one watch child scan."""
+    out: list[str] = []
+    skip_next = False
+    for token in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if token in ("--watch", "--format", "--output"):
+            skip_next = True
+            continue
+        if token.startswith(("--watch=", "--format=", "--output=")):
+            continue
+        out.append(token)
+    return out
+
+
+def _render_watch_dashboard(
+    report: dict[str, Any],
+    previous: dict[str, Any] | None,
+    cycle: int,
+    interval: float,
+    clear: bool = False,
+) -> str:
+    """Render one terminal dashboard frame from a JSON scan report."""
+    from .executive import render_executive_summary
+
+    history = [previous] if previous else []
+    try:
+        body = render_executive_summary(report, previous=history, fmt="text")
+    except ValueError:
+        body = render_executive_summary(report, fmt="text")
+    lines = [
+        f"AUDITLESS WATCH — cycle {cycle} — every {interval:g}s (Ctrl-C to stop)",
+        body.rstrip("\n"),
+        f"[next refresh in {interval:g}s]",
+    ]
+    frame = "\n".join(lines) + "\n"
+    return "\033[2J\033[H" + frame if clear else frame
+
+
+def _watch_loop(
+    scan_once: Callable[[], dict[str, Any]],
+    interval: float,
+    *,
+    clear: bool = False,
+    sleep: Callable[[float], None] | None = None,
+) -> int:
+    """Run ``scan_once`` forever, rendering a dashboard until Ctrl-C."""
+    sleeper = sleep or time.sleep
+    previous: dict[str, Any] | None = None
+    cycle = 0
+    try:
+        while True:
+            cycle += 1
+            try:
+                report = scan_once()
+            except Exception as exc:  # pylint: disable=broad-except
+                prefix = "\033[2J\033[H" if clear else ""
+                print(
+                    f"{prefix}AUDITLESS WATCH — cycle {cycle} failed: {exc}\n"
+                    f"[retrying in {interval:g}s; Ctrl-C to stop]"
+                )
+            else:
+                print(
+                    _render_watch_dashboard(
+                        report, previous, cycle, interval, clear=clear
+                    )
+                )
+                previous = report
+            sleeper(interval)
+    except KeyboardInterrupt:
+        print("\nwatch stopped")
+        return 0
+
+
+def _watch_mode(raw: list[str], args: argparse.Namespace, password: str) -> int:
+    """Rescan on an interval through the normal pipeline (item 118)."""
+    import contextlib
+    import io
+    import json
+    import tempfile
+
+    scan_argv = _strip_watch_args(raw)
+
+    def _scan_once() -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="auditless-watch-") as tmp:
+            out = Path(tmp) / "report.json"
+            buf = io.StringIO()
+            child = scan_argv + ["--format", "json", "--output", str(out)]
+            try:
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    code = main(child, _watch_password=password)
+            except SystemExit as exc:
+                detail = buf.getvalue().strip()
+                raise RuntimeError(detail or f"scan failed (exit {exc.code})") from exc
+            if not out.exists():
+                detail = buf.getvalue().strip()
+                raise RuntimeError(detail or f"scan failed (exit {code})")
+            text = out.read_text(encoding="utf-8")
+            if args.output:
+                Path(args.output).write_text(text, encoding="utf-8")
+            payload = json.loads(text)
+            if not isinstance(payload, dict):
+                raise RuntimeError("scan report was not a JSON object")
+            return payload
+
+    return _watch_loop(_scan_once, args.watch, clear=sys.stdout.isatty())
+
+
+def main(argv: list[str] | None = None, *, _watch_password: str | None = None) -> int:
     """Execute the security scan orchestration from CLI arguments.
 
     Args:
         argv: Command-line arguments (defaults to sys.argv[1:] if None)
+        _watch_password: Internal resolved password reused by watch cycles.
 
     Returns:
         Exit code (0 for success, 1 for errors)
@@ -437,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.serve:
+        if args.watch is not None:
+            parser.error("--watch cannot be combined with --serve")
         from .dashboard import serve_forever
 
         serve_forever(args.serve_host, args.serve_port, not args.no_scheduler)
@@ -449,7 +582,9 @@ def main(argv: list[str] | None = None) -> int:
     ports = parse_ports(args.scan_ports)
 
     password = args.password or ""
-    if args.ask_password or password == "-":
+    if _watch_password is not None:
+        password = _watch_password
+    elif args.ask_password or password == "-":
         password = getpass.getpass("SSH password: ")
     elif password or args.jump_password:
         print(
@@ -457,6 +592,9 @@ def main(argv: list[str] | None = None) -> int:
             "process listings and shell history; prefer '--ask-password'.",
             file=sys.stderr,
         )
+
+    if args.watch is not None:
+        return _watch_mode(raw, args, password)
 
     # Load profile if specified
     profile = None

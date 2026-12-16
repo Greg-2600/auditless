@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CLI watch mode: `auditless HOST USER PASS --watch SECONDS` rescans on an
+  interval with a live terminal dashboard (hardening index, delta vs the
+  previous cycle, check counts, top risks and next actions), reuses one
+  password prompt across cycles, retries failed cycles while keeping the
+  last successful baseline for deltas, and writes the latest JSON report
+  with `--output` (roadmap 118).
 - Compliance PDF attestation packs: `auditless compliance attestation
   REPORT.json [--framework ...] [--format pdf|json] [--redact ...]`
   records scope, method, pinned framework/tool versions, control verdicts,
