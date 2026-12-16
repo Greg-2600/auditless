@@ -434,6 +434,15 @@ exposing it.
 - **Saved hosts** (`/api/hosts` CRUD): register once, scan repeatedly.
   Password hosts still prompt per scan; key hosts authenticate from the
   stored key — passwords are never persisted.
+- **Host tags / groups**: hosts accept a `tags` list (`prod`, `staging`,
+  `team:payments`, …; normalized lowercase, max 20 per host).
+  `GET /api/hosts?tag=prod` filters saved hosts,
+  `GET /api/fleet?tag=prod` narrows the fleet table, and
+  `GET /api/fleet/groups` returns per-tag rollups (host & scanned counts,
+  average/min/max latest hardening index, latest report time, and host
+  rows). Tags round-trip through CSV (`;`-separated) and JSON inventory
+  import/export, and `ApiClient` exposes `list_hosts(tag=...)`,
+  `fleet(tag=...)` and `fleet_groups()`.
 - **Bulk inventory** (`POST /api/hosts/import`, `GET /api/hosts/export`):
   paste CSV, TSV, or JSON, or download the saved fleet. Invalid rows are
   reported with their row number and skipped; valid rows still import.
