@@ -685,6 +685,59 @@ class ApiClient:
         )
         return result
 
+    def list_compliance_waivers(
+        self,
+        host_id: str,
+        framework: str = "",
+        active_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Compliance waivers for a host (GET .../compliance/v1/hosts/{id}/waivers)."""
+        params: dict[str, str] = {}
+        if framework:
+            params["framework"] = framework
+        if active_only:
+            params["active_only"] = "true"
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}/waivers",
+            params=params or None,
+        )
+        waivers: list[dict[str, Any]] = result["waivers"]
+        return waivers
+
+    def create_compliance_waiver(
+        self,
+        host_id: str,
+        framework: str,
+        control: str,
+        reason: str,
+        approver: str,
+        expires_at: float,
+    ) -> dict[str, Any]:
+        """Risk-accept one control until expiry (POST .../waivers)."""
+        payload: dict[str, Any] = {
+            "framework": framework,
+            "control": control,
+            "reason": reason,
+            "approver": approver,
+            "expires_at": expires_at,
+        }
+        result: dict[str, Any] = self._request(
+            "POST",
+            f"/api/compliance/v1/hosts/{host_id}/waivers",
+            payload,
+        )
+        waiver: dict[str, Any] = result["waiver"]
+        return waiver
+
+    def revoke_compliance_waiver(self, waiver_id: str) -> dict[str, Any]:
+        """Revoke a compliance waiver (DELETE /api/compliance/v1/waivers/{id})."""
+        result: dict[str, Any] = self._request(
+            "DELETE", f"/api/compliance/v1/waivers/{waiver_id}"
+        )
+        waiver: dict[str, Any] = result["waiver"]
+        return waiver
+
     def wait_for(
         self, job_id: str, deadline: float = 30.0, interval: float = 0.3
     ) -> dict[str, Any]:

@@ -56,6 +56,13 @@ SHA-256 hashes) are generated offline from archived reports with
 `auditless compliance attestation REPORT.json`. See the compliance
 section in [../README.md](../README.md#cis-compliance-mapping).
 
+## Compliance waivers
+
+Time-boxed risk acceptance with a named approver and audit-trail records is
+available through `/api/compliance/v1/hosts/{id}/waivers` and the dashboard
+Compliance waivers card. See the compliance section in
+[../README.md](../README.md#cis-compliance-mapping).
+
 ## Privilege scoping
 
 Fix application and privileged scan probes should use the least privilege

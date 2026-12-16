@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compliance waivers (risk acceptance): `GET/POST
+  /api/compliance/v1/hosts/{id}/waivers` and `DELETE
+  /api/compliance/v1/waivers/{id}` (plus `ApiClient` methods and a dashboard
+  card) record a control, framework, reason, named approver and future expiry
+  in the SQLite store and audit trail. Active waivers keep the original
+  verdict visible but exclude waived controls from section/overall score
+  denominators, expire automatically, support one active waiver per control,
+  and are listed with active/expired/revoked status (roadmap 79).
 - Dashboard accessibility and mobile layout pass: skip-to-content link,
   semantic header/main landmarks, labels or `aria-label` names on every
   form control, live-region scan status, visible focus outlines,
@@ -130,6 +138,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Database backup snapshots now use the full nanosecond fraction in their
+  filename, keeping lexicographic newest-first pruning deterministic on
+  filesystems with coarse mtime resolution.
 - Report redaction (`--redact ips`) now replaces an IPv6-mapped IPv4
   literal such as `::ffff:192.0.2.128` as one `[REDACTED-IP]`
   placeholder instead of leaving the `::ffff:` prefix visible.

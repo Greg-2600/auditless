@@ -423,6 +423,18 @@ class KeyUpload(BaseModel):
     key: str = Field(description="PEM/OpenSSH private key text.")
 
 
+class ComplianceWaiverCreate(BaseModel):
+    """Time-boxed risk acceptance for one host compliance control."""
+
+    framework: str = Field(examples=["cis-ubuntu22"])
+    control: str = Field(min_length=1, examples=["5.2"])
+    reason: str = Field(min_length=1, examples=["Compensating control in place"])
+    approver: str = Field(min_length=1, examples=["security-lead"])
+    expires_at: float = Field(
+        description="Expiry as epoch seconds; must be in the future."
+    )
+
+
 class ScheduleCreate(BaseModel):
     """Create an unattended scan schedule."""
 
@@ -1336,6 +1348,23 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="ctdelta" class="hist"></div>
 <div id="ctpoints" class="hist"></div>
 </div>
+<div class="card"><h3 style="margin-top:0">Compliance waivers <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; risk-accepted controls with expiry &amp; approver</span></h3>
+<div class="row" style="grid-template-columns:1fr 1fr 1fr 1fr">
+<div><label for="wvhost">Host</label><select id="wvhost" onchange="loadWaivers()"></select></div>
+<div><label for="wvfw">Framework</label><select id="wvfw" onchange="loadWaivers()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select></div>
+<div><label for="wvcontrol">Control</label><input id="wvcontrol" placeholder="5.2"></div>
+<div><label for="wvapprover">Approver</label><input id="wvapprover" placeholder="security-lead"></div>
+</div>
+<div class="row" style="grid-template-columns:2fr 1fr 200px">
+<div><label for="wvreason">Reason</label><input id="wvreason" placeholder="Compensating control in place"></div>
+<div><label for="wvstatus">Show</label><select id="wvstatus" onchange="loadWaivers()"><option value="all">all</option><option value="active">active only</option></select></div>
+<div><label for="wvexpires">Expires (local time)</label><input id="wvexpires" type="datetime-local"></div>
+</div>
+<div class="toolbar"><button style="margin:0" onclick="createWaiver()">Create waiver</button>
+<button style="margin:0" onclick="loadWaivers()">Refresh</button></div>
+<div class="note">Waived controls keep their original verdict but are excluded from score denominators until expiry or revocation; creation and revocation are recorded in the audit trail with the approver.</div>
+<div id="wvlist" class="hist">add a saved host and scan it before waiving a failing control</div>
+</div>
 <div class="card"><h3 style="margin-top:0">Heatmap <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts / issues at a glance</span></h3>
 <div class="toolbar">
 <select id="hmmode" onchange="loadHeatmap()" style="max-width:180px" aria-label="Heatmap mode"><option value="host">by host</option><option value="issue">by issue</option></select>
@@ -1804,6 +1833,58 @@ async function loadComplianceTrend(){
     `<td class="${lvl(x.overall_score||0)}">${x.overall_score??"&ndash;"}</td></tr>`).join("")+
    "</table>";}
  catch(e){sum.textContent="unavailable";delta.textContent="";pts.textContent=""}}
+async function loadWaiverHosts(){
+ const sel=document.getElementById("wvhost");
+ if(!sel)return;
+ const prev=sel.value;
+ try{const hs=await api("/api/hosts");
+  sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} (${esc(h.hostname)})</option>`).join(""):"";
+  if(hs.some(h=>h.id===prev))sel.value=prev;
+  if(hs.length)loadWaivers();
+  else document.getElementById("wvlist").textContent="add a saved host and scan it before waiving a failing control";}
+ catch(e){document.getElementById("wvlist").textContent="unavailable"}}
+async function loadWaivers(){
+ const host=(document.getElementById("wvhost")||{}).value||"";
+ const fw=(document.getElementById("wvfw")||{}).value||"";
+ const only=((document.getElementById("wvstatus")||{}).value||"all")==="active";
+ const el=document.getElementById("wvlist");
+ if(!host){el.textContent="add a saved host and scan it before waiving a failing control";return}
+ try{const r=await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+
+   "/waivers?active_only="+(only?"true":"false")+"&framework="+encodeURIComponent(fw));
+  const ws=r.waivers||[];
+  if(!ws.length){el.innerHTML="no waivers for this host &mdash; choose a control with an approver and expiry to accept the risk";return}
+  el.innerHTML="<table><tr><th>Control</th><th>Framework</th><th>Status</th><th>Approver</th><th>Expires</th><th>Reason</th><th></th></tr>"+
+   ws.map(x=>`<tr><td><code>${esc(x.control)}</code></td><td>${esc(x.framework)}</td>`+
+    `<td class="${x.status==="active"?"pass":x.status==="expired"?"warn":"fail"}">${esc(x.status)}</td>`+
+    `<td>${esc(x.approver)}<br><span style="color:var(--dim)">by ${esc(x.created_by||"anonymous")}</span></td>`+
+    `<td>${esc(new Date((x.expires_at||0)*1000).toLocaleString())}</td>`+
+    `<td>${esc(x.reason)}</td>`+
+    `<td>${x.status==="active"?`<a onclick="revokeWaiver('${esc(x.id)}')">revoke</a>`:""}</td></tr>`).join("")+"</table>";}
+ catch(e){el.textContent="unavailable"}}
+async function createWaiver(){
+ const host=(document.getElementById("wvhost")||{}).value||"";
+ const fw=(document.getElementById("wvfw")||{}).value||"";
+ const control=(document.getElementById("wvcontrol")||{}).value||"";
+ const reason=(document.getElementById("wvreason")||{}).value||"";
+ const approver=(document.getElementById("wvapprover")||{}).value||"";
+ const expires=(document.getElementById("wvexpires")||{}).value||"";
+ const el=document.getElementById("wvlist");
+ if(!host){el.textContent="add a saved host and scan it before waiving a failing control";return}
+ if(!expires){el.textContent="pick an expiry date and time in the future";return}
+ try{await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+"/waivers",
+   {method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({framework:fw,control:control,reason:reason,approver:approver,
+     expires_at:new Date(expires).getTime()/1000})});
+  document.getElementById("wvcontrol").value="";
+  document.getElementById("wvreason").value="";
+  document.getElementById("wvapprover").value="";
+  document.getElementById("wvexpires").value="";
+  loadWaivers();loadAudit();}
+ catch(e){el.textContent="waiver not created: "+e.message}}
+async function revokeWaiver(id){
+ try{await api("/api/compliance/v1/waivers/"+encodeURIComponent(id),{method:"DELETE"});
+  loadWaivers();loadAudit();}
+ catch(e){document.getElementById("wvlist").textContent="waiver not revoked: "+e.message}}
 async function showTrend(id,name){
  const t=await api("/api/hosts/"+id+"/trend?limit=100");
  const el=document.getElementById("trend");
@@ -2030,14 +2111,16 @@ async function showComp(hostId,reportId){
    :`${esc(r.title)} <span style="color:var(--dim)">${esc(r.id)}</span>`).join("<br>");
   return links||(x.status==="fail"||x.status==="warn"?'<span style="color:var(--dim)">no matching fix in catalog</span>':"")};
  const rows=c.controls.map(x=>`<tr><td>${esc(x.control)}<br><span style="color:var(--dim)">${esc(x.title)}</span></td>`+
-  `<td>${x.level}</td><td class="${x.status}"><b>${esc(String(x.status).toUpperCase())}</b></td>`+
+  `<td>${x.level}</td><td class="${x.waived?"":x.status}">${x.waived
+   ?`<span class="chip">waived</span><br><span style="color:var(--dim)">${esc((x.waiver||{}).approver||"")} until ${esc(new Date(((x.waiver||{}).expires_at||0)*1000).toLocaleDateString())}</span>`
+   :`<b>${esc(String(x.status).toUpperCase())}</b>`}</td>`+
   `<td>${x.score??"n/a"}</td><td>${x.tests.map(t=>esc(t.test_id)).join(", ")}</td>`+
   `<td>${fixes(x)}</td></tr>`).join("");
  const secs=Object.entries(c.sections).map(([k,v])=>
   `<tr><td>${esc(v.section)}</td><td class="${v.score==null?"unknown":v.score>=75?"pass":v.score>=60?"warn":"fail"}"><b>${v.score??"n/a"}</b></td><td>${v.controls}</td></tr>`).join("");
  document.getElementById("diff").innerHTML=
   `<h3>CIS compliance: <span class="score ${c.overall_score==null?"unknown":lvl(c.overall_score)}">${c.overall_score??"n/a"}/100</span></h3>`+
-  `<p class="hist">${esc(c.benchmark)} &mdash; coverage ${c.coverage.mapped_checks}/${c.coverage.total_checks} checks (${c.coverage.percent}%) &mdash; ${c.extended.length} extended (non-CIS) checks</p>`+
+  `<p class="hist">${esc(c.benchmark)} &mdash; coverage ${c.coverage.mapped_checks}/${c.coverage.total_checks} checks (${c.coverage.percent}%) &mdash; ${c.extended.length} extended (non-CIS) checks &mdash; ${(c.waivers_applied||[]).length} active waivers</p>`+
   `<h4>By section</h4><table><tr><th>Section</th><th>Score</th><th>Controls</th></tr>${secs}</table>`+
   `<h4>Controls</h4><table><tr><th>Control</th><th>Level</th><th>Status</th><th>Score</th><th>Tests</th><th>Fixes</th></tr>${rows}</table>`}
 async function runDiff(){
@@ -2158,6 +2241,7 @@ loadFleet();
 loadRemediationMetrics();
 loadRemediationHistoryHosts();
 loadCoverage();
+loadWaiverHosts();
 loadTrendHosts();
 loadHeatmap();
 loadScheds();
@@ -2820,6 +2904,45 @@ def _check_compliance_framework(framework: str) -> None:
         raise HTTPException(status_code=400, detail="unknown framework") from exc
 
 
+def _normalize_waiver_framework(framework: str) -> str:
+    """Resolve a waiver framework id/ref; auto is not valid for a waiver."""
+    from .compliance import framework_by_ref
+
+    if framework.strip() == "auto":
+        raise HTTPException(
+            status_code=400, detail="framework must be explicit for waivers"
+        )
+    try:
+        return framework_by_ref(framework).id
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="unknown framework") from exc
+
+
+def _public_waiver(row: dict, now: float | None = None) -> dict:
+    """Operator-facing waiver metadata with a computed lifecycle status."""
+    from .compliance import waiver_status
+
+    return {
+        "id": str(row["id"]),
+        "host_id": str(row["host_id"]),
+        "framework": str(row["framework"]),
+        "control": str(row["control"]),
+        "reason": str(row["reason"]),
+        "approver": str(row["approver"]),
+        "created_by": str(row.get("created_by", "")),
+        "created_at": float(row["created_at"]),
+        "expires_at": float(row["expires_at"]),
+        "revoked_at": row.get("revoked_at"),
+        "revoked_by": str(row.get("revoked_by", "")),
+        "status": waiver_status(row, now),
+    }
+
+
+def _host_waivers(host_id: str, active_only: bool = False) -> list[dict]:
+    """All or only currently active waivers stored for one host."""
+    return get_store().list_compliance_waivers(host_id, active_only=active_only)
+
+
 def _host_compliance_payload(host_id: str, framework: str) -> dict:
     """Shared host-score payload for legacy and v1 compliance routes."""
     from .compliance import compliance_summary
@@ -2832,7 +2955,9 @@ def _host_compliance_payload(host_id: str, framework: str) -> dict:
         raise HTTPException(status_code=409, detail="no completed report")
     report_id, report = latest
     try:
-        result = compliance_summary(report, framework)
+        result = compliance_summary(
+            report, framework, waivers=_host_waivers(host_id, active_only=True)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
@@ -2858,7 +2983,12 @@ def _host_compliance_evidence_payload(
     if latest is None:
         raise HTTPException(status_code=409, detail="no completed report")
     try:
-        result = compliance_evidence(latest, framework, kinds)
+        result = compliance_evidence(
+            latest,
+            framework,
+            kinds,
+            waivers=_host_waivers(host_id, active_only=True),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
@@ -2891,7 +3021,12 @@ def _host_compliance_trend_payload(host_id: str, framework: str, limit: int) -> 
             break
     if not entries:
         raise HTTPException(status_code=409, detail="no completed report")
-    return compliance_trend(entries, framework, limit)
+    return compliance_trend(
+        entries,
+        framework,
+        limit,
+        waivers=_host_waivers(host_id, active_only=True),
+    )
 
 
 @app.get(
@@ -2997,6 +3132,136 @@ def api_compliance_v1_host(host_id: str, framework: str = "auto") -> dict:
 def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
     """Score the host's latest completed report (auto-detects distro)."""
     return _host_compliance_payload(host_id, framework)
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}/waivers",
+    summary="List compliance risk-acceptance waivers for a host (API v1)",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host_waivers(
+    host_id: str,
+    framework: str = "",
+    active_only: bool = False,
+) -> dict:
+    """List waivers with computed active/expired/revoked lifecycle status."""
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    normalized = _normalize_waiver_framework(framework) if framework else None
+    rows = get_store().list_compliance_waivers(
+        host_id, framework=normalized, active_only=active_only
+    )
+    return {
+        "api_version": "v1",
+        "host_id": host_id,
+        "waivers": [_public_waiver(row) for row in rows],
+    }
+
+
+@app.post(
+    "/api/compliance/v1/hosts/{host_id}/waivers",
+    summary="Create a time-boxed compliance waiver (API v1)",
+    dependencies=_guarded,
+    status_code=201,
+)
+def api_create_compliance_waiver(
+    host_id: str,
+    data: ComplianceWaiverCreate,
+    actor: str = Depends(require_token),
+) -> dict:
+    """Risk-accept one control until ``expires_at`` with a named approver."""
+    import math
+
+    from .compliance import framework_by_ref
+
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    framework = _normalize_waiver_framework(data.framework)
+    active = framework_by_ref(framework)
+    control = data.control.strip()
+    known_controls = set(active.titles)
+    known_controls.update(
+        name for mappings in active.mapping.values() for name, _level in mappings
+    )
+    if control not in known_controls:
+        raise HTTPException(status_code=400, detail="unknown control for framework")
+    reason = data.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="reason is required")
+    approver = data.approver.strip()
+    if not approver:
+        raise HTTPException(status_code=400, detail="approver is required")
+    now = time.time()
+    if not math.isfinite(data.expires_at) or data.expires_at <= now:
+        raise HTTPException(status_code=400, detail="expires_at must be in the future")
+    existing = get_store().list_compliance_waivers(
+        host_id, framework=framework, active_only=True
+    )
+    if any(row["control"] == control for row in existing):
+        raise HTTPException(
+            status_code=409, detail="active waiver already exists for this control"
+        )
+    created = get_store().create_compliance_waiver(
+        host_id,
+        framework,
+        control,
+        reason,
+        approver,
+        data.expires_at,
+        created_by=actor,
+    )
+    _audit(
+        actor,
+        "compliance.waiver.create",
+        "host",
+        host_id,
+        json.dumps(
+            {
+                "waiver_id": created["id"],
+                "framework": framework,
+                "control": control,
+                "approver": approver,
+                "expires_at": data.expires_at,
+                "reason": reason,
+            },
+            sort_keys=True,
+        ),
+    )
+    return {"api_version": "v1", "waiver": _public_waiver(created)}
+
+
+@app.delete(
+    "/api/compliance/v1/waivers/{waiver_id}",
+    summary="Revoke a compliance waiver (API v1)",
+    dependencies=_guarded,
+)
+def api_revoke_compliance_waiver(
+    waiver_id: str, actor: str = Depends(require_token)
+) -> dict:
+    """Revoke an active waiver immediately and record who did it."""
+    row = get_store().get_compliance_waiver(waiver_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="unknown waiver")
+    if row.get("revoked_at") is not None:
+        raise HTTPException(status_code=409, detail="waiver already revoked")
+    updated = get_store().revoke_compliance_waiver(waiver_id, revoked_by=actor)
+    assert updated is not None
+    _audit(
+        actor,
+        "compliance.waiver.revoke",
+        "host",
+        str(row["host_id"]),
+        json.dumps(
+            {
+                "waiver_id": waiver_id,
+                "framework": row["framework"],
+                "control": row["control"],
+                "approver": row["approver"],
+            },
+            sort_keys=True,
+        ),
+    )
+    return {"api_version": "v1", "waiver": _public_waiver(updated)}
 
 
 def _host_public(row: dict) -> HostPublic:

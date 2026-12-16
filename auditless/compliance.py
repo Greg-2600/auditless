@@ -17,6 +17,7 @@ findings against CIS-CAT or an assessor.
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -1066,6 +1067,47 @@ def _score_of(status: str) -> float:
     return {"pass": 1.0, "warn": 0.5, "fail": 0.0}.get(status, 0.0)
 
 
+def waiver_status(waiver: dict, now: float | None = None) -> str:
+    """Classify a waiver as ``active``, ``expired`` or ``revoked``."""
+    if waiver.get("revoked_at") is not None:
+        return "revoked"
+    timestamp = time.time() if now is None else now
+    if float(waiver.get("expires_at") or 0.0) <= timestamp:
+        return "expired"
+    return "active"
+
+
+def _waiver_record(waiver: dict) -> dict[str, Any]:
+    """Public subset of a waiver carried on control and evidence payloads."""
+    return {
+        "id": waiver.get("id", ""),
+        "framework": waiver.get("framework", ""),
+        "reason": waiver.get("reason", ""),
+        "approver": waiver.get("approver", ""),
+        "created_by": waiver.get("created_by", ""),
+        "created_at": float(waiver.get("created_at") or 0.0),
+        "expires_at": float(waiver.get("expires_at") or 0.0),
+    }
+
+
+def _active_waiver_map(
+    waivers: Iterable[dict], framework_id: str, now: float | None
+) -> dict[str, dict]:
+    """Map control -> active waiver for the framework being scored."""
+    timestamp = time.time() if now is None else now
+    active: dict[str, dict] = {}
+    for waiver in waivers:
+        if waiver_status(waiver, timestamp) != "active":
+            continue
+        scope = str(waiver.get("framework", ""))
+        if scope not in (framework_id, "*"):
+            continue
+        control = str(waiver.get("control", ""))
+        if control:
+            active[control] = waiver
+    return active
+
+
 def _control_remediations(tests: list[dict]) -> list[dict[str, Any]]:
     """Fixes matching failed or warning checks behind a control.
 
@@ -1119,12 +1161,20 @@ def _section_for(control: str, sections: dict[str, str]) -> str:
     return control.split(".")[0]
 
 
-def compliance_summary(report: dict, framework: str = "auto") -> dict:
+def compliance_summary(
+    report: dict,
+    framework: str = "auto",
+    waivers: Iterable[dict] = (),
+    now: float | None = None,
+) -> dict:
     """Score a stored report dict against a compliance framework.
 
     Args:
         report: Stored report payload (checks + optional system info).
         framework: Framework id, or "auto" to detect from report.system.os.
+        waivers: Risk-acceptance records; active, unexpired waivers for the
+            active framework exclude their control from score denominators.
+        now: Epoch seconds used to evaluate waiver expiry (defaults to now).
 
     Returns benchmark metadata, auto-detection provenance (mode, matched,
     fallback, reason), per-control verdicts (worst contributing check
@@ -1158,6 +1208,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
             "fallback": False,
             "reason": "",
         }
+    waiver_map = _active_waiver_map(waivers, active.id, now)
     checks = report.get("checks", [])
     by_control: dict[str, dict] = {}
     extended: list[dict] = []
@@ -1200,6 +1251,7 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
             worst = "unknown"
             score = None
         section = _section_for(control, active.sections)
+        waiver = waiver_map.get(control)
         controls.append(
             {
                 "control": control,
@@ -1210,13 +1262,21 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
                 "score": round(score * 100) if score is not None else None,
                 "tests": bucket["tests"],
                 "remediations": _control_remediations(bucket["tests"]),
+                "waived": waiver is not None,
+                "waiver": _waiver_record(waiver) if waiver is not None else None,
             }
         )
         sec = sections.setdefault(
             section,
-            {"section": active.sections.get(section, section), "scores": []},
+            {
+                "section": active.sections.get(section, section),
+                "scores": [],
+                "waived": 0,
+            },
         )
-        if score is not None:
+        if waiver is not None:
+            sec["waived"] += 1
+        elif score is not None:
             sec["scores"].append(score)
 
     section_summary = {
@@ -1228,10 +1288,13 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
                 else None
             ),
             "controls": len(data["scores"]),
+            "waived": data["waived"],
         }
         for sec, data in sorted(sections.items())
     }
-    scored = [c["score"] for c in controls if c["score"] is not None]
+    scored = [
+        c["score"] for c in controls if c["score"] is not None and not c["waived"]
+    ]
     if scored:
         overall = round(sum(scored) / len(scored))
     elif controls:
@@ -1253,6 +1316,11 @@ def compliance_summary(report: dict, framework: str = "auto") -> dict:
             "total_checks": total,
             "percent": round(mapped / total * 100) if total else 0,
         },
+        "waivers_applied": [
+            {"control": control["control"], **control["waiver"]}
+            for control in sorted(controls, key=lambda item: item["control"])
+            if control["waived"]
+        ],
         "controls": controls,
         "sections": section_summary,
         "extended": extended,
@@ -1263,6 +1331,8 @@ def compliance_evidence(
     report: dict,
     framework: str = "auto",
     redact: Iterable[str] = (),
+    waivers: Iterable[dict] = (),
+    now: float | None = None,
 ) -> dict:
     """Export the evidence behind every per-control verdict.
 
@@ -1282,7 +1352,7 @@ def compliance_evidence(
     hostnames = [hostname] if isinstance(hostname, str) and hostname.strip() else []
     # Validate before mapping so an unknown kind fails even for an empty report.
     redact_report("", kinds)
-    summary = compliance_summary(report, framework)
+    summary = compliance_summary(report, framework, waivers=waivers, now=now)
     details = {
         (check.get("test_id", ""), check.get("item", "")): check.get("details") or ""
         for check in report.get("checks", [])
@@ -1295,6 +1365,8 @@ def compliance_evidence(
             "level": control["level"],
             "status": control["status"],
             "score": control["score"],
+            "waived": control["waived"],
+            "waiver": control["waiver"],
             "remediations": control["remediations"],
             "evidence": [
                 {
@@ -1320,6 +1392,7 @@ def compliance_evidence(
         "superseded_by": summary["superseded_by"],
         "detection": summary["detection"],
         "overall_score": summary["overall_score"],
+        "waivers_applied": summary["waivers_applied"],
         "redaction": sorted(kinds),
         "controls": controls,
         "extended": summary["extended"],
@@ -1334,7 +1407,11 @@ def _score_delta(current: int | None, previous: int | None) -> int | None:
 
 
 def compliance_trend(
-    entries: list[dict[str, Any]], framework: str = "auto", limit: int = 20
+    entries: list[dict[str, Any]],
+    framework: str = "auto",
+    limit: int = 20,
+    waivers: Iterable[dict] = (),
+    now: float | None = None,
 ) -> dict[str, Any]:
     """Score a host's recent reports over time and diff the sections.
 
@@ -1347,10 +1424,13 @@ def compliance_trend(
     """
     if limit < 1:
         raise ValueError("limit must be >= 1")
+    waiver_rows = list(waivers)
     points: list[dict[str, Any]] = []
     section_titles: dict[str, str] = {}
     for entry in entries[:limit]:
-        summary = compliance_summary(entry.get("report") or {}, framework)
+        summary = compliance_summary(
+            entry.get("report") or {}, framework, waivers=waiver_rows, now=now
+        )
         for key, data in summary["sections"].items():
             section_titles[key] = data["section"]
         points.append(
