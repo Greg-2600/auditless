@@ -156,6 +156,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Port inputs are limited to 1–65535. `scan_ports` drops 0, negatives,
+  non-integers and values such as 70000 before `socket.getaddrinfo`
+  (which wraps 70000 to 4464). `parse_ports`, the `--port`, `--jump-port`
+  and `--serve-port` flags, host and scan API models, and
+  `Store.upsert_host` reject the same values (roadmap 172).
 - Database backup snapshots now use the full nanosecond fraction in their
   filename, keeping lexicographic newest-first pruning deterministic on
   filesystems with coarse mtime resolution.

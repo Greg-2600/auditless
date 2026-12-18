@@ -7,7 +7,7 @@
 > tests, not just by merge history. The 160–169 wave is delivered; the
 > new 170–174 wave is queued basics first (correctness/validation, then
 > packaging hygiene and setup docs).
-> Status: **108 shipped / 66 pending** (174 items). Suite: **1836 passed / 16 skipped** (e2e in CI).
+> Status: **109 shipped / 65 pending** (174 items). Suite: **1944 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -307,7 +307,7 @@ small, offline-testable, and independent of held categories.
   CLI `--profile` path catches only `FileNotFoundError`/`ValueError`, so
   malformed YAML (`yaml.YAMLError`) crashes with a traceback. Reject bad
   fields with readable `ValueError`/warnings and cover both paths offline.
-- [ ] 172 — [P3] Bounds-check port inputs everywhere. `validation` (effort: S)
+- [x] 172 — [P3] Bounds-check port inputs everywhere. `validation` (effort: S)
   `auditless/scanner.py::scan_ports` filters only `>0`, so port 70000
   reaches `socket.getaddrinfo` and wraps to 4464; `parse_ports` and the
   `--port`/`--jump-port`/`--serve-port` flags accept 0/negative/large
@@ -315,6 +315,11 @@ small, offline-testable, and independent of held categories.
   plus `Store.upsert_host` store them unvalidated. Enforce 1–65535 with
   argparse/field/store checks and offline tests (the existing
   `test_scan_ports_filters_invalid` only passes `[80]`).
+  (done: `scan_ports` drops values outside 1–65535 before
+  `socket.getaddrinfo`; `parse_ports`, `--port`/`--jump-port`/`--serve-port`,
+  `HostCreate`/`HostUpdate`/`ScanRequest`/`RangeScanRequest` and
+  `Store.upsert_host` reject them, including 0, negatives, 65536, 70000
+  and non-integers, while 1 and 65535 stay valid)
 - [ ] 173 — [P3] Sync PyYAML dependency floor. `packaging` (effort: S)
   `pyproject.toml` declares `pyyaml>=6.0` while `requirements.txt` pins
   `pyyaml>=6.0.3`; `setup.py` mirrors requirements, so wheel/sdist metadata

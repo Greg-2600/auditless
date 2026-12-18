@@ -199,6 +199,38 @@ def test_upsert_host_validates_jump_auth(store):
         store.upsert_host("x", "h", "u", jump_auth="token")
 
 
+@pytest.mark.parametrize(
+    "port",
+    [0, -1, 65536, 70000, True, False, "22", "nope", 1.5, None],
+)
+def test_upsert_host_rejects_bad_ports(store, port):
+    """Host ports outside 1..65535, and non-integers, are not stored."""
+    with pytest.raises(ValueError, match="port must be an integer from 1 to 65535"):
+        store.upsert_host("x", "h", "u", port=port)
+    assert store.list_hosts() == []
+
+
+@pytest.mark.parametrize(
+    "jump_port",
+    [0, -1, 65536, 70000, True, "nope", 1.5],
+)
+def test_upsert_host_rejects_bad_jump_ports(store, jump_port):
+    """Jump ports use the same 1..65535 integer rule."""
+    with pytest.raises(
+        ValueError, match="jump_port must be an integer from 1 to 65535"
+    ):
+        store.upsert_host("x", "h", "u", jump_port=jump_port)
+    assert store.list_hosts() == []
+
+
+def test_upsert_host_accepts_port_boundaries(store):
+    """1 and 65535 are valid host and jump ports."""
+    low = store.upsert_host("low", "h", "u", port=1, jump_port=1)
+    high = store.upsert_host("high", "h", "u", port=65535, jump_port=65535)
+    assert (low["port"], low["jump_port"]) == (1, 1)
+    assert (high["port"], high["jump_port"]) == (65535, 65535)
+
+
 def test_list_hosts_offset_without_limit(store):
     """Offset-only pagination uses SQLite's unbounded LIMIT -1 form."""
     for name in ("a", "b", "c"):
