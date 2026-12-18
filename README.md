@@ -1645,6 +1645,15 @@ produced by this version carry `"schema_version": "1.0"` in `scan_info`.
 
 Customize scan behavior, skip irrelevant checks, and optimize performance with flexible YAML-based configuration profiles—ideal for environment-specific scanning requirements. Tune FIM database freshness (`FINT-4316`) with `fim_max_age_days` (1-3650 days, default 90; bad values fall back to 90), and the local service certificate warning window (`TLS-4500`) with `tls_cert_warn_days` (1-3650 days, default 30; bad values fall back to 30).
 
+A profile that is not a YAML mapping, or that gives a field the wrong
+type, is rejected with `ValueError`. A string `skip_tests` is not split
+into characters, and `timeout` and `command_timeout` must be positive
+integers. Unknown test IDs, overlapping `only_tests` and `skip_tests`,
+and invalid freshness thresholds produce warnings (the thresholds still
+fall back to their defaults). `--profile` prints the error for a bad or
+malformed file, including invalid YAML, and continues without that
+profile.
+
 #### Profile Structure
 
 ```yaml

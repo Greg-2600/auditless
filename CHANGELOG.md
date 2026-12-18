@@ -156,6 +156,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Profile loading rejects a non-mapping document, a string `skip_tests`
+  (previously turned into a character set) and a non-integer or
+  non-positive `timeout` / `command_timeout` with a readable
+  `ValueError`. Unknown test IDs and overlapping `only_tests` /
+  `skip_tests` warn, while invalid `fim_max_age_days` and
+  `tls_cert_warn_days` still fall back to their defaults. `--profile`
+  reports malformed YAML (`yaml.YAMLError`) and continues the scan
+  instead of printing a traceback (roadmap 171).
 - Port inputs are limited to 1–65535. `scan_ports` drops 0, negatives,
   non-integers and values such as 70000 before `socket.getaddrinfo`
   (which wraps 70000 to 4464). `parse_ports`, the `--port`, `--jump-port`
