@@ -139,6 +139,16 @@ def _redact_arg(raw: str) -> set[str]:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
+def _is_yaml_error(exc: BaseException) -> bool:
+    """Whether ``exc`` is a PyYAML ``YAMLError`` (malformed profile)."""
+    try:
+        import yaml as _yaml  # type: ignore[import-untyped]
+    except ImportError:
+        return False
+    error_type = getattr(_yaml, "YAMLError", None)
+    return isinstance(error_type, type) and isinstance(exc, error_type)
+
+
 def _positive_seconds(raw: str) -> float:
     """argparse converter for ``--watch``: a finite interval above zero."""
     try:
@@ -651,8 +661,13 @@ def main(argv: list[str] | None = None, *, _watch_password: str | None = None) -
         try:
             profile = load_profile(args.profile)
             print(f"Loaded scan profile from {args.profile}")
-        except (FileNotFoundError, ValueError) as e:
-            print(f"Warning: Failed to load profile {args.profile}: {e}")
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"Warning: Failed to load profile {args.profile}: {exc}")
+        except Exception as exc:  # pylint: disable=broad-except
+            # PyYAML raises YAMLError (not ValueError) for malformed files.
+            if not _is_yaml_error(exc):
+                raise
+            print(f"Warning: Failed to load profile {args.profile}: {exc}")
 
     # CLI test filters layer over the profile (or stand alone without one)
     if HAS_CONFIG and (args.only_tests or args.skip_tests):

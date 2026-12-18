@@ -7,7 +7,7 @@
 > tests, not just by merge history. The 160–169 wave is delivered; the
 > new 170–174 wave is queued basics first (correctness/validation, then
 > packaging hygiene and setup docs).
-> Status: **109 shipped / 65 pending** (174 items). Suite: **1944 passed / 16 skipped** (e2e in CI).
+> Status: **110 shipped / 64 pending** (174 items). Suite: **1972 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -300,13 +300,18 @@ small, offline-testable, and independent of held categories.
   Failed/Unknown block twice (lines 175–182), so every text report prints
   the counts twice. Remove the duplicate and add a regression test that
   asserts each summary line appears once.
-- [ ] 171 — [P3] Validate profile loading and YAML. `config` (effort: S)
+- [x] 171 — [P3] Validate profile loading and YAML. `config` (effort: S)
   `auditless/config.py::load_profile` accepts non-mapping YAML (raises
   `AttributeError`), turns string `skip_tests` into a character set, and
   keeps invalid `timeout`/`command_timeout` despite `lint_profile`; the
   CLI `--profile` path catches only `FileNotFoundError`/`ValueError`, so
   malformed YAML (`yaml.YAMLError`) crashes with a traceback. Reject bad
   fields with readable `ValueError`/warnings and cover both paths offline.
+  (done: `load_profile` rejects non-mapping YAML, string list fields and
+  non-integer or non-positive `timeout`/`command_timeout` with
+  `ValueError`, warns on unknown test IDs and overlapping filters, and
+  still falls back for invalid `fim_max_age_days`/`tls_cert_warn_days`;
+  `--profile` catches `yaml.YAMLError` and continues without a traceback)
 - [x] 172 — [P3] Bounds-check port inputs everywhere. `validation` (effort: S)
   `auditless/scanner.py::scan_ports` filters only `>0`, so port 70000
   reaches `socket.getaddrinfo` and wraps to 4464; `parse_ports` and the

@@ -113,12 +113,16 @@ def test_load_profile_custom_fim_max_age_days(tmp_path: Path) -> None:
 
 
 def test_load_profile_bad_fim_max_age_days_falls_back(tmp_path: Path) -> None:
-    """Invalid YAML values never crash profile loading."""
+    """Invalid freshness thresholds warn and fall back instead of crashing."""
     from auditless.config import load_profile
 
     profile = tmp_path / "fim.yaml"
     profile.write_text("name: fim\nfim_max_age_days: soon\n", encoding="utf-8")
-    assert load_profile(profile).fim_max_age_days == 90
+    with pytest.warns(UserWarning, match="fim_max_age_days"):
+        assert load_profile(profile).fim_max_age_days == 90
+    profile.write_text("name: fim\nfim_max_age_days: 0\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="fim_max_age_days must be"):
+        assert load_profile(profile).fim_max_age_days == 90
 
 
 @pytest.mark.parametrize(
@@ -155,12 +159,13 @@ def test_load_profile_custom_tls_cert_warn_days(tmp_path: Path) -> None:
 
 
 def test_load_profile_bad_tls_cert_warn_days_falls_back(tmp_path: Path) -> None:
-    """Invalid YAML values never crash profile loading."""
+    """Invalid TLS thresholds warn and fall back instead of crashing."""
     from auditless.config import load_profile
 
     profile = tmp_path / "tls.yaml"
     profile.write_text("name: tls\ntls_cert_warn_days: soon\n", encoding="utf-8")
-    assert load_profile(profile).tls_cert_warn_days == 30
+    with pytest.warns(UserWarning, match="tls_cert_warn_days"):
+        assert load_profile(profile).tls_cert_warn_days == 30
 
 
 @pytest.mark.parametrize(
@@ -353,7 +358,156 @@ def test_load_profile_empty_file_uses_defaults(tmp_path: Path) -> None:
 
     profile = tmp_path / "empty.yaml"
     profile.write_text("", encoding="utf-8")
-    assert load_profile(profile) == ScanProfile()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert load_profile(profile) == ScanProfile()
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["- STOR-6310\n", "just a string\n", "42\n", "true\n", "[]\n"],
+)
+def test_load_profile_rejects_non_mapping(tmp_path: Path, body: str) -> None:
+    """A YAML list or scalar is a ValueError, not an AttributeError."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "bad.yaml"
+    profile.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match="mapping of settings"):
+        load_profile(profile)
+
+
+@pytest.mark.parametrize("field", ["skip_tests", "only_tests", "skip_categories"])
+def test_load_profile_rejects_string_list_fields(tmp_path: Path, field: str) -> None:
+    """A string list field is rejected instead of becoming a character set."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "lists.yaml"
+    profile.write_text(f"{field}: STOR-6310\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"'{field}'"):
+        load_profile(profile)
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("timeout: soon\n", "'timeout'"),
+        ("timeout: 1.5\n", "'timeout'"),
+        ("timeout: true\n", "'timeout'"),
+        ("timeout: 0\n", "timeout must be a positive"),
+        ("timeout: -3\n", "timeout must be a positive"),
+        ("command_timeout: soon\n", "'command_timeout'"),
+        ("command_timeout: 2.5\n", "'command_timeout'"),
+        ("command_timeout: true\n", "'command_timeout'"),
+        ("command_timeout: 0\n", "command_timeout must be a positive"),
+        ("command_timeout: -1\n", "command_timeout must be a positive"),
+    ],
+)
+def test_load_profile_rejects_invalid_timeouts(
+    tmp_path: Path, body: str, match: str
+) -> None:
+    """Non-integer and non-positive timeouts are not stored on the profile."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "timeout.yaml"
+    profile.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match=match):
+        load_profile(profile)
+
+
+def test_lint_timeout_must_be_positive() -> None:
+    """Profile lint rejects zero and negative timeouts, not 1."""
+    from auditless.config import lint_profile
+
+    errors, warnings = lint_profile({"timeout": 0, "command_timeout": -1})
+    assert "timeout must be a positive number of seconds" in errors
+    assert "command_timeout must be a positive number of seconds" in errors
+    assert warnings == []
+    assert lint_profile({"timeout": 1, "command_timeout": 1}) == ([], [])
+
+
+def test_load_profile_valid_profile(tmp_path: Path) -> None:
+    """A well-typed profile loads its filters and timeouts unchanged."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "good.yaml"
+    profile.write_text(
+        "name: prod\n"
+        "description: production\n"
+        "skip_tests: [STOR-6310, MEM-2914]\n"
+        "skip_categories: ['Malware Detection']\n"
+        "timeout: 15\n"
+        "command_timeout: 90\n"
+        "verbose: true\n",
+        encoding="utf-8",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        loaded = load_profile(profile)
+    assert loaded.name == "prod"
+    assert loaded.description == "production"
+    assert loaded.skip_tests == {"STOR-6310", "MEM-2914"}
+    assert "S" not in loaded.skip_tests
+    assert loaded.skip_categories == {"Malware Detection"}
+    assert loaded.timeout == 15
+    assert loaded.command_timeout == 90
+    assert loaded.verbose is True
+
+
+def test_load_profile_warns_on_overlap_and_unknown_id(tmp_path: Path) -> None:
+    """Unknown test IDs and only/skip overlap warn, and the profile loads."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "warn.yaml"
+    profile.write_text(
+        "skip_tests: [STOR-6310, NOPE-0]\nonly_tests: [STOR-6310]\n",
+        encoding="utf-8",
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loaded = load_profile(profile)
+    messages = [str(item.message) for item in caught]
+    assert any("NOPE-0" in message for message in messages)
+    assert any("skip wins" in message for message in messages)
+    assert loaded.skip_tests == {"STOR-6310", "NOPE-0"}
+    assert loaded.only_tests == {"STOR-6310"}
+
+
+def test_load_profile_rejects_unknown_setting(tmp_path: Path) -> None:
+    """A mistyped field name is a readable ValueError."""
+    from auditless.config import load_profile
+
+    profile = tmp_path / "typo.yaml"
+    profile.write_text("name: t\nskip_test: [STOR-6310]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="skip_test"):
+        load_profile(profile)
+
+
+def test_load_profile_malformed_yaml_raises_yaml_error(tmp_path: Path) -> None:
+    """Broken YAML stays a YAMLError so callers can catch it."""
+    import yaml
+
+    from auditless.config import load_profile
+
+    profile = tmp_path / "broken.yaml"
+    profile.write_text("name: [unclosed\n", encoding="utf-8")
+    with pytest.raises(yaml.YAMLError):
+        load_profile(profile)
+
+
+def test_default_profile_template_loads(tmp_path: Path) -> None:
+    """The generated template is a valid profile with empty filters."""
+    from auditless.config import create_default_profile, load_profile
+
+    profile = tmp_path / "default.yaml"
+    create_default_profile(profile)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        loaded = load_profile(profile)
+    assert loaded.name == "custom"
+    assert loaded.skip_tests == set()
+    assert loaded.timeout == 10
+    assert loaded.command_timeout == 60
 
 
 def test_load_profile_auto_skips_invalid_candidate(
