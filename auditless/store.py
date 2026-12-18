@@ -27,6 +27,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from .scanner import parse_port
+
 
 def data_dir() -> Path:
     """Resolve the data directory (env override, created on demand).
@@ -37,6 +39,15 @@ def data_dir() -> Path:
     path = Path(os.environ.get("AUDITLESS_DATA_DIR", "data"))
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _require_port(value: object, label: str) -> int:
+    """Reject booleans, non-integers, and ports outside 1..65535."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        port = parse_port(value)
+        if port is not None:
+            return port
+    raise ValueError(f"{label} must be an integer from 1 to 65535")
 
 
 def _safe_id(host_id: str) -> str:
@@ -180,11 +191,17 @@ class Store:
         jump_username: str = "",
         jump_auth: str = "password",
     ) -> dict:
-        """Create or replace a host record (key material untouched)."""
+        """Create or replace a host record (key material untouched).
+
+        Raises:
+            ValueError: If auth is unknown or a port is outside 1..65535.
+        """
         if auth not in ("password", "key"):
             raise ValueError("auth must be 'password' or 'key'")
         if jump_auth not in ("password", "key"):
             raise ValueError("jump_auth must be 'password' or 'key'")
+        port = _require_port(port, "port")
+        jump_port = _require_port(jump_port, "jump_port")
         now = time.time()
         hid = host_id or uuid.uuid4().hex[:12]
         with _connect(self.db_path) as conn:

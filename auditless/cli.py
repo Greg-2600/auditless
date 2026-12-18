@@ -60,7 +60,7 @@ from .report import (
     render_report_json,
     render_report_text,
 )
-from .scanner import COMMON_PORTS, scan_ports
+from .scanner import COMMON_PORTS, parse_port, scan_ports
 from .ssh_client import SSHSession, pooled_session
 
 try:
@@ -76,6 +76,33 @@ except ImportError:
     HAS_CONFIG = False
 
 
+def _tcp_port(raw: str) -> int:
+    """argparse converter for a TCP port in 1..65535."""
+    port = parse_port(raw)
+    if port is None:
+        raise argparse.ArgumentTypeError(
+            f"Invalid port: {raw} (must be an integer from 1 to 65535)"
+        )
+    return port
+
+
+def _serve_port_default() -> int:
+    """Dashboard port from ``AUDITLESS_PORT``.
+
+    A usable value is returned as-is. An integer outside 1..65535 is
+    preserved so ``--serve`` can reject it, and a non-integer becomes
+    ``0`` (also rejected) instead of crashing parser construction.
+    """
+    raw = os.environ.get("AUDITLESS_PORT", "8080")
+    port = parse_port(raw)
+    if port is not None:
+        return port
+    try:
+        return int(str(raw).strip(), 10)
+    except ValueError:
+        return 0
+
+
 def parse_ports(raw: str | None) -> list[int]:
     """Parse comma-separated port list or return common ports.
 
@@ -86,7 +113,7 @@ def parse_ports(raw: str | None) -> list[int]:
         List of port integers, or COMMON_PORTS if empty
 
     Raises:
-        argparse.ArgumentTypeError: If any port is not a valid integer
+        argparse.ArgumentTypeError: If any port is not an integer in 1..65535
     """
     if not raw:
         return COMMON_PORTS
@@ -95,10 +122,12 @@ def parse_ports(raw: str | None) -> list[int]:
         part = part.strip()
         if not part:
             continue
-        try:
-            ports.append(int(part))
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"Invalid port: {part}") from exc
+        port = parse_port(part)
+        if port is None:
+            raise argparse.ArgumentTypeError(
+                f"Invalid port: {part} (must be an integer from 1 to 65535)"
+            )
+        ports.append(port)
     return ports if ports else COMMON_PORTS
 
 
@@ -178,7 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="SSH password (prefer key auth in production; use '-' with --ask-password to prompt)",
     )
-    parser.add_argument("--port", type=int, default=22, help="SSH port (default: 22)")
+    parser.add_argument(
+        "--port",
+        type=_tcp_port,
+        default=22,
+        help="SSH port 1-65535 (default: 22)",
+    )
     parser.add_argument(
         "--scan-ports",
         dest="scan_ports",
@@ -310,7 +344,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Bastion host to tunnel through (empty = direct connection)",
     )
-    parser.add_argument("--jump-port", type=int, default=22, help="Bastion SSH port")
+    parser.add_argument(
+        "--jump-port",
+        type=_tcp_port,
+        default=22,
+        help="Bastion SSH port 1-65535 (default: 22)",
+    )
     parser.add_argument("--jump-user", type=str, default="", help="Bastion username")
     parser.add_argument(
         "--jump-password",
@@ -353,9 +392,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--serve-port",
-        type=int,
-        default=int(os.environ.get("AUDITLESS_PORT", "8080")),
-        help="Dashboard port (env AUDITLESS_PORT; default: 8080)",
+        type=_tcp_port,
+        default=_serve_port_default(),
+        help="Dashboard port 1-65535 (env AUDITLESS_PORT; default: 8080)",
     )
     parser.add_argument(
         "--watch",
@@ -570,6 +609,12 @@ def main(argv: list[str] | None = None, *, _watch_password: str | None = None) -
     if args.serve:
         if args.watch is not None:
             parser.error("--watch cannot be combined with --serve")
+        if parse_port(args.serve_port) is None:
+            parser.error(
+                f"Invalid port: {args.serve_port} "
+                "(must be an integer from 1 to 65535)"
+            )
+            return 2
         from .dashboard import serve_forever
 
         serve_forever(args.serve_host, args.serve_port, not args.no_scheduler)
@@ -579,7 +624,11 @@ def main(argv: list[str] | None = None, *, _watch_password: str | None = None) -
         parser.error("hostname and username are required (or use --serve)")
     if args.password is None and not args.key_file:
         parser.error("password is required (or use --key-file / --serve)")
-    ports = parse_ports(args.scan_ports)
+    try:
+        ports = parse_ports(args.scan_ports)
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
+        return 2
 
     password = args.password or ""
     if _watch_password is not None:
