@@ -156,6 +156,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The markdown baseline check now reports each new finding with its exact
+  `file:line RULE` (allowing for shifted baseline line numbers), and the
+  contributing guide documents wrapping Markdown to 80 columns with blank
+  lines around headings.
 - Profile loading rejects a non-mapping document, a string `skip_tests`
   (previously turned into a character set) and a non-integer or
   non-positive `timeout` / `command_timeout` with a readable
