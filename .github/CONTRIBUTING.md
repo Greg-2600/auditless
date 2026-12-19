@@ -165,6 +165,15 @@ See [Adding Security Checks](#adding-security-checks) in README.md for detailed 
 - Update CHANGELOG.md with your contribution
 - Use clear, concise language
 
+Markdown changes are checked by the `Markdown (markdownlint baseline)`
+CI job against `.markdownlint-baseline.json`. Keep new prose, list items
+and CHANGELOG entries wrapped to 80 characters or less, keep table rows
+short enough to fit in 80 columns, and leave blank lines around
+headings, lists and fenced code blocks. Run
+`python scripts/check_markdown_baseline.py` before pushing; each new
+finding is reported as `file:line error RULE`, so fix that line rather
+than refreshing the baseline.
+
 ### Release Hygiene
 
 - `*.egg-info/` is gitignored build output — never commit it. If yours
