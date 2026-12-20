@@ -7,7 +7,7 @@
 > tests, not just by merge history. The 160–169 wave is delivered; the
 > new 170–174 wave is queued basics first (correctness/validation, then
 > packaging hygiene and setup docs).
-> Status: **110 shipped / 64 pending** (174 items). Suite: **1972 passed / 16 skipped** (e2e in CI).
+> Status: **111 shipped / 63 pending** (174 items). Suite: **1972 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
