@@ -344,6 +344,209 @@ def test_index_compliance_controls_link_to_propose_approve(client):
     assert "<th>Fixes</th>" in html
 
 
+def test_index_compliance_waivers_card(client):
+    """The dashboard can list, create and revoke waiver records."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in (
+        "wvhost",
+        "wvfw",
+        "wvcontrol",
+        "wvapprover",
+        "wvreason",
+        "wvstatus",
+        "wvexpires",
+        "wvlist",
+    ):
+        assert f'id="{control}"' in html
+    assert "/api/compliance/v1/hosts/" in html
+    assert "/waivers" in html
+    assert "createWaiver()" in html
+    assert "revokeWaiver(" in html
+    assert "loadWaiverHosts();" in html
+    assert "x.waived" in html
+
+
+def test_compliance_waiver_workflow(client):
+    """Create, score-exclude, audit, list, revoke and restore a waiver."""
+    from auditless import dashboard
+
+    host = client.create_host("waiver-host", "10.5.6.1", "u")
+    report = {
+        "system": {"hostname": "waiver-host"},
+        "checks": [
+            {
+                "test_id": "BOOT-5122",
+                "item": "Bootloader password",
+                "status": "pass",
+                "details": "",
+            },
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "password login enabled",
+            },
+        ],
+    }
+    dashboard.get_store().save_report(
+        "waiver-report", "waiver-host", "u", "done", report, None, host["id"], 1.0, 2.0
+    )
+    baseline = client.compliance_v1_host(host["id"], framework="cis-ubuntu22")
+    assert baseline["overall_score"] == 50
+
+    expires = time.time() + 3600
+    waiver = client.create_compliance_waiver(
+        host["id"],
+        "cis-ubuntu22@v2.0.0",
+        "5.2",
+        "Compensating control in place",
+        "security-lead",
+        expires,
+    )
+    assert waiver["framework"] == "cis-ubuntu22"
+    assert waiver["control"] == "5.2"
+    assert waiver["approver"] == "security-lead"
+    assert waiver["created_by"] == "anonymous"
+    assert waiver["expires_at"] == expires
+    assert waiver["status"] == "active"
+    assert waiver["revoked_at"] is None
+
+    listed = client.list_compliance_waivers(host["id"], framework="cis-ubuntu22@v2.0.0")
+    assert [row["id"] for row in listed] == [waiver["id"]]
+    assert client.list_compliance_waivers(host["id"], framework="pci-dss4") == []
+    active = client.list_compliance_waivers(host["id"], active_only=True)
+    assert [row["id"] for row in active] == [waiver["id"]]
+
+    comp = client.compliance_v1_host(host["id"], framework="cis-ubuntu22")
+    assert comp["overall_score"] == 100
+    by_control = {c["control"]: c for c in comp["controls"]}
+    assert by_control["5.2"]["waived"] is True
+    assert by_control["5.2"]["status"] == "fail"
+    assert by_control["5.2"]["waiver"]["approver"] == "security-lead"
+    assert comp["waivers_applied"][0]["control"] == "5.2"
+
+    evidence = client.compliance_v1_host_evidence(host["id"], framework="cis-ubuntu22")
+    assert evidence["overall_score"] == 100
+    assert evidence["waivers_applied"][0]["id"] == waiver["id"]
+    ev_control = {c["control"]: c for c in evidence["controls"]}
+    assert ev_control["5.2"]["waived"] is True
+
+    trend = client.compliance_v1_host_trend(host["id"], framework="cis-ubuntu22")
+    assert trend["points"][0]["overall_score"] == 100
+
+    audit = client.list_audit(limit=20)
+    created_record = next(
+        row for row in audit if row["action"] == "compliance.waiver.create"
+    )
+    assert created_record["actor"] == "anonymous"
+    assert created_record["target_type"] == "host"
+    assert created_record["target_id"] == host["id"]
+    detail = json.loads(created_record["detail"])
+    assert detail["waiver_id"] == waiver["id"]
+    assert detail["approver"] == "security-lead"
+    assert detail["expires_at"] == expires
+    assert detail["control"] == "5.2"
+
+    revoked = client.revoke_compliance_waiver(waiver["id"])
+    assert revoked["status"] == "revoked"
+    assert revoked["revoked_by"] == "anonymous"
+    assert (
+        client.compliance_v1_host(host["id"], framework="cis-ubuntu22")["overall_score"]
+        == 50
+    )
+    assert client.list_compliance_waivers(host["id"], active_only=True) == []
+    after = client.list_compliance_waivers(host["id"])
+    assert after[0]["status"] == "revoked"
+    revoke_record = next(
+        row
+        for row in client.list_audit(limit=20)
+        if row["action"] == "compliance.waiver.revoke"
+    )
+    assert json.loads(revoke_record["detail"])["waiver_id"] == waiver["id"]
+    assert client.verify_audit()["ok"] is True
+
+    with pytest.raises(ApiError) as exc_info:
+        client.revoke_compliance_waiver(waiver["id"])
+    assert exc_info.value.status == 409
+
+
+def test_compliance_waiver_validation_and_expiry(client):
+    """Reject bad waivers, duplicate active controls and expired listings."""
+    from auditless import dashboard
+
+    future = time.time() + 3600
+    with pytest.raises(ApiError) as exc_info:
+        client.list_compliance_waivers("missing")
+    assert exc_info.value.status == 404
+    host = client.create_host("waiver-errors", "10.5.6.2", "u")
+    for framework in ("auto", "bogus"):
+        with pytest.raises(ApiError) as exc_info:
+            client.create_compliance_waiver(
+                host["id"], framework, "5.2", "reason", "approver", future
+            )
+        assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "9.9", "reason", "approver", future
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "   ", "approver", future
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "reason", "   ", future
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "reason", "approver", time.time() - 1
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "reason", "approver", float("inf")
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.list_compliance_waivers(host["id"], framework="auto")
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.list_compliance_waivers(host["id"], framework="bogus")
+    assert exc_info.value.status == 400
+
+    active = client.create_compliance_waiver(
+        host["id"], "cis-ubuntu22", "5.2", "reason", "approver", future
+    )
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "again", "approver", future
+        )
+    assert exc_info.value.status == 409
+    store = dashboard.get_store()
+    expired = store.create_compliance_waiver(
+        host["id"],
+        "pci-dss4",
+        "2.2",
+        "old acceptance",
+        "ciso",
+        time.time() - 10,
+    )
+    rows = {row["id"]: row for row in client.list_compliance_waivers(host["id"])}
+    assert rows[expired["id"]]["status"] == "expired"
+    assert rows[active["id"]]["status"] == "active"
+    active_only = client.list_compliance_waivers(host["id"], active_only=True)
+    assert [row["id"] for row in active_only] == [active["id"]]
+    with pytest.raises(ApiError) as exc_info:
+        client.revoke_compliance_waiver("missing")
+    assert exc_info.value.status == 404
+
+
 def test_index_remediation_history_card(client):
     """The dashboard shows per-host remediation outcomes with index deltas."""
     import urllib.request
@@ -374,25 +577,25 @@ def test_index_compliance_coverage_surfaces_unmapped(client):
 
 
 def test_index_offers_debian13_compliance_framework(client):
-    """All three compliance selectors expose the Debian 13 benchmark."""
+    """All four compliance selectors expose the Debian 13 benchmark."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
-    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 3
+    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 4
 
 
 def test_index_offers_ubuntu24_compliance_framework(client):
-    """All three compliance selectors expose the Ubuntu 24.04 benchmark."""
+    """All four compliance selectors expose the Ubuntu 24.04 benchmark."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
-    assert html.count('<option value="cis-ubuntu24">CIS Ubuntu 24.04</option>') == 3
+    assert html.count('<option value="cis-ubuntu24">CIS Ubuntu 24.04</option>') == 4
 
 
 def test_index_offers_rocky_and_alma_compliance_frameworks(client):
-    """All three selectors expose the RHEL-family reuse benchmarks."""
+    """All four selectors expose the RHEL-family reuse benchmarks."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
@@ -401,26 +604,26 @@ def test_index_offers_rocky_and_alma_compliance_frameworks(client):
         '<option value="cis-rocky9">CIS Rocky 9</option>',
         '<option value="cis-almalinux9">CIS AlmaLinux 9</option>',
     ):
-        assert html.count(option) == 3
+        assert html.count(option) == 4
 
 
 def test_index_offers_iso27001_compliance_framework(client):
-    """Both selectors expose the ISO/IEC 27001:2022 Annex A overlay."""
+    """Three selectors expose the ISO/IEC 27001:2022 Annex A overlay."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
-    assert html.count('<option value="iso27001">ISO/IEC 27001:2022</option>') == 2
+    assert html.count('<option value="iso27001">ISO/IEC 27001:2022</option>') == 3
 
 
 def test_index_offers_hipaa_compliance_framework(client):
-    """All three selectors expose the HIPAA technical-safeguards overlay."""
+    """All four selectors expose the HIPAA technical-safeguards overlay."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
     option = '<option value="hipaa">HIPAA Technical Safeguards</option>'
-    assert html.count(option) == 3
+    assert html.count(option) == 4
 
 
 def test_index_saved_report_views_are_shareable(client):

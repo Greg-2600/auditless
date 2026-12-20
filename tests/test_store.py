@@ -199,6 +199,38 @@ def test_upsert_host_validates_jump_auth(store):
         store.upsert_host("x", "h", "u", jump_auth="token")
 
 
+@pytest.mark.parametrize(
+    "port",
+    [0, -1, 65536, 70000, True, False, "22", "nope", 1.5, None],
+)
+def test_upsert_host_rejects_bad_ports(store, port):
+    """Host ports outside 1..65535, and non-integers, are not stored."""
+    with pytest.raises(ValueError, match="port must be an integer from 1 to 65535"):
+        store.upsert_host("x", "h", "u", port=port)
+    assert store.list_hosts() == []
+
+
+@pytest.mark.parametrize(
+    "jump_port",
+    [0, -1, 65536, 70000, True, "nope", 1.5],
+)
+def test_upsert_host_rejects_bad_jump_ports(store, jump_port):
+    """Jump ports use the same 1..65535 integer rule."""
+    with pytest.raises(
+        ValueError, match="jump_port must be an integer from 1 to 65535"
+    ):
+        store.upsert_host("x", "h", "u", jump_port=jump_port)
+    assert store.list_hosts() == []
+
+
+def test_upsert_host_accepts_port_boundaries(store):
+    """1 and 65535 are valid host and jump ports."""
+    low = store.upsert_host("low", "h", "u", port=1, jump_port=1)
+    high = store.upsert_host("high", "h", "u", port=65535, jump_port=65535)
+    assert (low["port"], low["jump_port"]) == (1, 1)
+    assert (high["port"], high["jump_port"]) == (65535, 65535)
+
+
 def test_list_hosts_offset_without_limit(store):
     """Offset-only pagination uses SQLite's unbounded LIMIT -1 form."""
     for name in ("a", "b", "c"):
@@ -239,6 +271,49 @@ def test_mark_schedule_run_swallows_storage_errors(store):
     schedule = store.create_schedule(host["id"], "nightly", "0 3 * * *")
     store.db_path = store.directory / "missing-dir" / "auditless.db"
     store.mark_schedule_run(schedule["id"])
+
+
+def test_compliance_waiver_lifecycle(store):
+    """Waivers persist, filter by host/framework/expiry and revoke once."""
+    host = store.upsert_host("wv", "10.0.0.9", "u")
+    first = store.create_compliance_waiver(
+        host["id"],
+        "cis-ubuntu22",
+        "5.2",
+        "Compensating control",
+        "security-lead",
+        2000.0,
+        created_by="operator",
+    )
+    second = store.create_compliance_waiver(
+        host["id"],
+        "pci-dss4",
+        "2.2",
+        "Migration window",
+        "ciso",
+        500.0,
+        created_by="operator",
+    )
+    assert store.get_compliance_waiver("missing") is None
+    assert store.get_compliance_waiver(first["id"])["approver"] == "security-lead"
+    assert [row["id"] for row in store.list_compliance_waivers(host["id"])] == [
+        second["id"],
+        first["id"],
+    ]
+    assert [
+        row["id"]
+        for row in store.list_compliance_waivers(host["id"], framework="cis-ubuntu22")
+    ] == [first["id"]]
+    assert [
+        row["id"]
+        for row in store.list_compliance_waivers(host["id"], active_only=True, now=1000)
+    ] == [first["id"]]
+    assert store.list_compliance_waivers(host["id"], active_only=True, now=3000) == []
+    revoked = store.revoke_compliance_waiver(first["id"], revoked_by="alice")
+    assert revoked is not None and revoked["revoked_by"] == "alice"
+    again = store.revoke_compliance_waiver(first["id"], revoked_by="bob")
+    assert again is not None and again["revoked_by"] == "alice"
+    assert store.revoke_compliance_waiver("missing") is None
 
 
 def test_connect_rolls_back_failed_transaction(store):

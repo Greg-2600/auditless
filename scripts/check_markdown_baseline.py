@@ -82,6 +82,62 @@ def compare_findings(
     return new, resolved
 
 
+def _unmatched_current_lines(
+    baseline_lines: list[int], current_lines: list[int]
+) -> list[int]:
+    """Return current lines not paired with baseline lines (allowing shifts)."""
+    if not baseline_lines:
+        return list(current_lines)
+    rows = len(baseline_lines)
+    cols = len(current_lines)
+    infinity = 10**9
+    costs = [[infinity] * (cols + 1) for _ in range(rows + 1)]
+    for col in range(cols + 1):
+        costs[0][col] = 0
+    for row in range(1, rows + 1):
+        for col in range(row, cols + 1):
+            skip = costs[row][col - 1]
+            match = costs[row - 1][col - 1] + abs(
+                baseline_lines[row - 1] - current_lines[col - 1]
+            )
+            costs[row][col] = min(skip, match)
+
+    unmatched: list[int] = []
+    row, col = rows, cols
+    while row > 0:
+        difference = abs(baseline_lines[row - 1] - current_lines[col - 1])
+        match = costs[row - 1][col - 1] + difference
+        if col > row and costs[row][col - 1] < match:
+            unmatched.append(current_lines[col - 1])
+            col -= 1
+        else:
+            row -= 1
+            col -= 1
+    unmatched.extend(current_lines[:col])
+    return sorted(unmatched)
+
+
+def new_finding_lines(current: set[Finding], baseline: set[Finding]) -> list[Finding]:
+    """Return current findings beyond the baseline count for each file/rule."""
+    baseline_by_key: dict[tuple[str, str], list[int]] = {}
+    current_by_key: dict[tuple[str, str], list[int]] = {}
+    for file_name, rule, line in baseline:
+        baseline_by_key.setdefault((file_name, rule), []).append(line)
+    for file_name, rule, line in current:
+        current_by_key.setdefault((file_name, rule), []).append(line)
+
+    new: list[Finding] = []
+    for (file_name, rule), current_lines in sorted(current_by_key.items()):
+        baseline_lines = baseline_by_key.get((file_name, rule), [])
+        if len(current_lines) <= len(baseline_lines):
+            continue
+        for line in _unmatched_current_lines(
+            sorted(baseline_lines), sorted(current_lines)
+        ):
+            new.append((file_name, rule, line))
+    return new
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--update", action="store_true", help="rewrite the baseline")
@@ -113,8 +169,16 @@ def main() -> int:
     for file_name, rule, delta in new:
         print(f"NEW {file_name}:{rule} (+{delta})", file=sys.stderr)
     if new:
+        details = new_finding_lines(current, baseline)
+        for file_name, rule, line in details:
+            print(f"  {file_name}:{line} error {rule}", file=sys.stderr)
         count = sum(delta for _, _, delta in new)
         print(f"{count} new markdownlint findings", file=sys.stderr)
+        print(
+            "Fix each listed line (wrap prose under 80 characters and keep "
+            "blank lines around headings); do not refresh the baseline.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

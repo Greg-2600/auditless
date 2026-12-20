@@ -13,6 +13,7 @@ from auditless.compliance import (
     compliance_trend,
     framework_by_ref,
     framework_catalog,
+    waiver_status,
 )
 from auditless.test_ids import CHECK_TEST_IDS
 
@@ -1082,6 +1083,118 @@ def test_compliance_v1_catalog_and_controls(client):
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_controls(framework="cis-ubuntu22@v9.9.9")
     assert exc_info.value.status == 400
+
+
+def _waiver(**overrides):
+    record = {
+        "id": "w1",
+        "host_id": "h1",
+        "framework": "cis-ubuntu22",
+        "control": "5.2",
+        "reason": "Compensating control",
+        "approver": "security-lead",
+        "created_by": "operator",
+        "created_at": 100.0,
+        "expires_at": 500.0,
+        "revoked_at": None,
+        "revoked_by": "",
+    }
+    record.update(overrides)
+    return record
+
+
+def test_waiver_status_classification() -> None:
+    assert waiver_status(_waiver(), now=200.0) == "active"
+    assert waiver_status(_waiver(), now=500.0) == "expired"
+    assert waiver_status(_waiver(revoked_at=150.0), now=200.0) == "revoked"
+    assert waiver_status(_waiver(), now=50.0) == "active"
+
+
+def test_compliance_waiver_excludes_control_from_scores() -> None:
+    report = _report(("BOOT-5122", "pass"), ("SSH-7408", "fail"))
+    baseline = compliance_summary(report, "cis-ubuntu22", now=200.0)
+    assert baseline["overall_score"] == 50
+    assert baseline["waivers_applied"] == []
+
+    waived = compliance_summary(report, "cis-ubuntu22", waivers=[_waiver()], now=200.0)
+    by_control = {c["control"]: c for c in waived["controls"]}
+    assert by_control["5.2"]["waived"] is True
+    assert by_control["5.2"]["status"] == "fail"
+    assert by_control["5.2"]["score"] == 0
+    assert by_control["5.2"]["waiver"] == {
+        "id": "w1",
+        "framework": "cis-ubuntu22",
+        "reason": "Compensating control",
+        "approver": "security-lead",
+        "created_by": "operator",
+        "created_at": 100.0,
+        "expires_at": 500.0,
+    }
+    assert by_control["1.4.1"]["waived"] is False
+    assert by_control["1.4.1"]["waiver"] is None
+    assert waived["overall_score"] == 100
+    assert waived["sections"]["5"]["waived"] == 1
+    assert waived["sections"]["5"]["controls"] == 0
+    assert waived["waivers_applied"] == [
+        {
+            "control": "5.2",
+            "id": "w1",
+            "framework": "cis-ubuntu22",
+            "reason": "Compensating control",
+            "approver": "security-lead",
+            "created_by": "operator",
+            "created_at": 100.0,
+            "expires_at": 500.0,
+        }
+    ]
+
+
+def test_compliance_waiver_scope_expiry_and_single_control_scoring() -> None:
+    report = _report(("BOOT-5122", "pass"), ("SSH-7408", "fail"))
+    # Other framework, absent controls and non-active states never apply.
+    ignored = [
+        _waiver(framework="pci-dss4"),
+        _waiver(id="w2", revoked_at=150.0),
+        _waiver(id="w4", control="3.4"),
+    ]
+    summary = compliance_summary(report, "cis-ubuntu22", waivers=ignored, now=200.0)
+    assert summary["overall_score"] == 50
+    assert summary["waivers_applied"] == []
+
+    expired = compliance_summary(report, "cis-ubuntu22", waivers=[_waiver()], now=600.0)
+    assert expired["overall_score"] == 50
+    assert expired["waivers_applied"] == []
+
+    # All controls waived leaves no score instead of inflating to 100.
+    both = [
+        _waiver(),
+        _waiver(id="w3", control="1.4.1"),
+    ]
+    none_left = compliance_summary(report, "cis-ubuntu22", waivers=both, now=200.0)
+    assert none_left["overall_score"] is None
+    assert len(none_left["waivers_applied"]) == 2
+
+
+def test_compliance_evidence_and_trend_apply_waivers() -> None:
+    report = _report(("BOOT-5122", "pass"), ("SSH-7408", "fail"))
+    evidence = compliance_evidence(
+        report, "cis-ubuntu22", waivers=[_waiver()], now=200.0
+    )
+    by_control = {c["control"]: c for c in evidence["controls"]}
+    assert evidence["overall_score"] == 100
+    assert by_control["5.2"]["waived"] is True
+    assert by_control["5.2"]["waiver"]["approver"] == "security-lead"
+    assert evidence["waivers_applied"][0]["control"] == "5.2"
+
+    entries = [
+        {"report_id": "old", "created_at": 1.0, "report": report},
+        {"report_id": "new", "created_at": 2.0, "report": report},
+    ]
+    trend = compliance_trend(
+        entries, "cis-ubuntu22", limit=2, waivers=iter([_waiver()]), now=200.0
+    )
+    assert [p["overall_score"] for p in trend["points"]] == [100, 100]
+    assert trend["delta"] == {"overall": 0, "sections": {"1": 0, "5": None}}
 
 
 def test_compliance_unknown_evidence_excluded() -> None:

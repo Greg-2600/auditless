@@ -316,7 +316,8 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   update without polling; browser `EventSource` clients pass the bearer
   token as `?token=...` because the API cannot set request headers
 - `GET /api/scheduler/status` reports scheduler queue health: next runs,
-  lag, recent failures, and whether the scheduler worker is busy
+  lag, recent failures, whether the scheduler worker is busy, and the
+  configured maintenance windows plus any currently active one
 - `GET /api/search?q=...` searches saved hosts, stored reports, check IDs
   and CVE strings; the UI exposes the same search with `Ctrl+K`/`Cmd+K`
   and returns only safe metadata (matched test IDs, never raw evidence)
@@ -595,6 +596,35 @@ stay blank instead of inventing a change).
   links each failing control straight into that report's propose/approve
   fix flow; the per-control evidence export includes the same links.
 
+#### Compliance waivers (risk acceptance)
+
+A waiver risk-accepts one control on one host for a bounded time with a
+named approver. Create/list/revoke through the stable v1 namespace:
+
+```bash
+# Risk-accept control 5.2 until an epoch timestamp (must be in the future)
+curl -X POST http://127.0.0.1:8080/api/compliance/v1/hosts/<host_id>/waivers \
+  -H 'Content-Type: application/json' \
+  -d '{"framework":"cis-ubuntu22","control":"5.2","reason":"Compensating control","approver":"security-lead","expires_at":1798761600}'
+
+# All waivers (or active_only=true) for a host, optionally by framework
+curl "http://127.0.0.1:8080/api/compliance/v1/hosts/<host_id>/waivers?framework=cis-ubuntu22&active_only=true"
+
+# Revoke immediately
+curl -X DELETE http://127.0.0.1:8080/api/compliance/v1/waivers/<waiver_id>
+```
+
+The same operations are available as `ApiClient.list_compliance_waivers`,
+`create_compliance_waiver` and `revoke_compliance_waiver`, and on the
+dashboard's **Compliance waivers** card. Active, unexpired waivers leave the
+control's original verdict visible (`waived: true`, with approver and expiry)
+but exclude it from section and overall score denominators, so the score is
+not silently inflated; `waivers_applied` lists what was excluded. Expired or
+revoked waivers stop applying automatically, and creation/revocation write
+audit-trail records containing the waiver id, control, framework, approver
+and expiry. Frameworks must be explicit (`auto` is rejected) and a host may
+hold only one active waiver per framework control.
+
 ### Guided remediation (propose → approve → verify)
 
 Failed checks map to reviewable fix scripts (`auditless/remediations.py`).
@@ -719,6 +749,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   to 30 seconds, so many hosts on the same cron do not all start at
   once. The overlap guard still skips a schedule that is already
   running; a later tick never stacks a second copy.
+- **Maintenance windows** suppress webhook alerts while planned work is
+  in progress without skipping the scan or losing its report. Set UTC
+  windows in `AUDITLESS_MAINTENANCE_WINDOWS` as semicolon-separated
+  `DAYS HH:MM-HH:MM` entries, for example
+  `sat,sun 02:00-05:00;mon-fri 23:00-00:30` (`daily`/`*` covers every
+  day; overnight windows include the next day's early minutes). Each
+  suppressed alert is recorded in the audit trail as `alert.suppressed`
+  with its schedule, report id and matching window; invalid config is
+  ignored (alerts still send) and reported by `/api/scheduler/status`.
 - **Trends** (`GET /api/hosts/{id}/trend`) return chronological hardening
   scores for charting; the UI draws per-host SVG sparklines.
 - **Range scan** (`POST /api/scans/range`) probes a network for hosts with
@@ -730,6 +769,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   hosts are not registered as saved hosts.
 - **Fleet** (`GET /api/fleet`) returns one row per host with its latest
   index, report id, and report count — the UI fleet table.
+- **Fleet scan queue** (`POST /api/fleet/scan`) runs at most
+  `max_concurrent` jobs at once and queues the rest. Accepts `priority`
+  (0–10, higher first) and optional `host_priorities` overrides for the
+  batch; ties keep request order. `GET /api/fleet/queue` lists running
+  jobs first, then queued jobs in priority order, and
+  `POST /api/scans/{id}/cancel` cancels queued jobs immediately or
+  requests cancellation of a running scan (its result is discarded, the
+  job becomes `canceled`, and `409` is returned for finished jobs). Both
+  are exposed as `ApiClient.fleet_scan`, `fleet_queue` and `cancel_scan`.
 - **Heatmap** (`GET /api/fleet/heatmap?mode=host|issue`) returns grouped
   treemap data: host tiles sized by finding weight and coloured by
   hardening index, or issue tiles sized by affected hosts and coloured by
@@ -1603,6 +1651,15 @@ produced by this version carry `"schema_version": "1.0"` in `scan_info`.
 ### Scan Profiles & Configuration System
 
 Customize scan behavior, skip irrelevant checks, and optimize performance with flexible YAML-based configuration profiles—ideal for environment-specific scanning requirements. Tune FIM database freshness (`FINT-4316`) with `fim_max_age_days` (1-3650 days, default 90; bad values fall back to 90), and the local service certificate warning window (`TLS-4500`) with `tls_cert_warn_days` (1-3650 days, default 30; bad values fall back to 30).
+
+A profile that is not a YAML mapping, or that gives a field the wrong
+type, is rejected with `ValueError`. A string `skip_tests` is not split
+into characters, and `timeout` and `command_timeout` must be positive
+integers. Unknown test IDs, overlapping `only_tests` and `skip_tests`,
+and invalid freshness thresholds produce warnings (the thresholds still
+fall back to their defaults). `--profile` prints the error for a bad or
+malformed file, including invalid YAML, and continues without that
+profile.
 
 #### Profile Structure
 

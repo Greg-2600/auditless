@@ -73,11 +73,18 @@ class TestParsePortsUtil:
         assert result == [22, 80, 443]
 
     def test_parse_ports_with_invalid_port_raises_error(self):
-        """Test that invalid port raises ArgumentTypeError"""
+        """Non-integers and ports outside 1..65535 are rejected."""
         from argparse import ArgumentTypeError
 
-        with pytest.raises(ArgumentTypeError):
-            parse_ports("invalid,22")
+        for raw in ("invalid,22", "0", "-1", "65536", "70000", "1.5", "80,nope"):
+            with pytest.raises(ArgumentTypeError):
+                parse_ports(raw)
+
+    def test_parse_ports_accepts_boundaries(self):
+        """The inclusive TCP port bounds parse."""
+        assert parse_ports("1") == [1]
+        assert parse_ports("65535") == [65535]
+        assert parse_ports("1, 65535") == [1, 65535]
 
 
 class TestRenderReportPorts:
@@ -1908,19 +1915,56 @@ class TestPortScanner:
             assert results[0].port == 80
 
     def test_scan_ports_filters_invalid(self):
-        """Test that invalid ports are filtered"""
+        """Out-of-range and non-integer ports never reach a socket."""
         from unittest.mock import patch
 
-        from auditless.scanner import scan_ports
+        from auditless.scanner import PortStatus, scan_ports
 
         with patch("auditless.scanner._scan_single") as mock_scan:
-            from auditless.scanner import PortStatus
+            mock_scan.side_effect = lambda _host, port, _timeout, _grab: PortStatus(
+                port=port, open=True, reason="Connected"
+            )
+            results = scan_ports(
+                "127.0.0.1",
+                [
+                    0,
+                    -1,
+                    65536,
+                    70000,
+                    "nope",
+                    "1.5",
+                    1.5,
+                    None,
+                    True,
+                    1,
+                    65535,
+                    "80",
+                    80,
+                ],
+                timeout=0.1,
+                max_workers=1,
+            )
 
-            mock_scan.return_value = PortStatus(port=80, open=True, reason="Connected")
+        scanned = sorted(call.args[1] for call in mock_scan.call_args_list)
+        assert scanned == [1, 80, 65535]
+        assert [row.port for row in results] == [1, 80, 65535]
 
-            results = scan_ports("127.0.0.1", [80], timeout=0.1, max_workers=1)
+    def test_scan_ports_does_not_wrap_out_of_range_ports(self):
+        """70000 must not reach getaddrinfo, which would wrap it to 4464."""
+        from unittest.mock import patch
 
-            assert len(results) == 1
+        from auditless.scanner import _scan_single, scan_ports
+
+        with patch("auditless.scanner.socket.getaddrinfo") as getaddrinfo:
+            assert (
+                scan_ports("127.0.0.1", [70000, 0, -1, 65536, "nope"], timeout=0.1)
+                == []
+            )
+            blocked = _scan_single("127.0.0.1", 70000, 0.1)
+        getaddrinfo.assert_not_called()
+        assert blocked.open is False
+        assert blocked.port == 70000
+        assert "1 to 65535" in (blocked.reason or "")
 
     def test_normalize_host_strips_brackets(self):
         """Bracketed IPv6 literals normalize for socket/SSH APIs"""

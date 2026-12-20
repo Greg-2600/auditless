@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterator
 
 import contextlib
 import dataclasses
+import heapq
 import io
 import json
 import os
@@ -44,7 +45,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -58,13 +59,15 @@ from .host_import import (
     render_csv,
     render_json,
 )
+from .scanner import MAX_PORT, MIN_PORT, parse_port
 from .store import Store
 
 MAX_JOBS = 50
 MAX_REPORT_PAGE = 200
 MAX_HOST_PAGE = 500
 MAX_AUDIT_PAGE = 1000
-SCAN_STATUSES = {"queued", "running", "done", "error"}
+SCAN_STATUSES = {"queued", "running", "done", "error", "canceled"}
+TERMINAL_JOB_STATUSES = {"done", "error", "canceled"}
 REPORT_STATUSES = {"done", "error"}
 HEALTH_CACHE_TTL = 60.0
 HEALTH_PROBE_TIMEOUT = 1.0
@@ -204,13 +207,18 @@ class ScanJob:
     id: str
     hostname: str
     username: str
-    status: str = "queued"  # queued | running | done | error
+    status: str = "queued"  # queued | running | done | error | canceled
     progress: str = "queued"
+    priority: int = 0
+    cancel_requested: bool = False
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     report: dict | None = None
     error: str | None = None
     log: str = ""
+    _cancel_event: threading.Event = field(
+        default_factory=threading.Event, repr=False, compare=False
+    )
 
     def summary(self) -> dict:
         """Public summary safe for API responses."""
@@ -221,12 +229,38 @@ class ScanJob:
             "username": self.username,
             "status": self.status,
             "progress": self.progress,
+            "priority": self.priority,
+            "cancel_requested": self.cancel_requested,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "hardening_index": hardening,
             "error": self.error,
             "log": self.log,
         }
+
+
+class _BoundedPorts(BaseModel):
+    """Reject booleans before int coercion so ``True`` is not port 1."""
+
+    @field_validator("port", "jump_port", mode="before", check_fields=False)
+    @classmethod
+    def _reject_bool_port(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("port must be an integer from 1 to 65535")
+        return value
+
+
+def _validated_port_list(value: str) -> str:
+    """Reject a scan-port list that contains anything outside 1..65535."""
+    if not value or not value.strip():
+        return value
+    for part in value.split(","):
+        token = part.strip()
+        if token and parse_port(token) is None:
+            raise ValueError(
+                f"Invalid port: {token} (must be an integer from 1 to 65535)"
+            )
+    return value
 
 
 def _append_job_log(job: ScanJob, text: str) -> None:
@@ -243,7 +277,7 @@ def _append_job_log(job: ScanJob, text: str) -> None:
         job.log = (job.log + chunk)[-MAX_JOB_LOG_CHARS:]
 
 
-class ScanRequest(BaseModel):
+class ScanRequest(_BoundedPorts):
     """Parameters for starting a scan. Password is write-only."""
 
     hostname: str = Field(default="", examples=["192.168.1.100"])
@@ -260,12 +294,12 @@ class ScanRequest(BaseModel):
         default=None,
         description="Saved host to scan (alternative to hostname/username).",
     )
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     timeout: float = 5.0
     command_timeout: float = 60.0
     scan_ports: str = Field(
         default="",
-        description="Comma-separated ports; default uses common ports.",
+        description="Comma-separated ports in 1-65535; default uses common ports.",
     )
     profile: str = Field(
         default="", description="Profile name or path (see GET /api/profiles)."
@@ -275,9 +309,17 @@ class ScanRequest(BaseModel):
     strict_host_key_checking: bool = Field(
         default=False, description="Reject unknown host keys (MITM protection)."
     )
+    priority: int = Field(
+        default=0, ge=0, le=10, description="Queue priority; higher runs first."
+    )
+
+    @field_validator("scan_ports")
+    @classmethod
+    def _scan_ports_in_range(cls, value: str) -> str:
+        return _validated_port_list(value)
 
 
-class RangeScanRequest(BaseModel):
+class RangeScanRequest(_BoundedPorts):
     """Probe a network range for SSH and scan each reachable host.
 
     Credentials follow the same write-only rule as ``ScanRequest``: the
@@ -292,7 +334,7 @@ class RangeScanRequest(BaseModel):
     password: SecretStr | None = Field(
         default=None, description="SSH password. Memory-only; never stored or returned."
     )
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     max_hosts: int = Field(
         default=256, ge=1, le=1024, description="Cap on addresses in the range."
     )
@@ -315,6 +357,11 @@ class RangeScanRequest(BaseModel):
         default=False, description="Reject unknown host keys."
     )
 
+    @field_validator("scan_ports")
+    @classmethod
+    def _scan_ports_in_range(cls, value: str) -> str:
+        return _validated_port_list(value)
+
 
 class RangeJob(BaseModel):
     """One launched job, paired with the host it targets."""
@@ -332,13 +379,13 @@ class RangeScanResponse(BaseModel):
     jobs: list[RangeJob]
 
 
-class HostCreate(BaseModel):
+class HostCreate(_BoundedPorts):
     """Register a host for saved key auth and report history."""
 
     name: str = Field(examples=["prod-web-01"])
     hostname: str = Field(examples=["192.168.1.100"])
     username: str = Field(examples=["admin"])
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     auth: str = Field(
         default="password",
         description="'password' (prompted per scan) or 'key' (stored server-side).",
@@ -346,21 +393,21 @@ class HostCreate(BaseModel):
     jump_hostname: str = Field(
         default="", description="Bastion host (empty = direct connection)."
     )
-    jump_port: int = 22
+    jump_port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     jump_username: str = ""
     jump_auth: str = Field(default="password", description="'password' or 'key'.")
 
 
-class HostUpdate(BaseModel):
+class HostUpdate(_BoundedPorts):
     """Partial host update (all fields optional)."""
 
     name: str | None = None
     hostname: str | None = None
     username: str | None = None
-    port: int | None = None
+    port: int | None = Field(default=None, ge=MIN_PORT, le=MAX_PORT)
     auth: str | None = None
     jump_hostname: str | None = None
-    jump_port: int | None = None
+    jump_port: int | None = Field(default=None, ge=MIN_PORT, le=MAX_PORT)
     jump_username: str | None = None
     jump_auth: str | None = None
 
@@ -421,6 +468,18 @@ class KeyUpload(BaseModel):
     """Private key material (write-only; stored 0600, never readable back)."""
 
     key: str = Field(description="PEM/OpenSSH private key text.")
+
+
+class ComplianceWaiverCreate(BaseModel):
+    """Time-boxed risk acceptance for one host compliance control."""
+
+    framework: str = Field(examples=["cis-ubuntu22"])
+    control: str = Field(min_length=1, examples=["5.2"])
+    reason: str = Field(min_length=1, examples=["Compensating control in place"])
+    approver: str = Field(min_length=1, examples=["security-lead"])
+    expires_at: float = Field(
+        description="Expiry as epoch seconds; must be in the future."
+    )
 
 
 class ScheduleCreate(BaseModel):
@@ -485,6 +544,8 @@ class ScanJobPublic(BaseModel):
     username: str
     status: str
     progress: str
+    priority: int = 0
+    cancel_requested: bool = False
     created_at: float
     finished_at: float | None = None
     hardening_index: int | None = None
@@ -689,13 +750,31 @@ def _persist_job(job: ScanJob, host_id: str | None, status: str | None = None) -
         pass
 
 
+def _job_canceled(job: ScanJob) -> bool:
+    """Whether cancellation was requested before a job reached a terminal state."""
+    return job.cancel_requested or job._cancel_event.is_set()
+
+
+def _mark_job_canceled(job: ScanJob) -> None:
+    """Move a running job to the terminal canceled state (discard report)."""
+    with _jobs_lock:
+        job.report = None
+        job.status = "canceled"
+        job.progress = "canceled"
+        job.finished_at = time.time()
+        job.error = "canceled"
+
+
 def _run_job(
     job: ScanJob, params: dict, host_id: str | None = None, actor: str = "unknown"
 ) -> None:
     # NOTE: the stored row is written with its terminal status BEFORE the
     # in-memory flag flips, so pollers that observe done/error are
     # guaranteed a matching stored row (no save race).
-    job.status = "running"
+    with _jobs_lock:
+        if _job_canceled(job) or job.status == "canceled":
+            return
+        job.status = "running"
     target = job.hostname
     if params.get("port") not in (None, "", 22, "22"):
         target = f"{job.hostname}:{params['port']}"
@@ -716,15 +795,23 @@ def _run_job(
     _append_job_log(job, "connecting over SSH and gathering system/check data")
 
     def _on_output(text: str) -> None:
+        if _job_canceled(job):
+            return
         clean = text.rstrip()
         if clean:
             _append_job_log(job, clean)
 
     try:
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         try:
             job.report = run_scan(params, log_cb=_on_output)
         except TypeError:
             job.report = run_scan(params)
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         summary = (job.report or {}).get("summary", {})
         hardening_index = summary.get("hardening_index")
         passed = summary.get("passed")
@@ -750,7 +837,19 @@ def _run_job(
         job.finished_at = time.time()
         _scrub_temp_key(params)
         _persist_job(job, host_id, status="done")
-        job.status = "done"
+        with _jobs_lock:
+            if _job_canceled(job):
+                # Cancellation arrived while the report was being persisted:
+                # drop the stored copy and surface only the canceled state.
+                with contextlib.suppress(Exception):
+                    get_store().delete_report(job.id)
+                job.report = None
+                job.status = "canceled"
+                job.progress = "canceled"
+                job.finished_at = time.time()
+                job.error = "canceled"
+                return
+            job.status = "done"
         _audit(
             actor,
             "scan.completed",
@@ -759,6 +858,9 @@ def _run_job(
             f"index={hardening_index}",
         )
     except Exception as exc:  # keep the job record, report the failure
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         job.progress = "failed"
         job.error = str(exc)[:1000]
         _append_job_log(job, f"scan failed: {job.error}")
@@ -777,15 +879,28 @@ def _scrub_temp_key(params: dict) -> None:
             Path(temp_key).unlink()
 
 
-def start_scan(params: dict) -> ScanJob:
-    """Validate params, register a job, and return it (caller runs it)."""
+def start_scan(params: dict, priority: int = 0) -> ScanJob:
+    """Validate params, register a job, and return it (caller runs it).
+
+    ``priority`` orders queued fleet work (0–10, higher runs first); the
+    scanner receives ``params`` unchanged so credentials never enter the job.
+    """
     hostname = (params.get("hostname") or "").strip()
     username = (params.get("username") or "").strip()
     password = params.get("password") or ""
     key_path = params.get("key_path") or ""
     if not hostname or not username or (not password and not key_path):
         raise ValueError("hostname, username and password (or key) are required")
-    job = ScanJob(id=uuid.uuid4().hex[:12], hostname=hostname, username=username)
+    if isinstance(priority, bool) or not isinstance(priority, int):
+        raise ValueError("priority must be an integer between 0 and 10")
+    if not 0 <= priority <= 10:
+        raise ValueError("priority must be between 0 and 10")
+    job = ScanJob(
+        id=uuid.uuid4().hex[:12],
+        hostname=hostname,
+        username=username,
+        priority=priority,
+    )
     _register_job(job)
     return job
 
@@ -993,7 +1108,7 @@ def _scan_event_stream(
         if current != last:
             yield _sse_event("status", summary)
             last = current
-        if job.status in {"done", "error"}:
+        if job.status in TERMINAL_JOB_STATUSES:
             # The job may have advanced while the previous frame was being
             # written, so take a fresh terminal snapshot for the last frames.
             final = job.summary()
@@ -1335,6 +1450,23 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="ctsum" class="hist">select a host &mdash; add one under Saved hosts below to track compliance over time</div>
 <div id="ctdelta" class="hist"></div>
 <div id="ctpoints" class="hist"></div>
+</div>
+<div class="card"><h3 style="margin-top:0">Compliance waivers <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; risk-accepted controls with expiry &amp; approver</span></h3>
+<div class="row" style="grid-template-columns:1fr 1fr 1fr 1fr">
+<div><label for="wvhost">Host</label><select id="wvhost" onchange="loadWaivers()"></select></div>
+<div><label for="wvfw">Framework</label><select id="wvfw" onchange="loadWaivers()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select></div>
+<div><label for="wvcontrol">Control</label><input id="wvcontrol" placeholder="5.2"></div>
+<div><label for="wvapprover">Approver</label><input id="wvapprover" placeholder="security-lead"></div>
+</div>
+<div class="row" style="grid-template-columns:2fr 1fr 200px">
+<div><label for="wvreason">Reason</label><input id="wvreason" placeholder="Compensating control in place"></div>
+<div><label for="wvstatus">Show</label><select id="wvstatus" onchange="loadWaivers()"><option value="all">all</option><option value="active">active only</option></select></div>
+<div><label for="wvexpires">Expires (local time)</label><input id="wvexpires" type="datetime-local"></div>
+</div>
+<div class="toolbar"><button style="margin:0" onclick="createWaiver()">Create waiver</button>
+<button style="margin:0" onclick="loadWaivers()">Refresh</button></div>
+<div class="note">Waived controls keep their original verdict but are excluded from score denominators until expiry or revocation; creation and revocation are recorded in the audit trail with the approver.</div>
+<div id="wvlist" class="hist">add a saved host and scan it before waiving a failing control</div>
 </div>
 <div class="card"><h3 style="margin-top:0">Heatmap <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts / issues at a glance</span></h3>
 <div class="toolbar">
@@ -1804,6 +1936,58 @@ async function loadComplianceTrend(){
     `<td class="${lvl(x.overall_score||0)}">${x.overall_score??"&ndash;"}</td></tr>`).join("")+
    "</table>";}
  catch(e){sum.textContent="unavailable";delta.textContent="";pts.textContent=""}}
+async function loadWaiverHosts(){
+ const sel=document.getElementById("wvhost");
+ if(!sel)return;
+ const prev=sel.value;
+ try{const hs=await api("/api/hosts");
+  sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} (${esc(h.hostname)})</option>`).join(""):"";
+  if(hs.some(h=>h.id===prev))sel.value=prev;
+  if(hs.length)loadWaivers();
+  else document.getElementById("wvlist").textContent="add a saved host and scan it before waiving a failing control";}
+ catch(e){document.getElementById("wvlist").textContent="unavailable"}}
+async function loadWaivers(){
+ const host=(document.getElementById("wvhost")||{}).value||"";
+ const fw=(document.getElementById("wvfw")||{}).value||"";
+ const only=((document.getElementById("wvstatus")||{}).value||"all")==="active";
+ const el=document.getElementById("wvlist");
+ if(!host){el.textContent="add a saved host and scan it before waiving a failing control";return}
+ try{const r=await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+
+   "/waivers?active_only="+(only?"true":"false")+"&framework="+encodeURIComponent(fw));
+  const ws=r.waivers||[];
+  if(!ws.length){el.innerHTML="no waivers for this host &mdash; choose a control with an approver and expiry to accept the risk";return}
+  el.innerHTML="<table><tr><th>Control</th><th>Framework</th><th>Status</th><th>Approver</th><th>Expires</th><th>Reason</th><th></th></tr>"+
+   ws.map(x=>`<tr><td><code>${esc(x.control)}</code></td><td>${esc(x.framework)}</td>`+
+    `<td class="${x.status==="active"?"pass":x.status==="expired"?"warn":"fail"}">${esc(x.status)}</td>`+
+    `<td>${esc(x.approver)}<br><span style="color:var(--dim)">by ${esc(x.created_by||"anonymous")}</span></td>`+
+    `<td>${esc(new Date((x.expires_at||0)*1000).toLocaleString())}</td>`+
+    `<td>${esc(x.reason)}</td>`+
+    `<td>${x.status==="active"?`<a onclick="revokeWaiver('${esc(x.id)}')">revoke</a>`:""}</td></tr>`).join("")+"</table>";}
+ catch(e){el.textContent="unavailable"}}
+async function createWaiver(){
+ const host=(document.getElementById("wvhost")||{}).value||"";
+ const fw=(document.getElementById("wvfw")||{}).value||"";
+ const control=(document.getElementById("wvcontrol")||{}).value||"";
+ const reason=(document.getElementById("wvreason")||{}).value||"";
+ const approver=(document.getElementById("wvapprover")||{}).value||"";
+ const expires=(document.getElementById("wvexpires")||{}).value||"";
+ const el=document.getElementById("wvlist");
+ if(!host){el.textContent="add a saved host and scan it before waiving a failing control";return}
+ if(!expires){el.textContent="pick an expiry date and time in the future";return}
+ try{await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+"/waivers",
+   {method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({framework:fw,control:control,reason:reason,approver:approver,
+     expires_at:new Date(expires).getTime()/1000})});
+  document.getElementById("wvcontrol").value="";
+  document.getElementById("wvreason").value="";
+  document.getElementById("wvapprover").value="";
+  document.getElementById("wvexpires").value="";
+  loadWaivers();loadAudit();}
+ catch(e){el.textContent="waiver not created: "+e.message}}
+async function revokeWaiver(id){
+ try{await api("/api/compliance/v1/waivers/"+encodeURIComponent(id),{method:"DELETE"});
+  loadWaivers();loadAudit();}
+ catch(e){document.getElementById("wvlist").textContent="waiver not revoked: "+e.message}}
 async function showTrend(id,name){
  const t=await api("/api/hosts/"+id+"/trend?limit=100");
  const el=document.getElementById("trend");
@@ -2046,14 +2230,16 @@ async function showComp(hostId,reportId){
    :`${esc(r.title)} <span style="color:var(--dim)">${esc(r.id)}</span>`).join("<br>");
   return links||(x.status==="fail"||x.status==="warn"?'<span style="color:var(--dim)">no matching fix in catalog</span>':"")};
  const rows=c.controls.map(x=>`<tr><td>${esc(x.control)}<br><span style="color:var(--dim)">${esc(x.title)}</span></td>`+
-  `<td>${x.level}</td><td class="${x.status}"><b>${esc(String(x.status).toUpperCase())}</b></td>`+
+  `<td>${x.level}</td><td class="${x.waived?"":x.status}">${x.waived
+   ?`<span class="chip">waived</span><br><span style="color:var(--dim)">${esc((x.waiver||{}).approver||"")} until ${esc(new Date(((x.waiver||{}).expires_at||0)*1000).toLocaleDateString())}</span>`
+   :`<b>${esc(String(x.status).toUpperCase())}</b>`}</td>`+
   `<td>${x.score??"n/a"}</td><td>${x.tests.map(t=>esc(t.test_id)).join(", ")}</td>`+
   `<td>${fixes(x)}</td></tr>`).join("");
  const secs=Object.entries(c.sections).map(([k,v])=>
   `<tr><td>${esc(v.section)}</td><td class="${v.score==null?"unknown":v.score>=75?"pass":v.score>=60?"warn":"fail"}"><b>${v.score??"n/a"}</b></td><td>${v.controls}</td></tr>`).join("");
  document.getElementById("diff").innerHTML=
   `<h3>CIS compliance: <span class="score ${c.overall_score==null?"unknown":lvl(c.overall_score)}">${c.overall_score??"n/a"}/100</span></h3>`+
-  `<p class="hist">${esc(c.benchmark)} &mdash; coverage ${c.coverage.mapped_checks}/${c.coverage.total_checks} checks (${c.coverage.percent}%) &mdash; ${c.extended.length} extended (non-CIS) checks</p>`+
+  `<p class="hist">${esc(c.benchmark)} &mdash; coverage ${c.coverage.mapped_checks}/${c.coverage.total_checks} checks (${c.coverage.percent}%) &mdash; ${c.extended.length} extended (non-CIS) checks &mdash; ${(c.waivers_applied||[]).length} active waivers</p>`+
   `<h4>By section</h4><table><tr><th>Section</th><th>Score</th><th>Controls</th></tr>${secs}</table>`+
   `<h4>Controls</h4><table><tr><th>Control</th><th>Level</th><th>Status</th><th>Score</th><th>Tests</th><th>Fixes</th></tr>${rows}</table>`}
 async function runDiff(){
@@ -2174,6 +2360,7 @@ loadFleet();
 loadRemediationMetrics();
 loadRemediationHistoryHosts();
 loadCoverage();
+loadWaiverHosts();
 loadTrendHosts();
 loadHeatmap();
 loadScheds();
@@ -2569,7 +2756,7 @@ def api_start_scan(
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             params = run_params
-            job = start_scan({**base, "password": secret})
+            job = start_scan({**base, "password": secret}, priority=data.priority)
         else:
             params = {
                 "hostname": data.hostname,
@@ -2578,7 +2765,7 @@ def api_start_scan(
                 "key_path": "",
                 **overrides,
             }
-            job = start_scan(params)
+            job = start_scan(params, priority=data.priority)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Own thread (not BackgroundTasks): deterministic under both uvicorn
@@ -2719,6 +2906,41 @@ def api_delete_scan(job_id: str, actor: str = Depends(require_token)) -> dict:
     return {"deleted": job_id}
 
 
+@app.post(
+    "/api/scans/{job_id}/cancel",
+    dependencies=_guarded,
+    response_model=ScanJobPublic,
+    summary="Cancel a queued or running scan",
+)
+def api_cancel_scan(job_id: str, actor: str = Depends(require_token)) -> ScanJobPublic:
+    """Cancel a queued scan immediately or request a running scan to discard.
+
+    Queued jobs never start. Running jobs finish their current SSH operation
+    but their result is discarded and the job becomes ``canceled`` instead of
+    ``done`` (the remote command is cooperative, not forcefully killed).
+    Already-terminal jobs return ``409``.
+    """
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="unknown scan id")
+        if job.status in TERMINAL_JOB_STATUSES:
+            raise HTTPException(status_code=409, detail="scan already finished")
+        job.cancel_requested = True
+        job._cancel_event.set()
+        if job.status == "queued":
+            job.status = "canceled"
+            job.progress = "canceled"
+            job.finished_at = time.time()
+            job.error = "canceled"
+            state = "queued"
+        else:
+            job.progress = "cancelling"
+            state = "running"
+    _audit(actor, "scan.cancel", "scan", job_id, state)
+    return _public_job(job)
+
+
 @app.get(
     "/api/scans/{job_id}/report",
     dependencies=_guarded,
@@ -2836,6 +3058,45 @@ def _check_compliance_framework(framework: str) -> None:
         raise HTTPException(status_code=400, detail="unknown framework") from exc
 
 
+def _normalize_waiver_framework(framework: str) -> str:
+    """Resolve a waiver framework id/ref; auto is not valid for a waiver."""
+    from .compliance import framework_by_ref
+
+    if framework.strip() == "auto":
+        raise HTTPException(
+            status_code=400, detail="framework must be explicit for waivers"
+        )
+    try:
+        return framework_by_ref(framework).id
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="unknown framework") from exc
+
+
+def _public_waiver(row: dict, now: float | None = None) -> dict:
+    """Operator-facing waiver metadata with a computed lifecycle status."""
+    from .compliance import waiver_status
+
+    return {
+        "id": str(row["id"]),
+        "host_id": str(row["host_id"]),
+        "framework": str(row["framework"]),
+        "control": str(row["control"]),
+        "reason": str(row["reason"]),
+        "approver": str(row["approver"]),
+        "created_by": str(row.get("created_by", "")),
+        "created_at": float(row["created_at"]),
+        "expires_at": float(row["expires_at"]),
+        "revoked_at": row.get("revoked_at"),
+        "revoked_by": str(row.get("revoked_by", "")),
+        "status": waiver_status(row, now),
+    }
+
+
+def _host_waivers(host_id: str, active_only: bool = False) -> list[dict]:
+    """All or only currently active waivers stored for one host."""
+    return get_store().list_compliance_waivers(host_id, active_only=active_only)
+
+
 def _host_compliance_payload(host_id: str, framework: str) -> dict:
     """Shared host-score payload for legacy and v1 compliance routes."""
     from .compliance import compliance_summary
@@ -2848,7 +3109,9 @@ def _host_compliance_payload(host_id: str, framework: str) -> dict:
         raise HTTPException(status_code=409, detail="no completed report")
     report_id, report = latest
     try:
-        result = compliance_summary(report, framework)
+        result = compliance_summary(
+            report, framework, waivers=_host_waivers(host_id, active_only=True)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
@@ -2874,7 +3137,12 @@ def _host_compliance_evidence_payload(
     if latest is None:
         raise HTTPException(status_code=409, detail="no completed report")
     try:
-        result = compliance_evidence(latest, framework, kinds)
+        result = compliance_evidence(
+            latest,
+            framework,
+            kinds,
+            waivers=_host_waivers(host_id, active_only=True),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
@@ -2907,7 +3175,12 @@ def _host_compliance_trend_payload(host_id: str, framework: str, limit: int) -> 
             break
     if not entries:
         raise HTTPException(status_code=409, detail="no completed report")
-    return compliance_trend(entries, framework, limit)
+    return compliance_trend(
+        entries,
+        framework,
+        limit,
+        waivers=_host_waivers(host_id, active_only=True),
+    )
 
 
 @app.get(
@@ -3013,6 +3286,136 @@ def api_compliance_v1_host(host_id: str, framework: str = "auto") -> dict:
 def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
     """Score the host's latest completed report (auto-detects distro)."""
     return _host_compliance_payload(host_id, framework)
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}/waivers",
+    summary="List compliance risk-acceptance waivers for a host (API v1)",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host_waivers(
+    host_id: str,
+    framework: str = "",
+    active_only: bool = False,
+) -> dict:
+    """List waivers with computed active/expired/revoked lifecycle status."""
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    normalized = _normalize_waiver_framework(framework) if framework else None
+    rows = get_store().list_compliance_waivers(
+        host_id, framework=normalized, active_only=active_only
+    )
+    return {
+        "api_version": "v1",
+        "host_id": host_id,
+        "waivers": [_public_waiver(row) for row in rows],
+    }
+
+
+@app.post(
+    "/api/compliance/v1/hosts/{host_id}/waivers",
+    summary="Create a time-boxed compliance waiver (API v1)",
+    dependencies=_guarded,
+    status_code=201,
+)
+def api_create_compliance_waiver(
+    host_id: str,
+    data: ComplianceWaiverCreate,
+    actor: str = Depends(require_token),
+) -> dict:
+    """Risk-accept one control until ``expires_at`` with a named approver."""
+    import math
+
+    from .compliance import framework_by_ref
+
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    framework = _normalize_waiver_framework(data.framework)
+    active = framework_by_ref(framework)
+    control = data.control.strip()
+    known_controls = set(active.titles)
+    known_controls.update(
+        name for mappings in active.mapping.values() for name, _level in mappings
+    )
+    if control not in known_controls:
+        raise HTTPException(status_code=400, detail="unknown control for framework")
+    reason = data.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="reason is required")
+    approver = data.approver.strip()
+    if not approver:
+        raise HTTPException(status_code=400, detail="approver is required")
+    now = time.time()
+    if not math.isfinite(data.expires_at) or data.expires_at <= now:
+        raise HTTPException(status_code=400, detail="expires_at must be in the future")
+    existing = get_store().list_compliance_waivers(
+        host_id, framework=framework, active_only=True
+    )
+    if any(row["control"] == control for row in existing):
+        raise HTTPException(
+            status_code=409, detail="active waiver already exists for this control"
+        )
+    created = get_store().create_compliance_waiver(
+        host_id,
+        framework,
+        control,
+        reason,
+        approver,
+        data.expires_at,
+        created_by=actor,
+    )
+    _audit(
+        actor,
+        "compliance.waiver.create",
+        "host",
+        host_id,
+        json.dumps(
+            {
+                "waiver_id": created["id"],
+                "framework": framework,
+                "control": control,
+                "approver": approver,
+                "expires_at": data.expires_at,
+                "reason": reason,
+            },
+            sort_keys=True,
+        ),
+    )
+    return {"api_version": "v1", "waiver": _public_waiver(created)}
+
+
+@app.delete(
+    "/api/compliance/v1/waivers/{waiver_id}",
+    summary="Revoke a compliance waiver (API v1)",
+    dependencies=_guarded,
+)
+def api_revoke_compliance_waiver(
+    waiver_id: str, actor: str = Depends(require_token)
+) -> dict:
+    """Revoke an active waiver immediately and record who did it."""
+    row = get_store().get_compliance_waiver(waiver_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="unknown waiver")
+    if row.get("revoked_at") is not None:
+        raise HTTPException(status_code=409, detail="waiver already revoked")
+    updated = get_store().revoke_compliance_waiver(waiver_id, revoked_by=actor)
+    assert updated is not None
+    _audit(
+        actor,
+        "compliance.waiver.revoke",
+        "host",
+        str(row["host_id"]),
+        json.dumps(
+            {
+                "waiver_id": waiver_id,
+                "framework": row["framework"],
+                "control": row["control"],
+                "approver": row["approver"],
+            },
+            sort_keys=True,
+        ),
+    )
+    return {"api_version": "v1", "waiver": _public_waiver(updated)}
 
 
 def _host_public(row: dict) -> HostPublic:
@@ -4173,6 +4576,42 @@ class FleetScanRequest(BaseModel):
     max_concurrent: int = Field(
         default=4, ge=1, le=8, description="Cap simultaneous scans."
     )
+    priority: int = Field(
+        default=0, ge=0, le=10, description="Queue priority; higher runs first."
+    )
+    host_priorities: dict[str, int] | None = Field(
+        default=None,
+        description="Per-host priority overrides (0-10) for this fleet batch.",
+    )
+
+
+def _resolve_fleet_priorities(
+    hosts: list[dict], data: FleetScanRequest
+) -> dict[str, int]:
+    """Validate per-host priority overrides against the selected fleet."""
+    overrides = data.host_priorities
+    if overrides is None:
+        return {host["id"]: data.priority for host in hosts}
+    selected = {host["id"] for host in hosts}
+    unknown = sorted(set(overrides) - selected)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"host_priorities references unselected host(s): {', '.join(unknown)}",
+        )
+    priorities: dict[str, int] = {}
+    for host in hosts:
+        value = overrides.get(host["id"], data.priority)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= 10
+        ):
+            raise HTTPException(
+                status_code=400, detail="host_priorities values must be integers 0-10"
+            )
+        priorities[host["id"]] = value
+    return priorities
 
 
 @app.post(
@@ -4181,7 +4620,12 @@ class FleetScanRequest(BaseModel):
     dependencies=_guarded,
 )
 def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) -> dict:
-    """Start one persisted scan per host (bounded pool); returns job ids."""
+    """Queue one persisted scan per host in a bounded, priority-ordered pool.
+
+    Higher ``priority`` (or per-host ``host_priorities``) jobs are dequeued
+    first; ties keep the request order. Jobs stay ``queued`` until a worker
+    slot frees up and can be canceled through ``POST /api/scans/{id}/cancel``.
+    """
     store = get_store()
     targets = (
         [store.get_host(hid) for hid in (data.host_ids or [])]
@@ -4191,29 +4635,74 @@ def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) 
     if data.host_ids is not None and any(h is None for h in targets):
         raise HTTPException(status_code=404, detail="unknown host id")
     hosts = [h for h in targets if h is not None]
+    priorities = _resolve_fleet_priorities(hosts, data)
     secret = data.password.get_secret_value() if data.password else ""
-    slots = threading.Semaphore(min(max(1, data.max_concurrent), 8))
 
-    def _fleet_worker(job: ScanJob, params: dict, host_id: str, job_actor: str) -> None:
-        with slots:
-            _run_job(job, params, host_id, job_actor)
-
-    launched = []
+    prepared: list[tuple[dict, dict, str, int]] = []
     for host in hosts:
         try:
             base, run_params = resolve_host_scan(host["id"], {"password": secret})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        job = start_scan({**base, "password": secret})
-        worker = threading.Thread(
-            target=_fleet_worker,
-            args=(job, run_params, host["id"], actor),
-            daemon=True,
-        )
-        worker.start()
-        launched.append({"host_id": host["id"], "job_id": job.id})
-    _audit(actor, "fleet.scan", "fleet", "", f"hosts={len(launched)}")
+        prepared.append((base, run_params, host["id"], priorities[host["id"]]))
+
+    heap: list[tuple[int, int, ScanJob, dict, str]] = []
+    launched = []
+    for seq, (base, run_params, host_id, priority) in enumerate(prepared):
+        try:
+            job = start_scan({**base, "password": secret}, priority=priority)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        heapq.heappush(heap, (-priority, seq, job, run_params, host_id))
+        launched.append({"host_id": host_id, "job_id": job.id, "priority": priority})
+
+    queue_lock = threading.Lock()
+
+    def _fleet_worker() -> None:
+        while True:
+            with queue_lock:
+                if not heap:
+                    return
+                _, _, job, run_params, host_id = heapq.heappop(heap)
+            if job.status != "queued" or _job_canceled(job):
+                continue
+            _run_job(job, run_params, host_id, actor)
+
+    worker_count = min(max(1, data.max_concurrent), len(heap))
+    for _ in range(worker_count):
+        threading.Thread(target=_fleet_worker, daemon=True).start()
+    _audit(
+        actor,
+        "fleet.scan",
+        "fleet",
+        "",
+        f"hosts={len(launched)} max_concurrent={worker_count}",
+    )
     return {"jobs": launched}
+
+
+@app.get(
+    "/api/fleet/queue",
+    dependencies=_guarded,
+    response_model=list[ScanJobPublic],
+    summary="Active scan queue ordered by priority",
+)
+def api_fleet_queue() -> list[ScanJobPublic]:
+    """Running jobs first, then queued jobs by priority (higher first)."""
+    with _jobs_lock:
+        active = [
+            _jobs[job_id]
+            for job_id in _jobs_order
+            if job_id in _jobs and _jobs[job_id].status in {"queued", "running"}
+        ]
+    active.sort(
+        key=lambda job: (
+            0 if job.status == "running" else 1,
+            -job.priority,
+            job.created_at,
+        )
+    )
+    return [_public_job(job) for job in active]
 
 
 def _health_payload(sample: tuple[float, bool], *, cached: bool, port: int) -> dict:

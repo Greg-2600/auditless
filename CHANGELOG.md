@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Scheduler maintenance windows: `AUDITLESS_MAINTENANCE_WINDOWS` accepts
+  semicolon-separated UTC windows (`sat,sun 02:00-05:00`, `mon-fri
+  23:00-00:30`, `daily 01:00-02:00`) and suppresses scheduled webhook
+  alerts while a window is active. Scans still run and persist their
+  reports, each suppression is recorded as an `alert.suppressed` audit
+  record, digest delivery retries after the window ends, and
+  `GET /api/scheduler/status` reports configured windows, the active
+  window and config errors (roadmap 57).
+- Fleet scan queue with priorities and cancellation:
+  `POST /api/fleet/scan` accepts `priority` (0–10, higher first) and
+  optional per-host `host_priorities`, queues work behind the bounded
+  worker pool, and `GET /api/fleet/queue` lists running then queued jobs
+  in priority order. `POST /api/scans/{id}/cancel` cancels queued jobs
+  immediately and discards the report of a running scan cooperatively
+  (terminal `canceled` status, `409` for finished jobs, `scan.cancel`
+  audit record, no persisted report), with `ApiClient.fleet_scan`,
+  `fleet_queue` and `cancel_scan` parity plus offline queue tests
+  (roadmap 49).
+- Compliance waivers (risk acceptance): `GET/POST
+  /api/compliance/v1/hosts/{id}/waivers` and `DELETE
+  /api/compliance/v1/waivers/{id}` (plus `ApiClient` methods and a dashboard
+  card) record a control, framework, reason, named approver and future expiry
+  in the SQLite store and audit trail. Active waivers keep the original
+  verdict visible but exclude waived controls from section/overall score
+  denominators, expire automatically, support one active waiver per control,
+  and are listed with active/expired/revoked status (roadmap 79).
 - Dashboard accessibility and mobile layout pass: skip-to-content link,
   semantic header/main landmarks, labels or `aria-label` names on every
   form control, live-region scan status, visible focus outlines,
@@ -130,6 +156,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The markdown baseline check now reports each new finding with its exact
+  `file:line RULE` (allowing for shifted baseline line numbers), and the
+  contributing guide documents wrapping Markdown to 80 columns with blank
+  lines around headings.
+- Profile loading rejects a non-mapping document, a string `skip_tests`
+  (previously turned into a character set) and a non-integer or
+  non-positive `timeout` / `command_timeout` with a readable
+  `ValueError`. Unknown test IDs and overlapping `only_tests` /
+  `skip_tests` warn, while invalid `fim_max_age_days` and
+  `tls_cert_warn_days` still fall back to their defaults. `--profile`
+  reports malformed YAML (`yaml.YAMLError`) and continues the scan
+  instead of printing a traceback (roadmap 171).
+- Port inputs are limited to 1–65535. `scan_ports` drops 0, negatives,
+  non-integers and values such as 70000 before `socket.getaddrinfo`
+  (which wraps 70000 to 4464). `parse_ports`, the `--port`, `--jump-port`
+  and `--serve-port` flags, host and scan API models, and
+  `Store.upsert_host` reject the same values (roadmap 172).
+- Database backup snapshots now use the full nanosecond fraction in their
+  filename, keeping lexicographic newest-first pruning deterministic on
+  filesystems with coarse mtime resolution.
 - Report redaction (`--redact ips`) now replaces an IPv6-mapped IPv4
   literal such as `::ffff:192.0.2.128` as one `[REDACTED-IP]`
   placeholder instead of leaving the `::ffff:` prefix visible.

@@ -33,6 +33,7 @@ auditless/
 │   ├── heatmap.py          # Fleet heatmap aggregation
 │   ├── host_import.py      # CSV/JSON host inventory import and export
 │   ├── html_report.py      # Standalone HTML report output
+│   ├── maintenance.py      # UTC maintenance windows for alert suppression
 │   ├── notifiers.py        # Slack/Teams/PagerDuty webhook envelopes
 │   ├── pdf_report.py       # Dependency-free PDF report output
 │   ├── php_hardening.py    # PHP-FPM/opcache hardening checks
