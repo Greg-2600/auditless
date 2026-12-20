@@ -8,9 +8,12 @@ from auditless.compliance import (
     FRAMEWORKS,
     TEST_CIS,
     UNMAPPED_REASONS,
+    compliance_evidence,
     compliance_summary,
+    compliance_trend,
     framework_by_ref,
     framework_catalog,
+    waiver_status,
 )
 from auditless.test_ids import CHECK_TEST_IDS
 
@@ -77,11 +80,215 @@ def test_compliance_warn_halves_control():
     assert summary["overall_score"] == 50
 
 
+def test_compliance_controls_link_failed_checks_to_matching_fixes():
+    """Failed/warn checks link to the exact fixes propose/approve can run."""
+    report = {
+        "summary": {"hardening_index": 50},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "PasswordAuthentication",
+                "status": "fail",
+                "recommendation": "",
+            },
+            {
+                "test_id": "SSH-7408",
+                "item": "PermitRootLogin",
+                "status": "warn",
+                "recommendation": "",
+            },
+            {
+                "test_id": "USB-1000",
+                "item": "USB storage",
+                "status": "pass",
+                "recommendation": "",
+            },
+            {
+                "test_id": "KERN-5820",
+                "item": "Kernel hardening",
+                "status": "fail",
+                "recommendation": "",
+            },
+        ],
+    }
+    summary = compliance_summary(report, "cis-ubuntu22")
+    by_control = {control["control"]: control for control in summary["controls"]}
+    ssh_fixes = by_control["5.2"]["remediations"]
+    assert [fix["id"] for fix in ssh_fixes] == [
+        "ssh-password-auth",
+        "ssh-root-login",
+    ]
+    assert ssh_fixes[0] == {
+        "id": "ssh-password-auth",
+        "title": "Disable SSH password authentication",
+        "risk": "service",
+        "risk_badges": ["service"],
+        "test_id": "SSH-7408",
+        "item": "PasswordAuthentication",
+        "status": "fail",
+        "approval": "operator",
+        "requires_confirmation": False,
+    }
+    assert [fix["id"] for fix in by_control["3.2"]["remediations"]] == ["kernel-sysctl"]
+    # Passing checks and fixed controls never advertise a fix.
+    assert by_control["1.1.23"]["status"] == "pass"
+    assert by_control["1.1.23"]["remediations"] == []
+    evidence = compliance_evidence(report, "cis-ubuntu22")
+    ev_ssh = next(
+        control for control in evidence["controls"] if control["control"] == "5.2"
+    )
+    assert ev_ssh["remediations"] == ssh_fixes
+
+
+def test_compliance_evidence_traces_control_verdicts():
+    """Every control carries the detail that proved each contributing check."""
+    report = {
+        "checks": [
+            {
+                "test_id": "BOOT-5122",
+                "item": "Bootloader password",
+                "status": "pass",
+                "details": "grub password set on 10.1.2.3",
+            },
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "invalid user alice from 192.0.2.10 port 22",
+            },
+            {
+                "test_id": "STOR-6310",
+                "item": "Disk capacity",
+                "status": "pass",
+                "details": "disk usage 12%",
+            },
+        ]
+    }
+    evidence = compliance_evidence(report, "cis-ubuntu22")
+    assert evidence["framework"] == "cis-ubuntu22"
+    assert evidence["overall_score"] == 50
+    assert [e["test_id"] for e in evidence["extended"]] == ["STOR-6310"]
+    by_control = {c["control"]: c for c in evidence["controls"]}
+    assert by_control["1.4.1"]["evidence"] == [
+        {
+            "test_id": "BOOT-5122",
+            "item": "Bootloader password",
+            "status": "pass",
+            "detail": "grub password set on 10.1.2.3",
+        }
+    ]
+    assert by_control["5.2"]["status"] == "fail"
+    assert by_control["5.2"]["evidence"][0]["detail"].startswith("invalid user")
+
+
+def test_compliance_evidence_redacts_identifiers():
+    """The same ips/users policy as report redaction applies to evidence."""
+    report = {
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "invalid user alice from 192.0.2.10 port 22",
+            }
+        ]
+    }
+    evidence = compliance_evidence(report, redact=["ips", "users"])
+    assert evidence["redaction"] == ["ips", "users"]
+    detail = evidence["controls"][0]["evidence"][0]["detail"]
+    assert "alice" not in detail
+    assert "192.0.2.10" not in detail
+    assert "[REDACTED-USER]" in detail
+    assert "[REDACTED-IP]" in detail
+
+
+def test_compliance_evidence_redacts_hostnames():
+    report = {
+        "system": {"hostname": "prod-db-01.example.com"},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "prod-db-01.example.com allows password login",
+            }
+        ],
+    }
+    evidence = compliance_evidence(report, redact=["hosts"])
+    assert evidence["redaction"] == ["hosts"]
+    detail = evidence["controls"][0]["evidence"][0]["detail"]
+    assert "prod-db-01.example.com" not in detail
+    assert "[REDACTED-HOST]" in detail
+
+
+def test_compliance_evidence_rejects_unknown_redaction():
+    with pytest.raises(ValueError, match="unknown redaction kind"):
+        compliance_evidence({"checks": []}, "cis-ubuntu22", redact=["hostnames"])
+
+
+def test_compliance_evidence_defaults_missing_details_to_empty():
+    report = {
+        "checks": [{"test_id": "BOOT-5122", "item": "Bootloader", "status": "pass"}]
+    }
+    evidence = compliance_evidence(report)
+    assert evidence["controls"][0]["evidence"][0]["detail"] == ""
+
+
 def test_compliance_empty_report():
     summary = compliance_summary({"summary": {}, "checks": []})
     assert summary["overall_score"] == 0
     assert summary["controls"] == []
     assert summary["coverage"]["percent"] == 0
+
+
+def test_compliance_trend_orders_points_and_diffs_sections():
+    """Trend points are oldest-first and deltas compare window ends."""
+    entries = [
+        {
+            "report_id": "new",
+            "created_at": 300.0,
+            "report": _report(("BOOT-5122", "pass"), ("SSH-7408", "pass")),
+        },
+        {
+            "report_id": "mid",
+            "created_at": 200.0,
+            "report": _report(("BOOT-5122", "pass"), ("SSH-7408", "fail")),
+        },
+        {
+            "report_id": "old",
+            "created_at": 100.0,
+            "report": _report(("BOOT-5122", "fail"), ("SSH-7408", "fail")),
+        },
+    ]
+    trend = compliance_trend(entries, "cis-ubuntu22")
+    assert [point["report_id"] for point in trend["points"]] == ["old", "mid", "new"]
+    assert [point["overall_score"] for point in trend["points"]] == [0, 50, 100]
+    assert trend["framework"] == "cis-ubuntu22"
+    assert trend["delta"]["overall"] == 100
+    assert trend["delta"]["sections"] == {"1": 100, "5": 100}
+    assert trend["section_titles"]["1"] == "Initial Setup"
+    assert trend["section_titles"]["5"] == ("Access, Authentication and Authorization")
+
+
+def test_compliance_trend_limit_and_single_point():
+    """Only the newest entries are scored, and one point has no delta."""
+    entries = [
+        {"report_id": str(i), "created_at": float(i), "report": _report()}
+        for i in range(3)
+    ]
+    limited = compliance_trend(entries, limit=2)
+    assert [point["report_id"] for point in limited["points"]] == ["1", "0"]
+    assert limited["delta"] == {
+        "overall": 0,
+        "sections": {},
+    }
+    single = compliance_trend(entries[:1], limit=1)
+    assert single["delta"] == {"overall": None, "sections": {}}
+    empty = compliance_trend([])
+    assert empty["points"] == []
+    assert empty["delta"] == {"overall": None, "sections": {}}
+    with pytest.raises(ValueError):
+        compliance_trend(entries, limit=0)
 
 
 def test_detect_framework():
@@ -165,6 +372,9 @@ def test_frameworks_all_registered():
         "cis-rocky9",
         "cis-almalinux9",
         "pci-dss4",
+        "soc2-cc7",
+        "iso27001",
+        "hipaa",
     }
     for fw in FRAMEWORKS.values():
         assert fw.title and fw.version and fw.sections and fw.titles
@@ -184,6 +394,12 @@ def test_framework_catalog_pins_versions_and_is_deterministic():
     assert by_id["cis-rocky9"]["version"] == "v3.0.1"
     assert by_id["cis-almalinux9"]["version"] == "v3.0.1"
     assert by_id["pci-dss4"]["version"] == "v4.0"
+    assert by_id["soc2-cc7"]["version"] == "2017"
+    assert by_id["soc2-cc7"]["ref"] == "soc2-cc7@2017"
+    assert by_id["iso27001"]["version"] == "2022"
+    assert by_id["iso27001"]["ref"] == "iso27001@2022"
+    assert by_id["hipaa"]["version"] == "2013"
+    assert by_id["hipaa"]["ref"] == "hipaa@2013"
     for entry in catalog:
         assert entry["controls"] >= 1
         assert entry["ref"] == f"{entry['id']}@{entry['version']}"
@@ -397,6 +613,281 @@ def test_pci_scoring_and_auto_detection():
         compliance_summary(report, "soc2")
 
 
+def test_pci_dss4_mapping_is_conformant_and_honest():
+    """Every registry ID has a PCI stance; gaps and sections are explicit."""
+    from auditless.compliance import (
+        PCI_COVERAGE_STATEMENT,
+        PCI_CONTROL_TITLES,
+        PCI_MAPPING,
+        PCI_SECTION_NAMES,
+        PCI_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(PCI_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(PCI_MAPPING) | set(PCI_UNMAPPED)
+    for mappings in PCI_MAPPING.values():
+        for control, level in mappings:
+            assert control in PCI_CONTROL_TITLES
+            assert control.split(".")[0] in PCI_SECTION_NAMES
+            assert level in ("direct", "partial")
+    assert not set(PCI_MAPPING) & set(PCI_UNMAPPED)
+    assert set(PCI_SECTION_NAMES) == {str(number) for number in range(1, 13)}
+    mapped_sections = {
+        control.split(".")[0]
+        for mappings in PCI_MAPPING.values()
+        for control, _level in mappings
+    }
+    # Focused technical requirements carry real controls; policy/at-rest
+    # requirements stay explicit manual gaps instead of inflated mappings.
+    assert {"1", "2", "5", "10", "11"} <= mapped_sections
+    assert "3" not in mapped_sections
+    assert "12" not in mapped_sections
+    assert "Requirement 3" in PCI_COVERAGE_STATEMENT
+    assert "requirement 12" in PCI_COVERAGE_STATEMENT
+    assert set(PCI_UNMAPPED) == {
+        "CPU-1620",
+        "MEM-2914",
+        "PROC-3612",
+        "STOR-6310",
+        "TOOL-5002",
+        "DBS-1007",
+    }
+
+
+def test_pci_dss4_expansion_scores_transit_media_and_retention():
+    """Expanded mappings produce verdicts under their real requirement sections."""
+    report = _report(
+        ("TLS-4500", "fail"),
+        ("USB-1000", "pass"),
+        ("PKGS-7304", "warn"),
+        ("ACCT-5006", "pass"),
+        ("FILE-6310", "pass"),
+        ("CPU-1620", "pass"),
+    )
+    summary = compliance_summary(report, "pci-dss4")
+    assert summary["framework"] == "pci-dss4"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["4.2"]["status"] == "fail"
+    assert by_control["9.4"]["status"] == "pass"
+    assert by_control["6.3"]["status"] == "warn"
+    assert by_control["10.5"]["status"] == "pass"
+    assert by_control["11.5"]["status"] == "pass"
+    assert summary["sections"]["4"]["section"] == (
+        "Protect Cardholder Data with Strong Cryptography During Transmission"
+    )
+    assert summary["sections"]["9"]["section"] == (
+        "Restrict Physical Access to Cardholder Data"
+    )
+    assert [entry["test_id"] for entry in summary["extended"]] == ["CPU-1620"]
+    assert summary["coverage"] == {
+        "mapped_checks": 5,
+        "total_checks": 6,
+        "percent": 83,
+    }
+
+
+def test_soc2_cc7_mapping_is_conformant_and_honest():
+    """Every registry ID has a CC7 stance and every control has a title."""
+    from auditless.compliance import (
+        SOC2_CONTROL_TITLES,
+        SOC2_MAPPING,
+        SOC2_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(SOC2_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(SOC2_MAPPING) | set(SOC2_UNMAPPED)
+    assert "CC7.4" not in SOC2_MAPPING  # process control, no automated check
+    for mappings in SOC2_MAPPING.values():
+        for control, level in mappings:
+            assert control in SOC2_CONTROL_TITLES
+            assert level in ("direct", "partial")
+    assert not set(SOC2_MAPPING) & set(SOC2_UNMAPPED)
+
+
+def test_soc2_cc7_scoring_and_coverage():
+    report = {
+        "system": {"os": "Ubuntu 22.04"},
+        "summary": {"hardening_index": 60},
+        "checks": [
+            {
+                "test_id": "BOOT-5122",
+                "item": "Bootloader",
+                "status": "pass",
+                "recommendation": "",
+            },
+            {
+                "test_id": "LOGG-2154",
+                "item": "Log tampering",
+                "status": "fail",
+                "recommendation": "",
+            },
+            {
+                "test_id": "TOOL-5002",
+                "item": "Security tools",
+                "status": "pass",
+                "recommendation": "",
+            },
+        ],
+    }
+    summary = compliance_summary(report, "soc2-cc7")
+    assert summary["framework"] == "soc2-cc7"
+    assert summary["framework_ref"] == "soc2-cc7@2017"
+    assert summary["benchmark"] == ("SOC 2 Trust Services Criteria CC7 2017")
+    assert summary["detection"]["mode"] == "explicit"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["CC7.1"]["status"] == "pass"
+    assert by_control["CC7.2"]["status"] == "fail"
+    assert summary["overall_score"] == 50
+    assert summary["coverage"] == {
+        "mapped_checks": 2,
+        "total_checks": 3,
+        "percent": 67,
+    }
+    assert [entry["test_id"] for entry in summary["extended"]] == ["TOOL-5002"]
+
+
+def test_section_for_prefers_longest_configured_prefix():
+    """Letter-prefixed controls group by Annex section, not the bare letter."""
+    from auditless.compliance import _section_for
+
+    assert _section_for("A.8.15", {"A": "letter", "A.8": "technical"}) == "A.8"
+    assert _section_for("9.1", {"1": "one"}) == "9"
+
+
+def test_iso27001_annex_a_mapping_is_conformant_and_honest():
+    """Every registry ID has an Annex A stance and every control has a title."""
+    from auditless.compliance import (
+        ISO_CONTROL_TITLES,
+        ISO_MAPPING,
+        ISO_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(ISO_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(ISO_MAPPING) | set(ISO_UNMAPPED)
+    for mappings in ISO_MAPPING.values():
+        for control, level in mappings:
+            assert control in ISO_CONTROL_TITLES
+            assert control.startswith(("A.5.", "A.8."))
+            assert level in ("direct", "partial")
+    assert not set(ISO_MAPPING) & set(ISO_UNMAPPED)
+    assert all("no ISO/IEC 27001:2022" in reason for reason in ISO_UNMAPPED.values())
+
+
+def test_iso27001_annex_a_scoring_groups_lettered_sections():
+    """Annex A identifiers group under A.5/A.8, not the bare letter A."""
+    report = _report(
+        ("AUTH-9230", "pass"),
+        ("LOGG-2154", "fail"),
+        ("STOR-6310", "pass"),
+        ("TOOL-5002", "pass"),
+        ("DBS-1000", "pass"),
+    )
+    summary = compliance_summary(report, "iso27001")
+    assert summary["framework"] == "iso27001"
+    assert summary["framework_ref"] == "iso27001@2022"
+    assert summary["benchmark"] == "ISO/IEC 27001 Annex A 2022"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["A.5.17"]["status"] == "pass"
+    assert by_control["A.5.33"]["status"] == "fail"
+    assert by_control["A.8.5"]["status"] == "pass"
+    assert by_control["A.8.15"]["status"] == "fail"
+    assert set(summary["sections"]) == {"A.5", "A.8"}
+    assert summary["sections"]["A.5"]["section"] == "Organizational controls"
+    assert summary["sections"]["A.8"]["section"] == "Technological controls"
+    assert summary["sections"]["A.5"]["score"] == 50
+    assert summary["sections"]["A.8"]["score"] == 80
+    assert summary["overall_score"] == 71
+    assert summary["coverage"] == {
+        "mapped_checks": 5,
+        "total_checks": 5,
+        "percent": 100,
+    }
+    assert summary["extended"] == []
+
+
+def test_hipaa_technical_safeguards_mapping_is_conformant_and_honest():
+    """Every registry ID has a 164.312 stance and every control has a title."""
+    from auditless.compliance import (
+        HIPAA_CONTROL_TITLES,
+        HIPAA_MAPPING,
+        HIPAA_UNMAPPED,
+    )
+
+    known_ids = set(CHECK_TEST_IDS.values()) | set(TEST_CIS)
+    assert set(HIPAA_MAPPING) <= known_ids
+    assert set(CHECK_TEST_IDS.values()) <= set(HIPAA_MAPPING) | set(HIPAA_UNMAPPED)
+    for mappings in HIPAA_MAPPING.values():
+        for control, level in mappings:
+            assert control in HIPAA_CONTROL_TITLES
+            assert control.startswith("164.312(")
+            assert level in ("direct", "partial")
+    assert not set(HIPAA_MAPPING) & set(HIPAA_UNMAPPED)
+    assert all(
+        "no HIPAA technical safeguard" in reason for reason in HIPAA_UNMAPPED.values()
+    )
+    mapped_controls = {
+        control for mappings in HIPAA_MAPPING.values() for control, _ in mappings
+    }
+    # Manual/administrative safeguard specs stay titled but unmapped.
+    assert "164.312(a)(2)(ii)" in HIPAA_CONTROL_TITLES
+    assert "164.312(a)(2)(iv)" in HIPAA_CONTROL_TITLES
+    assert "164.312(c)(2)" in HIPAA_CONTROL_TITLES
+    for gap in ("164.312(a)(2)(ii)", "164.312(a)(2)(iv)", "164.312(c)(2)"):
+        assert gap not in mapped_controls
+
+
+def test_hipaa_scoring_groups_parenthesized_sections():
+    """45 CFR 164.312 subparts group under 164.312(a)..(e)."""
+    report = _report(
+        ("SSH-7408", "pass"),
+        ("LOGG-2138", "fail"),
+        ("STOR-6310", "pass"),
+    )
+    summary = compliance_summary(report, "hipaa")
+    assert summary["framework"] == "hipaa"
+    assert summary["framework_ref"] == "hipaa@2013"
+    assert summary["benchmark"] == "HIPAA Security Rule Technical Safeguards 2013"
+    assert summary["detection"]["mode"] == "explicit"
+    by_control = {c["control"]: c for c in summary["controls"]}
+    assert by_control["164.312(a)(1)"]["status"] == "pass"
+    assert by_control["164.312(d)"]["status"] == "pass"
+    assert by_control["164.312(e)(1)"]["status"] == "pass"
+    assert by_control["164.312(b)"]["status"] == "fail"
+    assert set(summary["sections"]) == {
+        "164.312(a)",
+        "164.312(b)",
+        "164.312(d)",
+        "164.312(e)",
+    }
+    assert summary["sections"]["164.312(a)"]["section"] == "Access Control"
+    assert summary["sections"]["164.312(b)"]["section"] == "Audit Controls"
+    assert summary["sections"]["164.312(b)"]["score"] == 0
+    assert summary["sections"]["164.312(e)"]["section"] == "Transmission Security"
+    assert summary["overall_score"] == 75
+    assert summary["coverage"] == {
+        "mapped_checks": 2,
+        "total_checks": 3,
+        "percent": 67,
+    }
+    assert [entry["test_id"] for entry in summary["extended"]] == ["STOR-6310"]
+
+
+def test_section_for_handles_parenthesized_prefixes():
+    """HIPAA-style specs group by their parenthesized parent."""
+    from auditless.compliance import _section_for
+
+    sections = {
+        "164.312(a)": "Access Control",
+        "164.312(b)": "Audit Controls",
+    }
+    assert _section_for("164.312(a)(1)", sections) == "164.312(a)"
+    assert _section_for("164.312(a)(2)(iii)", sections) == "164.312(a)"
+    assert _section_for("164.312(b)", sections) == "164.312(b)"
+
+
 def _canned_compliance_report():
     return {
         "summary": {"hardening_index": 75},
@@ -406,7 +897,7 @@ def _canned_compliance_report():
                 "item": "Bootloader",
                 "category": "Boot",
                 "status": "pass",
-                "details": "",
+                "details": "grub password set on 10.1.2.3",
                 "recommendation": "",
             },
             {
@@ -414,7 +905,7 @@ def _canned_compliance_report():
                 "item": "SSH",
                 "category": "Auth",
                 "status": "warn",
-                "details": "",
+                "details": "invalid user alice from 192.0.2.10 port 22",
                 "recommendation": "",
             },
             {
@@ -441,10 +932,14 @@ def test_host_compliance_endpoint(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.host_compliance(host["id"])
     assert exc_info.value.status == 409  # no completed report yet
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence(host["id"])
+    assert exc_info.value.status == 409
     done = client.wait_for(client.start_scan(host_id=host["id"], password="x")["id"])
     assert done["status"] == "done"
     comp = client.host_compliance(host["id"])
     assert comp["benchmark"].startswith("CIS Ubuntu Linux")
+    assert comp["report_id"] == done["id"]
     by_control = {c["control"]: c for c in comp["controls"]}
     assert by_control["1.4.1"]["status"] == "pass"
     assert by_control["5.2"]["status"] == "warn"
@@ -452,17 +947,75 @@ def test_host_compliance_endpoint(client, monkeypatch):
     assert [e["test_id"] for e in comp["extended"]] == ["STOR-6310"]
     versioned = client.compliance_v1_host(host["id"])
     assert versioned["api_version"] == "v1"
+    assert versioned["report_id"] == comp["report_id"]
     assert versioned["controls"] == comp["controls"]
     assert versioned["coverage"] == comp["coverage"]
     pinned = client.compliance_v1_host(host["id"], framework="cis-ubuntu22@v2.0.0")
     assert pinned["framework_ref"] == "cis-ubuntu22@v2.0.0"
     assert pinned["controls"] == comp["controls"]
+    evidence = client.compliance_v1_host_evidence(host["id"])
+    assert evidence["api_version"] == "v1"
+    assert evidence["host_id"] == host["id"]
+    ev_by_control = {c["control"]: c for c in evidence["controls"]}
+    assert ev_by_control["1.4.1"]["evidence"][0]["detail"] == (
+        "grub password set on 10.1.2.3"
+    )
+    assert ev_by_control["1.4.1"]["remediations"] == []
+    assert ev_by_control["5.2"]["remediations"] == by_control["5.2"]["remediations"]
+    redacted = client.compliance_v1_host_evidence(host["id"], redact="ips,users")
+    detail = redacted["controls"][0]["evidence"][0]["detail"]
+    assert redacted["redaction"] == ["ips", "users"]
+    assert "10.1.2.3" not in detail
+    assert "[REDACTED-IP]" in detail
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence(host["id"], redact="hostnames")
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence(host["id"], framework="soc2")
+    assert exc_info.value.status == 400
     with pytest.raises(ApiError) as exc_info:
         client.host_compliance("missing")
     assert exc_info.value.status == 404
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_host("missing")
     assert exc_info.value.status == 404
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_evidence("missing")
+    assert exc_info.value.status == 404
+
+
+def test_host_compliance_endpoint_surfaces_report_fixes(client):
+    """Host compliance controls link failed checks to executable proposals."""
+    from auditless import dashboard
+
+    host = client.create_host("fixhost", "10.5.5.6", "u")
+    report = {
+        "summary": {"hardening_index": 50},
+        "checks": [
+            {
+                "test_id": "SSH-7408",
+                "item": "PasswordAuthentication",
+                "category": "SSH",
+                "status": "fail",
+                "details": "password login enabled",
+                "recommendation": "",
+            }
+        ],
+    }
+    dashboard.get_store().save_report(
+        "fix-report-1", "fixhost", "u", "done", report, None, host["id"], 1.0, 2.0
+    )
+    comp = client.host_compliance(host["id"], framework="cis-ubuntu22")
+    assert comp["report_id"] == "fix-report-1"
+    ssh = next(control for control in comp["controls"] if control["control"] == "5.2")
+    assert [
+        (fix["id"], fix["requires_confirmation"]) for fix in ssh["remediations"]
+    ] == [("ssh-password-auth", False)]
+    evidence = client.compliance_v1_host_evidence(host["id"], framework="cis-ubuntu22")
+    ev_ssh = next(
+        control for control in evidence["controls"] if control["control"] == "5.2"
+    )
+    assert ev_ssh["remediations"] == ssh["remediations"]
 
 
 def test_compliance_controls_catalog(client):
@@ -475,6 +1028,18 @@ def test_compliance_controls_catalog(client):
     pci = client.compliance_controls(framework="pci-dss4")
     assert pci["framework"] == "pci-dss4"
     assert "10.4" in pci["controls"]
+    assert "4.2" in pci["controls"]
+    assert "Requirement 3" in pci["coverage_statement"]
+    assert "coverage_statement" not in catalog
+    soc2 = client.compliance_controls(framework="soc2-cc7")
+    assert soc2["framework"] == "soc2-cc7"
+    assert "CC7.1" in soc2["controls"]
+    iso = client.compliance_controls(framework="iso27001")
+    assert iso["framework"] == "iso27001"
+    assert "A.8.15" in iso["controls"]
+    hipaa = client.compliance_controls(framework="hipaa")
+    assert hipaa["framework"] == "hipaa"
+    assert "164.312(b)" in hipaa["controls"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_controls(framework="soc2")
     assert exc_info.value.status == 400
@@ -510,12 +1075,126 @@ def test_compliance_v1_catalog_and_controls(client):
     pinned = client.compliance_v1_controls(framework="cis-ubuntu22@v2.0.0")
     assert pinned["framework"] == "cis-ubuntu22"
     assert pinned["framework_ref"] == "cis-ubuntu22@v2.0.0"
+    pci_controls = client.compliance_v1_controls(framework="pci-dss4")
+    assert "Requirement 3" in pci_controls["coverage_statement"]
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_controls(framework="soc2")
     assert exc_info.value.status == 400
     with pytest.raises(ApiError) as exc_info:
         client.compliance_v1_controls(framework="cis-ubuntu22@v9.9.9")
     assert exc_info.value.status == 400
+
+
+def _waiver(**overrides):
+    record = {
+        "id": "w1",
+        "host_id": "h1",
+        "framework": "cis-ubuntu22",
+        "control": "5.2",
+        "reason": "Compensating control",
+        "approver": "security-lead",
+        "created_by": "operator",
+        "created_at": 100.0,
+        "expires_at": 500.0,
+        "revoked_at": None,
+        "revoked_by": "",
+    }
+    record.update(overrides)
+    return record
+
+
+def test_waiver_status_classification() -> None:
+    assert waiver_status(_waiver(), now=200.0) == "active"
+    assert waiver_status(_waiver(), now=500.0) == "expired"
+    assert waiver_status(_waiver(revoked_at=150.0), now=200.0) == "revoked"
+    assert waiver_status(_waiver(), now=50.0) == "active"
+
+
+def test_compliance_waiver_excludes_control_from_scores() -> None:
+    report = _report(("BOOT-5122", "pass"), ("SSH-7408", "fail"))
+    baseline = compliance_summary(report, "cis-ubuntu22", now=200.0)
+    assert baseline["overall_score"] == 50
+    assert baseline["waivers_applied"] == []
+
+    waived = compliance_summary(report, "cis-ubuntu22", waivers=[_waiver()], now=200.0)
+    by_control = {c["control"]: c for c in waived["controls"]}
+    assert by_control["5.2"]["waived"] is True
+    assert by_control["5.2"]["status"] == "fail"
+    assert by_control["5.2"]["score"] == 0
+    assert by_control["5.2"]["waiver"] == {
+        "id": "w1",
+        "framework": "cis-ubuntu22",
+        "reason": "Compensating control",
+        "approver": "security-lead",
+        "created_by": "operator",
+        "created_at": 100.0,
+        "expires_at": 500.0,
+    }
+    assert by_control["1.4.1"]["waived"] is False
+    assert by_control["1.4.1"]["waiver"] is None
+    assert waived["overall_score"] == 100
+    assert waived["sections"]["5"]["waived"] == 1
+    assert waived["sections"]["5"]["controls"] == 0
+    assert waived["waivers_applied"] == [
+        {
+            "control": "5.2",
+            "id": "w1",
+            "framework": "cis-ubuntu22",
+            "reason": "Compensating control",
+            "approver": "security-lead",
+            "created_by": "operator",
+            "created_at": 100.0,
+            "expires_at": 500.0,
+        }
+    ]
+
+
+def test_compliance_waiver_scope_expiry_and_single_control_scoring() -> None:
+    report = _report(("BOOT-5122", "pass"), ("SSH-7408", "fail"))
+    # Other framework, absent controls and non-active states never apply.
+    ignored = [
+        _waiver(framework="pci-dss4"),
+        _waiver(id="w2", revoked_at=150.0),
+        _waiver(id="w4", control="3.4"),
+    ]
+    summary = compliance_summary(report, "cis-ubuntu22", waivers=ignored, now=200.0)
+    assert summary["overall_score"] == 50
+    assert summary["waivers_applied"] == []
+
+    expired = compliance_summary(report, "cis-ubuntu22", waivers=[_waiver()], now=600.0)
+    assert expired["overall_score"] == 50
+    assert expired["waivers_applied"] == []
+
+    # All controls waived leaves no score instead of inflating to 100.
+    both = [
+        _waiver(),
+        _waiver(id="w3", control="1.4.1"),
+    ]
+    none_left = compliance_summary(report, "cis-ubuntu22", waivers=both, now=200.0)
+    assert none_left["overall_score"] is None
+    assert len(none_left["waivers_applied"]) == 2
+
+
+def test_compliance_evidence_and_trend_apply_waivers() -> None:
+    report = _report(("BOOT-5122", "pass"), ("SSH-7408", "fail"))
+    evidence = compliance_evidence(
+        report, "cis-ubuntu22", waivers=[_waiver()], now=200.0
+    )
+    by_control = {c["control"]: c for c in evidence["controls"]}
+    assert evidence["overall_score"] == 100
+    assert by_control["5.2"]["waived"] is True
+    assert by_control["5.2"]["waiver"]["approver"] == "security-lead"
+    assert evidence["waivers_applied"][0]["control"] == "5.2"
+
+    entries = [
+        {"report_id": "old", "created_at": 1.0, "report": report},
+        {"report_id": "new", "created_at": 2.0, "report": report},
+    ]
+    trend = compliance_trend(
+        entries, "cis-ubuntu22", limit=2, waivers=iter([_waiver()]), now=200.0
+    )
+    assert [p["overall_score"] for p in trend["points"]] == [100, 100]
+    assert trend["delta"] == {"overall": 0, "sections": {"1": 0, "5": None}}
 
 
 def test_compliance_unknown_evidence_excluded() -> None:

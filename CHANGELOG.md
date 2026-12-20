@@ -9,6 +9,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Scheduler maintenance windows: `AUDITLESS_MAINTENANCE_WINDOWS` accepts
+  semicolon-separated UTC windows (`sat,sun 02:00-05:00`, `mon-fri
+  23:00-00:30`, `daily 01:00-02:00`) and suppresses scheduled webhook
+  alerts while a window is active. Scans still run and persist their
+  reports, each suppression is recorded as an `alert.suppressed` audit
+  record, digest delivery retries after the window ends, and
+  `GET /api/scheduler/status` reports configured windows, the active
+  window and config errors (roadmap 57).
+- Fleet scan queue with priorities and cancellation:
+  `POST /api/fleet/scan` accepts `priority` (0–10, higher first) and
+  optional per-host `host_priorities`, queues work behind the bounded
+  worker pool, and `GET /api/fleet/queue` lists running then queued jobs
+  in priority order. `POST /api/scans/{id}/cancel` cancels queued jobs
+  immediately and discards the report of a running scan cooperatively
+  (terminal `canceled` status, `409` for finished jobs, `scan.cancel`
+  audit record, no persisted report), with `ApiClient.fleet_scan`,
+  `fleet_queue` and `cancel_scan` parity plus offline queue tests
+  (roadmap 49).
+- Compliance waivers (risk acceptance): `GET/POST
+  /api/compliance/v1/hosts/{id}/waivers` and `DELETE
+  /api/compliance/v1/waivers/{id}` (plus `ApiClient` methods and a dashboard
+  card) record a control, framework, reason, named approver and future expiry
+  in the SQLite store and audit trail. Active waivers keep the original
+  verdict visible but exclude waived controls from section/overall score
+  denominators, expire automatically, support one active waiver per control,
+  and are listed with active/expired/revoked status (roadmap 79).
+- Dashboard accessibility and mobile layout pass: skip-to-content link,
+  semantic header/main landmarks, labels or `aria-label` names on every
+  form control, live-region scan status, visible focus outlines,
+  keyboard-operable action links and heatmap tiles, and responsive
+  single-column/mobile styles (roadmap 38).
+- CLI watch mode: `auditless HOST USER PASS --watch SECONDS` rescans on an
+  interval with a live terminal dashboard (hardening index, delta vs the
+  previous cycle, check counts, top risks and next actions), reuses one
+  password prompt across cycles, retries failed cycles while keeping the
+  last successful baseline for deltas, and writes the latest JSON report
+  with `--output` (roadmap 118).
+- Compliance PDF attestation packs: `auditless compliance attestation
+  REPORT.json [--framework ...] [--format pdf|json] [--redact ...]`
+  records scope, method, pinned framework/tool versions, control verdicts,
+  extended reasons and SHA-256 hashes of the source report, framework
+  mapping and evidence, deterministically and offline (roadmap 78).
+- PDF report export: `--format pdf` writes a deterministic, printable PDF
+  with no new runtime dependency, and stored reports can be re-rendered as
+  PDF or HTML through `GET /api/reports/{id}/report`. All `--redact` kinds
+  apply before the PDF is generated (roadmap 104).
+- Custom Pylint checker (`auditless/pylint_check_authoring.py`) enforces
+  the check-authoring rules on every `check_*` function: literal
+  category, registry or literal test ID, and a non-empty remediation
+  hint on each result helper call (roadmap 147).
+- Compliance controls now link failed and warning checks to matching
+  remediation fixes: host compliance and evidence payloads include
+  per-control `remediations` metadata plus the source `report_id`, and
+  the dashboard control table opens the propose/approve fix flow for a
+  failed control (roadmap 80).
+- Remediation risk-badge taxonomy expanded with `reboot`,
+  `data-loss-risk` and `irreversible` (primary or secondary
+  `risk_badges`), plus per-badge approval policies: higher-risk badges
+  require typed confirmation, are refused by non-interactive Ansible,
+  Puppet and Chef exports, and are surfaced in the catalog APIs, CLI
+  metadata and dashboard proposal chips (roadmap 84).
+- Remediation metrics on the fleet dashboard and
+  `GET /api/remediation/metrics`: aggregates proposals, applies,
+  preflight failures, verification outcomes, per-fix success rate and
+  MTTR from the audit trail, with an ApiClient method and offline tests
+  (roadmap 102).
+- PCI-DSS v4.0 compliance overlay expanded to all twelve requirement
+  sections and 94 mapped test IDs, with a `coverage_statement` in the
+  controls API and dashboard coverage card naming the explicit manual
+  gaps (Requirements 3 and 12, and physical controls beyond removable
+  media) (roadmap 71).
+- Custom compliance framework authoring: `auditless compliance lint
+  FRAMEWORK.yaml` validates a YAML framework (sections, controls,
+  direct/partial test-ID mappings and explicit unmapped reasons) offline
+  against the canonical registry, with `docs/COMPLIANCE_AUTHORING.md`
+  and an example baseline (roadmap 72).
+- HIPAA Security Rule technical-safeguards overlay (`hipaa@2013`): maps
+  shipped checks to 45 CFR §164.312 access control, audit controls,
+  integrity, authentication and transmission security, with explicit
+  gaps for manual and administrative safeguards (roadmap 70).
+- `auditless checks list` filters by `--category`/`--severity`;
+  `checks list`, `fix list` and `summary` support JSON output,
+  `checks show TEST-ID` prints details; unknown IDs exit non-zero
+  (roadmap 162, 165-167, 169). `--redact hosts` hides hostnames as
+  `[REDACTED-HOST]` in reports/evidence (roadmap 168).
+- CI exit-policy flags for scans: `--fail-on-fail`, `--fail-on-warn`
+  and `--fail-on-unknown` make the CLI exit 1 on the selected finding
+  statuses without parsing JSON. A completed scan still exits 0 by
+  default; once any flag is used FAIL findings always count, and
+  `--fail-on-warn`/`--fail-on-unknown` add WARN/UNKNOWN respectively
+  (roadmap 161).
+- `auditless report verify REPORT.json` validates an archived report
+  offline before ingest or archival: it pins the schema version
+  (`scan_info.schema_version`, now emitted as `1.0`), checks every
+  required section, result status and open-port entry, prints all
+  problems, and exits 1 on invalid input (2 on unreadable/malformed
+  JSON). `-` reads the report from stdin (roadmap 160).
+- Per-control compliance evidence export
+  (`GET /api/compliance/v1/hosts/{id}/evidence`): every contributing
+  test ID, status and human-readable detail behind a control verdict,
+  with the same `ips`/`users` redaction kinds as the CLI `--redact`
+  flag for safe sharing (roadmap 73).
+- Live scan progress via Server-Sent Events
+  (`GET /api/scans/{id}/events`): the endpoint streams sanitized status
+  frames until the scan finishes, and the dashboard uses `EventSource`
+  with automatic fallback to the existing poll loop (roadmap 26).
+- Per-host compliance trend (`GET /api/compliance/v1/hosts/{id}/trend`,
+  legacy alias `/api/hosts/{id}/compliance/trend`): scores recent
+  completed reports oldest-first with overall and per-section deltas,
+  and the dashboard Compliance trend card renders the history and
+  section changes for the selected host (roadmap 74).
+- Per-host scan timeline drill-down: fleet trend points and the report
+  history list below the sparkline open the archived report, with
+  keyboard support (roadmap 30).
 - Bulk host import and export (`POST /api/hosts/import`,
   `GET /api/hosts/export`) for CSV, TSV, and JSON. Invalid rows are
   reported and skipped; passwords and private keys are not stored.
@@ -17,6 +131,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   webhooks, Microsoft Teams MessageCards, and PagerDuty Events API v2
   triggers with stable dedup keys. Generic URLs keep the raw JSON
   payload (roadmap 109). See `docs/NOTIFIERS.md`.
+- SOC 2 Trust Services Criteria CC7 overlay (`soc2-cc7`): maps shipped
+  checks to configuration-change detection (CC7.1), anomaly and
+  integrity monitoring (CC7.2), audit evidence (CC7.3) and
+  recovery/availability (CC7.5), with explicit unmapped reasons
+  (roadmap 68).
+- ISO/IEC 27001:2022 Annex A overlay (`iso27001@2022`): maps shipped
+  checks to access, authentication, records, capacity, malware,
+  vulnerability, configuration, logging, monitoring, cryptography and
+  application controls, while leaving organizational, people and
+  physical controls as explicit gaps (roadmap 69).
+
+### Changed
+
+- Refreshed `ROADMAP.md` after the 160–164 follow-up wave merged: those
+  five items are marked delivered, and a new small next-up wave
+  (165–169) covers check detail, fix catalog, JSON executive summaries,
+  hostname redaction and catalog filters. A roadmap test now keeps the
+  next-up wave scoped to loop-sized (S) items.
+- Refreshed `ROADMAP.md` against `main`: twelve delivered items are now
+  checked with verification notes, open work is marked in flight, and
+  five small follow-ups (160–164) were added. A roadmap test now keeps
+  the summary counts, item shape and in-flight annotations honest.
+
+### Fixed
+
+- The markdown baseline check now reports each new finding with its exact
+  `file:line RULE` (allowing for shifted baseline line numbers), and the
+  contributing guide documents wrapping Markdown to 80 columns with blank
+  lines around headings.
+- Profile loading rejects a non-mapping document, a string `skip_tests`
+  (previously turned into a character set) and a non-integer or
+  non-positive `timeout` / `command_timeout` with a readable
+  `ValueError`. Unknown test IDs and overlapping `only_tests` /
+  `skip_tests` warn, while invalid `fim_max_age_days` and
+  `tls_cert_warn_days` still fall back to their defaults. `--profile`
+  reports malformed YAML (`yaml.YAMLError`) and continues the scan
+  instead of printing a traceback (roadmap 171).
+- Port inputs are limited to 1–65535. `scan_ports` drops 0, negatives,
+  non-integers and values such as 70000 before `socket.getaddrinfo`
+  (which wraps 70000 to 4464). `parse_ports`, the `--port`, `--jump-port`
+  and `--serve-port` flags, host and scan API models, and
+  `Store.upsert_host` reject the same values (roadmap 172).
+- Database backup snapshots now use the full nanosecond fraction in their
+  filename, keeping lexicographic newest-first pruning deterministic on
+  filesystems with coarse mtime resolution.
+- Report redaction (`--redact ips`) now replaces an IPv6-mapped IPv4
+  literal such as `::ffff:192.0.2.128` as one `[REDACTED-IP]`
+  placeholder instead of leaving the `::ffff:` prefix visible.
+  Regression fixtures cover mapped addresses, CIDR suffix preservation
+  and MAC addresses, and the README records the remaining best-effort
+  limitations (roadmap 163).
 
 ## [4.0.0] - 2026-11-21
 

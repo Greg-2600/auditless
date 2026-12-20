@@ -849,8 +849,12 @@ def _kubelet_settings(
                         if qps is not None:
                             event_qps = qps
 
+        # Commented examples in units/YAML are documentation, not effective flags.
+        active = "\n".join(
+            line for line in body.splitlines() if not line.lstrip().startswith("#")
+        )
         for field, pattern in _KUBELET_FLAGS:
-            for match in pattern.finditer(body):
+            for match in pattern.finditer(active):
                 if field == "anonymous":
                     anonymous = match.group(1).lower() == "true"
                 elif field == "read_only_port":

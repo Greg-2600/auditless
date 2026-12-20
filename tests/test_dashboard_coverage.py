@@ -306,6 +306,19 @@ def test_render_report_dict_json_round_trip():
     assert content_type == "application/json"
 
 
+def test_render_report_dict_html_and_pdf():
+    """Stored reports can be re-rendered as self-contained HTML or PDF."""
+    html, html_type = dashboard.render_report_dict(_report(), "html")
+    assert isinstance(html, str)
+    assert html.startswith("<!doctype html>")
+    assert html_type.startswith("text/html")
+
+    pdf, pdf_type = dashboard.render_report_dict(_report(), "pdf")
+    assert isinstance(pdf, bytes)
+    assert pdf.startswith(b"%PDF-1.4")
+    assert pdf_type == "application/pdf"
+
+
 def test_scan_and_host_error_paths(asgi_client):
     assert asgi_client.get("/api/scans/missing/report").status_code == 404
     invalid_auth = {"name": "n", "hostname": "h", "username": "u", "auth": "bad"}
@@ -423,6 +436,12 @@ def test_stored_report_render_and_format_error(asgi_client):
     store = dashboard.get_store()
     store.save_report("renderable", "h", "u", "done", _report(), None, None, 1.0, 2.0)
     assert asgi_client.get("/api/reports/renderable/report").status_code == 200
+    html = asgi_client.get("/api/reports/renderable/report", params={"format": "html"})
+    assert html.status_code == 200
+    assert html.text.startswith("<!doctype html>")
+    pdf = asgi_client.get("/api/reports/renderable/report", params={"format": "pdf"})
+    assert pdf.status_code == 200
+    assert pdf.content.startswith(b"%PDF-1.4")
     bad_format = asgi_client.get(
         "/api/reports/renderable/report", params={"format": "bogus"}
     )

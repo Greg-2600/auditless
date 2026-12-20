@@ -180,6 +180,16 @@ class ApiClient:
         result: dict[str, Any] = self._request("GET", f"/api/scans/{job_id}")
         return result
 
+    def scan_events(self, job_id: str) -> str:
+        """Live scan progress as Server-Sent Events (GET /api/scans/{id}/events).
+
+        Reads the stream to completion, so this is best for finished or
+        short scans. Browser callers should use ``EventSource`` for
+        incremental frames; the response is always ``text/event-stream``.
+        """
+        result: str = self._request("GET", f"/api/scans/{job_id}/events")
+        return result
+
     def delete_scan(self, job_id: str) -> dict[str, Any]:
         """Forget a job record."""
         result: dict[str, Any] = self._request("DELETE", f"/api/scans/{job_id}")
@@ -364,7 +374,7 @@ class ApiClient:
         report_id: str,
         format: str = "json",  # pylint: disable=redefined-builtin
     ) -> Any:
-        """Persisted report re-rendered as json, md or text (GET .../report)."""
+        """Persisted report re-rendered as json, md, text, html or pdf."""
         return self._request(
             "GET",
             f"/api/reports/{report_id}/report",
@@ -434,6 +444,17 @@ class ApiClient:
         )
         return result
 
+    def host_remediation_history(
+        self, host_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Per-host remediation history (GET .../remediation-history)."""
+        result: list[dict[str, Any]] = self._request(
+            "GET",
+            f"/api/hosts/{host_id}/remediation-history",
+            params={"limit": str(limit)},
+        )
+        return result
+
     def search(self, query: str, limit: int = 20) -> dict[str, Any]:
         """Search hosts, reports and check IDs (GET /api/search)."""
         result: dict[str, Any] = self._request(
@@ -466,14 +487,36 @@ class ApiClient:
         host_ids: list[str] | None = None,
         password: str = "",
         max_concurrent: int = 4,
+        priority: int = 0,
+        host_priorities: dict[str, int] | None = None,
     ) -> dict[str, Any]:
-        """Scan many hosts in parallel (POST /api/fleet/scan)."""
-        payload: dict[str, Any] = {"max_concurrent": max_concurrent}
+        """Scan many hosts in parallel (POST /api/fleet/scan).
+
+        Jobs queue when ``max_concurrent`` slots are busy; higher ``priority``
+        (or per-host ``host_priorities``) runs first. Cancel queued/running
+        jobs with :meth:`cancel_scan`.
+        """
+        payload: dict[str, Any] = {
+            "max_concurrent": max_concurrent,
+            "priority": priority,
+        }
         if host_ids is not None:
             payload["host_ids"] = host_ids
         if password:
             payload["password"] = password
+        if host_priorities is not None:
+            payload["host_priorities"] = host_priorities
         result: dict[str, Any] = self._request("POST", "/api/fleet/scan", payload)
+        return result
+
+    def fleet_queue(self) -> list[dict[str, Any]]:
+        """Active running/queued scans ordered by priority (GET /api/fleet/queue)."""
+        result: list[dict[str, Any]] = self._request("GET", "/api/fleet/queue")
+        return result
+
+    def cancel_scan(self, job_id: str) -> dict[str, Any]:
+        """Cancel a queued or running scan (POST /api/scans/{id}/cancel)."""
+        result: dict[str, Any] = self._request("POST", f"/api/scans/{job_id}/cancel")
         return result
 
     def backup(self) -> dict[str, Any]:
@@ -534,10 +577,34 @@ class ApiClient:
         result: list[dict[str, Any]] = self._request("GET", "/api/remediations")
         return result
 
+    def remediation_metrics(self) -> dict[str, Any]:
+        """Remediation MTTR and success rate (GET /api/remediation/metrics)."""
+        result: dict[str, Any] = self._request("GET", "/api/remediation/metrics")
+        return result
+
     def propose_remediations(self, report_id: str) -> list[dict[str, Any]]:
         """Dry-run fix proposals for a report (POST .../remediations)."""
         result: list[dict[str, Any]] = self._request(
             "POST", f"/api/reports/{report_id}/remediations"
+        )
+        return result
+
+    def preview_remediation(
+        self,
+        proposal_id: str,
+        host_id: str,
+        password: str = "",
+    ) -> dict[str, Any]:
+        """Read-only unified diff preview (POST .../preview).
+
+        Fetches the target files over SSH and returns the unified diff the
+        fix would produce; no fix command or preflight runs.
+        """
+        payload: dict[str, Any] = {"host_id": host_id}
+        if password:
+            payload["password"] = password
+        result: dict[str, Any] = self._request(
+            "POST", f"/api/remediations/{proposal_id}/preview", payload
         )
         return result
 
@@ -601,10 +668,102 @@ class ApiClient:
         )
         return result
 
+    def compliance_v1_host_evidence(
+        self,
+        host_id: str,
+        framework: str = "auto",
+        redact: str = "",
+    ) -> dict[str, Any]:
+        """Per-control evidence (GET /api/compliance/v1/hosts/{id}/evidence)."""
+        params = {"framework": framework}
+        if redact:
+            params["redact"] = redact
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}/evidence",
+            params=params,
+        )
+        return result
+
+    def compliance_v1_host_trend(
+        self, host_id: str, framework: str = "auto", limit: int = 20
+    ) -> dict[str, Any]:
+        """Compliance score trend (GET /api/compliance/v1/hosts/{id}/trend)."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}/trend",
+            params={"framework": framework, "limit": str(limit)},
+        )
+        return result
+
+    def host_compliance_trend(
+        self, host_id: str, framework: str = "auto", limit: int = 20
+    ) -> dict[str, Any]:
+        """Legacy compliance trend (GET /api/hosts/{id}/compliance/trend)."""
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/hosts/{host_id}/compliance/trend",
+            params={"framework": framework, "limit": str(limit)},
+        )
+        return result
+
+    def list_compliance_waivers(
+        self,
+        host_id: str,
+        framework: str = "",
+        active_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Compliance waivers for a host (GET .../compliance/v1/hosts/{id}/waivers)."""
+        params: dict[str, str] = {}
+        if framework:
+            params["framework"] = framework
+        if active_only:
+            params["active_only"] = "true"
+        result: dict[str, Any] = self._request(
+            "GET",
+            f"/api/compliance/v1/hosts/{host_id}/waivers",
+            params=params or None,
+        )
+        waivers: list[dict[str, Any]] = result["waivers"]
+        return waivers
+
+    def create_compliance_waiver(
+        self,
+        host_id: str,
+        framework: str,
+        control: str,
+        reason: str,
+        approver: str,
+        expires_at: float,
+    ) -> dict[str, Any]:
+        """Risk-accept one control until expiry (POST .../waivers)."""
+        payload: dict[str, Any] = {
+            "framework": framework,
+            "control": control,
+            "reason": reason,
+            "approver": approver,
+            "expires_at": expires_at,
+        }
+        result: dict[str, Any] = self._request(
+            "POST",
+            f"/api/compliance/v1/hosts/{host_id}/waivers",
+            payload,
+        )
+        waiver: dict[str, Any] = result["waiver"]
+        return waiver
+
+    def revoke_compliance_waiver(self, waiver_id: str) -> dict[str, Any]:
+        """Revoke a compliance waiver (DELETE /api/compliance/v1/waivers/{id})."""
+        result: dict[str, Any] = self._request(
+            "DELETE", f"/api/compliance/v1/waivers/{waiver_id}"
+        )
+        waiver: dict[str, Any] = result["waiver"]
+        return waiver
+
     def wait_for(
         self, job_id: str, deadline: float = 30.0, interval: float = 0.3
     ) -> dict[str, Any]:
-        """Poll until a job reaches done/error.
+        """Poll until a job reaches done/error/canceled.
 
         Raises:
             TimeoutError: If the deadline passes first.
@@ -612,7 +771,7 @@ class ApiClient:
         end = time.time() + deadline
         while time.time() < end:
             job = self.get_scan(job_id)
-            if job["status"] in ("done", "error"):
+            if job["status"] in ("done", "error", "canceled"):
                 return job
             time.sleep(interval)
         raise TimeoutError(f"scan {job_id} did not finish within {deadline}s")

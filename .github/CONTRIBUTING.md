@@ -4,7 +4,7 @@ Thank you for your interest in contributing! We welcome contributions of all kin
 
 ## Code of Conduct
 
-Please read and follow our [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) to ensure a respectful and inclusive environment for all contributors.
+Please read and follow our [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) to ensure a respectful and inclusive environment for all contributors.
 
 ## Getting Started
 
@@ -165,6 +165,15 @@ See [Adding Security Checks](#adding-security-checks) in README.md for detailed 
 - Update CHANGELOG.md with your contribution
 - Use clear, concise language
 
+Markdown changes are checked by the `Markdown (markdownlint baseline)`
+CI job against `.markdownlint-baseline.json`. Keep new prose, list items
+and CHANGELOG entries wrapped to 80 characters or less, keep table rows
+short enough to fit in 80 columns, and leave blank lines around
+headings, lists and fenced code blocks. Run
+`python scripts/check_markdown_baseline.py` before pushing; each new
+finding is reported as `file:line error RULE`, so fix that line rather
+than refreshing the baseline.
+
 ### Release Hygiene
 
 - `*.egg-info/` is gitignored build output — never commit it. If yours
@@ -300,3 +309,25 @@ All contributors will be:
 ---
 
 **Thank you for making Auditless better!** 🚀
+
+## Labels and triage
+
+Every new issue starts with `triage`. Maintainers then apply one or more
+of these labels from [`.github/labels.yml`](labels.yml):
+
+- `bug` — confirmed defect with a reproduction.
+- `enhancement` — new feature or improvement.
+- `documentation` — docs-only work.
+- `good first issue` — small, well-scoped, newcomer-friendly work.
+- `help wanted` — maintainers would welcome a contributor.
+- `roadmap` — implements a numbered `ROADMAP.md` item.
+- `security` — sensitive work; do not include exploit details publicly.
+
+The label file is the source of truth. Apply it with
+`python scripts/sync_labels.py --apply` (dry-run by default).
+
+Looking for a first contribution? Filter issues by the
+[`good first issue` label](https://github.com/Greg-2600/auditless/labels/good%20first%20issue)
+and comment that you would like to take it. Open a draft pull request
+early so a maintainer can confirm the scope before you invest a lot of
+time.

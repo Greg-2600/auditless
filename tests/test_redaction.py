@@ -7,22 +7,31 @@ import json
 import pytest
 
 from auditless.checks import CheckResult, DetailedSecurityInfo, SystemInfo
+from auditless.ci_outputs import render_junit, render_sarif
 from auditless.cli import build_parser, main
+from auditless.html_report import render_html_report
 from auditless.redaction import (
+    HOST_PLACEHOLDER,
     IP_PLACEHOLDER,
     USER_PLACEHOLDER,
     parse_redact_kinds,
     redact_report,
 )
-from auditless.report import render_report_json, render_report_text
+from auditless.report import (
+    build_report_json,
+    render_report,
+    render_report_json,
+    render_report_text,
+)
 from auditless.scanner import PortStatus
 
 
 def test_parse_redact_kinds() -> None:
     assert parse_redact_kinds(None) == set()
     assert parse_redact_kinds("") == set()
+    assert parse_redact_kinds("hosts") == {"hosts"}
     assert parse_redact_kinds("ips") == {"ips"}
-    assert parse_redact_kinds("ips, users") == {"ips", "users"}
+    assert parse_redact_kinds("hosts, ips, users") == {"hosts", "ips", "users"}
     assert parse_redact_kinds("USERS,IPS") == {"users", "ips"}
 
 
@@ -45,6 +54,40 @@ def test_redact_ips_only_keeps_non_ip_lookalikes() -> None:
         "2026-11-30T01:23:45+00:00",
         "999.999.999.999",
     ):
+        assert unchanged in out
+
+
+def test_redact_ips_mapped_ipv4_is_one_placeholder() -> None:
+    """IPv6-mapped IPv4 literals leave no partial ``::ffff:`` prefix behind."""
+    text = (
+        "short ::ffff:192.0.2.128 "
+        "expanded 0:0:0:0:0:ffff:198.51.100.7 "
+        "link-local fe80::192.0.2.9"
+    )
+    out = redact_report(text, ["ips"])
+    assert out == (
+        "short [REDACTED-IP] expanded [REDACTED-IP] link-local [REDACTED-IP]"
+    )
+    for literal in (
+        "::ffff:",
+        "192.0.2.128",
+        "198.51.100.7",
+        "fe80::192.0.2.9",
+    ):
+        assert literal not in out
+
+
+def test_redact_ips_keeps_cidr_suffixes_and_mac_addresses() -> None:
+    """CIDR prefix lengths and MACs are documentation, not identifiers."""
+    text = (
+        "v4 192.0.2.0/24 v6 2001:db8::1/64 "
+        "mapped ::ffff:198.51.100.0/120 mac de:ad:be:ef:00:01"
+    )
+    out = redact_report(text, ["ips"])
+    assert out.count(IP_PLACEHOLDER) == 3
+    for literal in ("192.0.2.0", "2001:db8::1", "198.51.100.0"):
+        assert literal not in out
+    for unchanged in ("/24", "/64", "/120", "de:ad:be:ef:00:01"):
         assert unchanged in out
 
 
@@ -73,6 +116,79 @@ def test_redact_report_unknown_kind_and_noop() -> None:
     assert redact_report(text, []) == text
     with pytest.raises(ValueError, match="unknown redaction kind"):
         redact_report(text, ["passwords"])
+
+
+def test_redact_hosts_detects_report_fields_and_embedded_mentions() -> None:
+    system = SystemInfo("prod-web-01.example.com", "TestOS 1.0", "1.0", "1 day", "greg")
+    checks = [
+        CheckResult(
+            "C",
+            "Item",
+            "warn",
+            "Config drift on prod-web-01.example.com from 10.0.0.2",
+            "Review sshd",
+            test_id="T-1",
+        )
+    ]
+    rendered_text = render_report_text(system, checks, [], _detailed())
+    out = redact_report(rendered_text, ["hosts"])
+    assert "prod-web-01.example.com" not in out.lower()
+    assert HOST_PLACEHOLDER in out
+    # Hostname-only redaction leaves IPs and usernames untouched.
+    assert "10.0.0.2" in out
+    assert "greg" in out
+
+    document = json.loads(
+        redact_report(render_report_json(system, checks, [], _detailed()), ["hosts"])
+    )
+    assert document["system"]["hostname"] == HOST_PLACEHOLDER
+    assert "prod-web-01.example.com" not in document["checks"][0]["details"]
+    assert HOST_PLACEHOLDER in document["checks"][0]["details"]
+
+
+def test_redact_hosts_covers_markdown_html_sarif_and_junit() -> None:
+    system = SystemInfo("prod-web-01.example.com", "TestOS 1.0", "1.0", "1 day", "greg")
+    checks = [
+        CheckResult(
+            "C",
+            "Item",
+            "fail",
+            "Drift on prod-web-01.example.com",
+            "Review sshd",
+            test_id="T-1",
+        )
+    ]
+    payload = build_report_json(system, checks, [], _detailed())
+    rendered = [
+        render_report(system, checks, [], _detailed()),
+        render_html_report(payload),
+        render_sarif(payload),
+        render_junit(payload),
+    ]
+    for output in rendered:
+        redacted = redact_report(
+            output, ["hosts"], hostnames=["PROD-WEB-01.EXAMPLE.COM"]
+        )
+        assert "prod-web-01.example.com" not in redacted.lower()
+        assert HOST_PLACEHOLDER in redacted
+
+
+def test_redact_hosts_respects_token_boundaries_and_explicit_names() -> None:
+    text = (
+        "connect to db-01.internal:22 or DB-01.INTERNAL "
+        "not mydb-01.internal or db-01.internalx"
+    )
+    out = redact_report(text, ["hosts"], hostnames=["db-01.internal", "DB-01.INTERNAL"])
+    assert out.count(HOST_PLACEHOLDER) == 2
+    assert "mydb-01.internal" in out
+    assert "db-01.internalx" in out
+
+
+def test_redact_hosts_skips_placeholder_values_when_extracting() -> None:
+    text = "Hostname: unknown host\nprose about unknown host"
+    assert redact_report(text, ["hosts"]) == (
+        f"Hostname: {HOST_PLACEHOLDER}\nprose about unknown host"
+    )
 
 
 def _system() -> SystemInfo:
@@ -214,6 +330,17 @@ def test_main_applies_redact_flag(monkeypatch: pytest.MonkeyPatch, capsys) -> No
     out = capsys.readouterr().out
     assert IP_PLACEHOLDER in out and USER_PLACEHOLDER in out
     assert "192.168.1.100" not in out and "greg" not in out
+
+
+def test_main_applies_hosts_redact_flag(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    _stub_scan(monkeypatch)
+    assert main(["h", "u", "pw", "--redact", "hosts"]) == 0
+    out = capsys.readouterr().out
+    assert HOST_PLACEHOLDER in out
+    assert "192.168.1.100" not in out
+    assert "10.0.0.2" in out and "greg" in out
 
 
 def test_main_default_output_is_unchanged(

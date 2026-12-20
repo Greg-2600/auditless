@@ -12,6 +12,8 @@ import pytest
 
 from auditless.checks import disable_command_cache, reset_command_cache
 from auditless.checks_audit import (
+    _log_retention_gaps,
+    _probe_sections,
     check_audit_rules_configured,
     check_auditd_service,
     check_authentication_logging,
@@ -553,6 +555,14 @@ class TestCheckLogRetentionPolicy:
         assert result.status == "warn"
         assert "days old" in result.details
 
+    def test_inactive_timer_with_clean_policy_passes_without_timer_evidence(self):
+        """Cron-driven rotation is valid even when the systemd timer is inactive."""
+        probe = self._CLEAN_PROBE.replace("===TIMER\nactive\n", "===TIMER\ninactive\n")
+        result = check_log_retention_policy(self._with_probe(probe))
+        assert result.status == "pass"
+        assert "retention directives present" in result.details
+        assert "logrotate.timer active" not in result.details
+
     def test_unavailable_probe_is_unknown_not_pass(self):
         """A failed stage-2 probe must never masquerade as a pass."""
         result = check_log_retention_policy(self._with_probe(""))
@@ -581,6 +591,36 @@ class TestCheckLogRetentionPolicy:
 
         assert result.status == "warn"
         assert "no audit/syslog configs" in result.details.lower()
+
+
+class TestLogRetentionProbeHelpers:
+    """Edge cases for the marker-delimited retention probe parsers."""
+
+    def test_probe_sections_ignores_lines_before_first_marker(self):
+        """Shell noise before the first ``===`` marker is not a section."""
+        sections = _probe_sections(
+            "preamble\n-- not a marker\n===STATUS\n"
+            "1700000000 /var/lib/logrotate/status\n"
+        )
+        assert sections == {"STATUS": ["1700000000 /var/lib/logrotate/status"]}
+
+    @pytest.mark.parametrize(
+        "status_line",
+        [
+            "not-a-timestamp /var/lib/logrotate/status",
+            "1700000000",
+            "1700000000 /var/lib/logrotate/status",
+        ],
+    )
+    def test_non_stale_or_unparseable_status_adds_no_gap(
+        self, status_line, monkeypatch
+    ):
+        """Malformed and fresh status lines must not produce staleness warnings."""
+        monkeypatch.setattr("auditless.checks_audit.time.time", lambda: 1700000000)
+        gaps = _log_retention_gaps(
+            {"DIRECTIVES": ["rotate 4"], "STATUS": [status_line]}
+        )
+        assert gaps == []
 
 
 class TestCheckJournaldPersistence:
@@ -653,6 +693,13 @@ class TestCheckJournaldPersistence:
         assert "SystemKeepFree=15%" in result.details
         assert "journal upload active" in result.details
         assert "24.0M" in result.details
+
+    def test_empty_usage_omits_usage_suffix(self):
+        """An unavailable journalctl usage line does not add an empty suffix."""
+        result = check_journald_persistence(self._with_probe(self._probe(usage="")))
+        assert result.status == "pass"
+        assert "take up" not in result.details
+        assert result.details.endswith("journal upload active")
 
     def test_volatile_storage_warns(self):
         ssh = self._with_probe(self._probe(config="Storage=volatile\nSystemMaxUse=1G"))

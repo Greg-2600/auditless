@@ -59,3 +59,22 @@ When `AUDITLESS_WEBHOOK_SECRET` is set, the HMAC signature still covers the
 exact provider-specific body that is sent. Slack, Teams and PagerDuty ignore
 the extra `X-Auditless-Signature` header; generic receivers can verify it as
 described in [WEBHOOK_VERIFICATION.md](WEBHOOK_VERIFICATION.md).
+
+## Maintenance windows
+
+Scheduled alerts can be quieted during planned work without skipping the
+scan or its persisted report. Configure recurring UTC windows in
+`AUDITLESS_MAINTENANCE_WINDOWS` as semicolon-separated `DAYS HH:MM-HH:MM`
+entries:
+
+```bash
+AUDITLESS_MAINTENANCE_WINDOWS="sat,sun 02:00-05:00;mon-fri 23:00-00:30"
+```
+
+`DAYS` accepts `daily`/`*`, day names, ranges and comma lists; overnight
+windows include the next day's early minutes. While a window is active,
+webhook delivery is suppressed and recorded as an `alert.suppressed`
+audit event, and digest delivery is retried after the window ends.
+`GET /api/scheduler/status` shows configured windows, the active window
+and any configuration error. Invalid configuration is ignored so alerts
+fail open rather than silently disappearing.

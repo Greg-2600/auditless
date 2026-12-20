@@ -1,0 +1,19 @@
+id: acme-linux-baseline
+title: ACME Linux Baseline
+version: v1.0.0
+description: Minimal custom baseline used in the authoring guide.
+sections:
+  "1": Access control
+  "3": Network security
+controls:
+  "1.1":
+    title: SSH server hardened
+    checks:
+      SSH-7408: direct
+      AUTH-9262: partial
+  "3.4":
+    title: Host firewall enabled
+    checks:
+      FIRE-4512: direct
+unmapped:
+  STOR-6310: Capacity monitoring is covered by a separate storage runbook.

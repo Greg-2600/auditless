@@ -309,9 +309,15 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   machine-readable schema at `/openapi.json`)
 - `POST /api/scans` starts a scan (same CLI pipeline — same checks,
   same reports); poll `GET /api/scans/{id}`; `GET .../report?format=md`
-  re-renders finished reports; `GET /api/profiles` lists scan profiles
+  re-renders finished reports (also `html`, `pdf`, `json` and `text`);
+  `GET /api/profiles` lists scan profiles
+- `GET /api/scans/{id}/events` streams live progress as Server-Sent
+  Events (`status` frames until a final `done`/`error`), so the UI can
+  update without polling; browser `EventSource` clients pass the bearer
+  token as `?token=...` because the API cannot set request headers
 - `GET /api/scheduler/status` reports scheduler queue health: next runs,
-  lag, recent failures, and whether the scheduler worker is busy
+  lag, recent failures, whether the scheduler worker is busy, and the
+  configured maintenance windows plus any currently active one
 - `GET /api/search?q=...` searches saved hosts, stored reports, check IDs
   and CVE strings; the UI exposes the same search with `Ctrl+K`/`Cmd+K`
   and returns only safe metadata (matched test IDs, never raw evidence)
@@ -322,6 +328,10 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
 - `docs/OBSERVABILITY.md` includes a ready-to-import Grafana dashboard
   (`examples/grafana/auditless-dashboard.json`) plus ELK/ECS and Splunk
   field mappings for audit records and scan reports
+- The dashboard is keyboard- and screen-reader-friendly (skip link,
+  header/main landmarks, labelled form controls, focus-visible outlines
+  and keyboard-operable heatmap tiles and action links) and adapts to
+  narrow screens with a single-column mobile layout
 - The SSH password is write-only: in server memory for the run only —
   never stored, logged, or returned by the API. The dashboard binds to
   localhost; do not expose it to untrusted networks without authentication
@@ -451,7 +461,7 @@ exposing it.
 
 Every check carries its Lynis-style test ID at runtime (`CHECK_TEST_IDS`
 registry in `auditless/test_ids.py` — attached by decorator, no manual
-patching), and each ID maps to controls across eight frameworks
+patching), and each ID maps to controls across eleven frameworks
 (`auditless/compliance.py`, best effort with direct/partial levels;
 out-of-scope checks are explicitly listed, never silent):
 
@@ -460,13 +470,69 @@ out-of-scope checks are explicitly listed, never silent):
 - CIS Debian Linux 12 / 13 Benchmarks v1.0.0
 - CIS Red Hat Enterprise Linux 9 Benchmark v3.0.0
 - CIS Rocky Linux 9 / AlmaLinux OS 9 Benchmarks v3.0.1
-- PCI-DSS v4.0 (focused overlay: firewall, auth, logging, integrity)
+- PCI-DSS v4.0, SOC 2 CC7 2017, ISO/IEC 27001:2022 Annex A and HIPAA
+  Security Rule technical safeguards (overlays: firewall, auth,
+  logging, integrity, anomaly detection, availability, configuration and
+  vulnerability management)
+
+The ISO/IEC 27001:2022 overlay maps only controls with automated
+technical evidence (mostly Annex A.8, plus access, authentication and
+records in A.5); organizational, people and physical controls stay
+explicit gaps for a human audit.
+
+The PCI-DSS v4.0 overlay maps every shipped check to technical
+requirements 1, 2, 4, 5, 6, 7, 8, 9, 10 and 11 or an explicit residual
+gap, and exposes a `coverage_statement` through the controls catalog
+(shown on the dashboard Compliance coverage card). Requirement 3
+(stored account data protection) and requirement 12 (policies,
+awareness and third-party governance) remain manual organizational
+controls, and requirement 9 covers removable media only.
+
+The HIPAA overlay (`hipaa@2013`) maps checks to the 45 CFR §164.312
+technical safeguards: access control, audit controls, integrity,
+person/entity authentication and transmission security, at direct or
+partial levels. Controls outside 164.312 (emergency access, at-rest
+encryption, authenticating ePHI and administrative contingency-plan
+safeguards) stay explicit gaps for a human audit.
 
 Rocky Linux 9 and AlmaLinux OS 9 reuse the RHEL 9 control numbering,
 so their scores match the RHEL map while the catalog pins each
 benchmark's own title and version. Ubuntu 24.04 reuses the 22.04 check
 coverage at section level because the v1.0.0 benchmark renumbers many
 controls; the titles record its nftables, timesyncd and journald deltas.
+
+Custom frameworks are authored as YAML (sections, controls, test-ID
+mappings and explicit unmapped reasons). Validate a file offline before
+sharing or contributing it:
+
+```bash
+auditless compliance lint examples/compliance/custom-baseline.yaml
+```
+
+See [docs/COMPLIANCE_AUTHORING.md](docs/COMPLIANCE_AUTHORING.md) for the
+schema and review checklist.
+
+#### Compliance PDF attestation pack
+
+Build an auditor-ready attestation from an archived JSON report offline
+(no SSH, store or API calls):
+
+```bash
+auditless compliance attestation current.json \
+  --framework cis-ubuntu22@v2.0.0 --output attestation.pdf
+
+# Machine-readable form for GRC or ticketing pipelines
+auditless compliance attestation current.json --framework hipaa --format json
+```
+
+The PDF records the scope (host, OS, kernel and evidence metadata), the
+scoring method and limitations, the pinned framework and tool versions,
+per-control verdicts with contributing test IDs, extended unmapped checks
+with reasons, and SHA-256 hashes of the source report, framework mapping
+and control evidence. It is deterministic (no wall-clock timestamp),
+paginates long inventories, accepts `-` for stdin, and supports
+`--redact hosts,ips,users` (redaction hides identities while keeping the
+source report hash).
 
 Auto-detection reads the report's OS string: Debian 13 (`trixie` or
 13), then Debian 12, Rocky Linux 9, AlmaLinux OS 9, the RHEL family
@@ -501,14 +567,63 @@ unversioned routes remain as aliases for backward compatibility.
 
 The dashboard's **Compliance coverage** card lists the mapped test-ID
 count and the reason every extended (non-CIS) check is unmapped for the
-selected framework, so coverage gaps stay visible instead of silent.
+selected framework, so coverage gaps stay visible instead of silent. The
+**Compliance trend** card selects a saved host and scores its recent
+completed reports, showing the overall score over time plus per-section
+deltas between the oldest and newest report in the window (unknown scores
+stay blank instead of inventing a change).
 
+- `GET /api/compliance/v1/hosts/{id}/trend?framework=auto&limit=20`
+  returns oldest-first score points (`report_id`, `created_at`,
+  `overall_score`, per-section scores), an `overall` and per-section
+  `delta`, and section titles for rendering. The unversioned alias is
+  `GET /api/hosts/{id}/compliance/trend`.
+- `GET /api/compliance/v1/hosts/{id}/evidence?framework=auto&redact=ips,users`
+  exports the evidence behind each control verdict: every contributing test
+  ID, its status, and the human-readable detail that proved it. `redact`
+  accepts the same kinds as the CLI `--redact` flag, so shared evidence can
+  omit IP addresses and usernames.
 - `GET /api/hosts/{id}/compliance?framework=auto` scores the host's
   latest report (auto-detects the distro from the report, `auto` is the
   default; pass an explicit id to override): per-control verdicts
   (worst contributing check wins), per-section scores, a 0–100 overall
   score, coverage (mapped vs total), and the non-CIS "extended" checks.
   The UI renders it with a framework picker.
+- Failed and warning controls carry a `remediations` list with each
+  matching fix's id, title, risk badges and approval requirement (using
+  the same test-ID/item matching as proposals). The host compliance
+  payload includes its `report_id`, and the dashboard's control table
+  links each failing control straight into that report's propose/approve
+  fix flow; the per-control evidence export includes the same links.
+
+#### Compliance waivers (risk acceptance)
+
+A waiver risk-accepts one control on one host for a bounded time with a
+named approver. Create/list/revoke through the stable v1 namespace:
+
+```bash
+# Risk-accept control 5.2 until an epoch timestamp (must be in the future)
+curl -X POST http://127.0.0.1:8080/api/compliance/v1/hosts/<host_id>/waivers \
+  -H 'Content-Type: application/json' \
+  -d '{"framework":"cis-ubuntu22","control":"5.2","reason":"Compensating control","approver":"security-lead","expires_at":1798761600}'
+
+# All waivers (or active_only=true) for a host, optionally by framework
+curl "http://127.0.0.1:8080/api/compliance/v1/hosts/<host_id>/waivers?framework=cis-ubuntu22&active_only=true"
+
+# Revoke immediately
+curl -X DELETE http://127.0.0.1:8080/api/compliance/v1/waivers/<waiver_id>
+```
+
+The same operations are available as `ApiClient.list_compliance_waivers`,
+`create_compliance_waiver` and `revoke_compliance_waiver`, and on the
+dashboard's **Compliance waivers** card. Active, unexpired waivers leave the
+control's original verdict visible (`waived: true`, with approver and expiry)
+but exclude it from section and overall score denominators, so the score is
+not silently inflated; `waivers_applied` lists what was excluded. Expired or
+revoked waivers stop applying automatically, and creation/revocation write
+audit-trail records containing the waiver id, control, framework, approver
+and expiry. Frameworks must be explicit (`auto` is rejected) and a host may
+hold only one active waiver per framework control.
 
 ### Guided remediation (propose → approve → verify)
 
@@ -527,10 +642,42 @@ curl -X POST http://127.0.0.1:8080/api/remediations/<proposal>/apply \
 # -> per-command results + verification_job_id; poll it, then diff.
 ```
 
-The UI "fix" link on any saved report shows proposals with risk badges
-(`safe` = file writes; `service` = touches sshd + reload) and an
-Approve & apply button with live results. Operators add fixes by
-appending a `Remediation` entry (see `docs/REMEDIATION_AUTHORING.md`).
+The UI "fix" link on any saved report shows proposals with risk badges,
+a Preview diff button (read-only file fetch over SSH showing the unified
+diff the fix would make) and an Approve & apply button with live results.
+The preview route is `POST /api/remediations/{proposal_id}/preview`
+(`ApiClient.preview_remediation`); it never runs preflight or fix commands.
+The badge taxonomy is
+`safe` (file writes), `service` (reloads a service), `reboot`,
+`data-loss-risk` and `irreversible`; an entry may carry secondary
+`risk_badges`. Per-badge approval policy keeps `safe`/`service` on
+operator approval, while `reboot`, `data-loss-risk` and `irreversible`
+escalate to typed confirmation and are refused by non-interactive
+Ansible/Puppet/Chef exports (the shell export prompts instead). Before
+any fix command runs,
+read-only preflight probes check free disk space (50 MB minimum) and,
+for service fixes, that `sshd` exists and its current config passes
+`sshd -t`; a failed probe returns `409` and leaves the host untouched.
+Every shipped fix script is also executed twice against a sandboxed
+temporary root in the offline suite, so re-applying it is proven to be a
+no-op per remediation. Operators add fixes by appending a `Remediation`
+entry (see `docs/REMEDIATION_AUTHORING.md`).
+
+The dashboard **Remediation metrics** card and
+`GET /api/remediation/metrics` aggregate the latest 1000 audit records:
+proposals, approvals, applies, preflight failures, verification scans
+completed or failed, pending verifications, per-fix success rate
+(successful verification scans / terminal verification scans), and MTTR
+(mean seconds from `remediation.apply` to a successful verification
+scan). Metrics are grouped by remediation id with their mapped test IDs
+and all catalog fixes are listed even at zero activity.
+
+Per-host outcomes are available from the **Remediation history** card or
+`GET /api/hosts/{host}/remediation-history`: each proposal reports what
+ran, who proposed/approved/applied it, when, whether preflight failed or
+verification is pending/verified/failed, and the hardening index before
+and after (with delta). History is reconstructed from the audit trail and
+survives restarts; actors are the authenticated API token names.
 
 - Data lives in `$AUDITLESS_DATA_DIR` (`./data` locally, `/app/data` in
   the container).
@@ -540,16 +687,26 @@ shell script and carry it to the target. Nothing runs at export time;
 review the sections, then run as root:
 
 ```bash
-# All catalog fixes to stdout, or one/more by id
-auditless fix export --format sh
+# Discover fixes, then export all (or selected) scripts
+auditless fix list --format json
 auditless fix export --id ssh-password-auth --id usb-storage --output fixes.sh
-
+auditless fix export --format sh
 # On the offline host
 sudo sh fixes.sh
+
+# Or carry the same fixes into configuration management
+auditless fix export --format ansible --output fixes-playbook.yml
+auditless fix export --format puppet --output fixes.pp
+auditless fix export --format chef --output fixes.rb
 ```
 
-Exported lines keep their own `sudo -S` prefix, so ordering, validation
-and reload behaviour match an approved apply.
+Use `auditless fix list [--format json]` to discover catalog ids, risk,
+services, test IDs and preconditions without exporting scripts. Shell
+export lines keep `sudo -S` and the same preflight guard as an approved
+apply. Ansible (`become: true`), Puppet and Chef exports run as root,
+drop the interactive `sudo -S` prefix, keep the preflight guards, and
+refuse dangerous fixes because they need the shell export's typed
+confirmation.
 
 ### Unattended schedules, trends & drift alerts
 
@@ -591,6 +748,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   to 30 seconds, so many hosts on the same cron do not all start at
   once. The overlap guard still skips a schedule that is already
   running; a later tick never stacks a second copy.
+- **Maintenance windows** suppress webhook alerts while planned work is
+  in progress without skipping the scan or losing its report. Set UTC
+  windows in `AUDITLESS_MAINTENANCE_WINDOWS` as semicolon-separated
+  `DAYS HH:MM-HH:MM` entries, for example
+  `sat,sun 02:00-05:00;mon-fri 23:00-00:30` (`daily`/`*` covers every
+  day; overnight windows include the next day's early minutes). Each
+  suppressed alert is recorded in the audit trail as `alert.suppressed`
+  with its schedule, report id and matching window; invalid config is
+  ignored (alerts still send) and reported by `/api/scheduler/status`.
 - **Trends** (`GET /api/hosts/{id}/trend`) return chronological hardening
   scores for charting; the UI draws per-host SVG sparklines.
 - **Range scan** (`POST /api/scans/range`) probes a network for hosts with
@@ -602,6 +768,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   hosts are not registered as saved hosts.
 - **Fleet** (`GET /api/fleet`) returns one row per host with its latest
   index, report id, and report count — the UI fleet table.
+- **Fleet scan queue** (`POST /api/fleet/scan`) runs at most
+  `max_concurrent` jobs at once and queues the rest. Accepts `priority`
+  (0–10, higher first) and optional `host_priorities` overrides for the
+  batch; ties keep request order. `GET /api/fleet/queue` lists running
+  jobs first, then queued jobs in priority order, and
+  `POST /api/scans/{id}/cancel` cancels queued jobs immediately or
+  requests cancellation of a running scan (its result is discarded, the
+  job becomes `canceled`, and `409` is returned for finished jobs). Both
+  are exposed as `ApiClient.fleet_scan`, `fleet_queue` and `cancel_scan`.
 - **Heatmap** (`GET /api/fleet/heatmap?mode=host|issue`) returns grouped
   treemap data: host tiles sized by finding weight and coloured by
   hardening index, or issue tiles sized by affected hosts and coloured by
@@ -730,13 +905,34 @@ python -m auditless <hostname> <username> <password> [options]
 | `--check-timeout SECONDS` | 120.0 | Per-check ceiling for the parallel runner (WARN placeholder on expiry; ≤0 disables) |
 | `--deadline SECONDS` | 0 (off) | Global scan deadline; renders a partial report with completed checks on expiry |
 | `--reuse-session` | — | Reuse pooled SSH sessions across scans in this process |
-| `--format {text\|md\|json\|html\|sarif\|junit}` | text | Output format |
+| `--format {text\|md\|json\|html\|pdf\|sarif\|junit}` | text | Output format |
 | `--output PATH` | stdout | Report file destination |
+| `--fail-on-fail` | — | Exit 1 when any FAIL finding is reported |
+| `--fail-on-warn` | — | Exit 1 when any WARN or FAIL finding is reported |
+| `--fail-on-unknown` | — | Exit 1 when any UNKNOWN or FAIL finding is reported |
+| `--watch SECONDS` | — | Rescan on interval with live dashboard (Ctrl-C) |
 | `--scan-ports PORTS` | 24 common ports | Comma-separated ports to probe |
 | `--profile PATH` | — | Load scan profile from YAML file (test filtering) |
 | `--ask-password` | — | Interactive password prompt |
 | `--enable-rootkit-scan` | — | Execute rkhunter if available on target |
 | `--check-package-hygiene` | — | Analyze orphaned/unused packages |
+
+#### Watch Mode
+
+Rescan a host on an interval and keep a compact terminal dashboard in view.
+Each cycle renders the hardening index, delta against the previous cycle,
+check counts, top risks ranked by severity x exposure, and next actions:
+
+```bash
+# Rescan every 60 seconds until Ctrl-C; keep the latest JSON snapshot
+auditless 192.168.1.100 admin - --ask-password --watch 60 \
+  --output latest-report.json
+```
+
+The password is prompted once, not on every cycle. Failed cycles show the
+error and retry on the next interval; the next successful frame still shows
+the delta against the last successful scan. `--watch` cannot be combined
+with `--serve`.
 
 #### Shell Completions
 
@@ -756,6 +952,52 @@ auditless completions fish > ~/.config/fish/completions/auditless.fish
 Completions are generated from the live argument parser and the canonical
 test-ID registry, so new flags and checks are picked up automatically.
 In bash, `--only-tests` and `--skip-tests` complete comma-separated test IDs.
+
+#### Check Inventory
+
+List every built-in check with its test ID, category, strongest possible
+verdict and remediation links; filter with `--category`/`--severity`.
+The command is offline and needs no SSH connection or target host:
+
+```bash
+auditless checks list
+auditless checks list --format json
+auditless checks list --category SSH --severity warn --format json
+auditless checks show SSH-7408
+```
+
+`checks show` prints one check's description, category, verdict and
+remediation links; unknown IDs exit non-zero with a pointer to `checks list`.
+A custom Pylint checker (`auditless/pylint_check_authoring.py`, loaded by
+`.pylintrc`) keeps every `check_*` function aligned with a literal category,
+a test ID and a remediation hint (see `docs/CHECK_AUTHORING.md`).
+
+```json
+[
+  {
+    "test_id": "SSH-7408", "check": "check_ssh_config",
+    "title": "SSH config", "description": "SSH config", "category": "SSH",
+    "severity": "warn",
+    "remediations": [
+      {
+        "id": "ssh-password-auth",
+        "title": "Disable SSH password authentication", "risk": "service",
+        "docs_url": "https://github.com/Greg-2600/auditless/blob/main/docs/REMEDIATION_COVERAGE.md"
+      },
+      {
+        "id": "ssh-root-login", "title": "Disable SSH root login",
+        "risk": "service",
+        "docs_url": "https://github.com/Greg-2600/auditless/blob/main/docs/REMEDIATION_COVERAGE.md"
+      }
+    ]
+  }]
+```
+
+Severity is the strongest verdict a check can return (`fail` when it has a
+FAIL path, otherwise `warn`); `remediations` lists only fixes whose catalog
+entry targets that test ID. The catalog is derived from the live registry,
+check source and remediation table, so it cannot drift from what a scan
+actually runs.
 
 ### Usage Examples
 
@@ -839,6 +1081,23 @@ if [ $SCORE -lt 70 ]; then
   exit 1
 fi
 ```
+
+Gate on finding status without parsing JSON with the exit-policy flags.
+A completed scan exits 0 by default; once any `--fail-on-*` flag is used,
+FAIL findings always trigger exit 1, and each flag adds its status:
+
+```bash
+# Fail on FAIL only
+python -m auditless $TARGET $USER $PASS --fail-on-fail
+
+# Fail on WARN and FAIL
+python -m auditless $TARGET $USER $PASS --fail-on-warn
+
+# Fail on UNKNOWN and FAIL (not assessed is treated as a pipeline miss)
+python -m auditless $TARGET $USER $PASS --fail-on-unknown
+```
+
+Exit statuses are 1 for policy violations and 2 for SSH/usage errors.
 
 #### Profile-Based Scanning
 
@@ -1069,6 +1328,17 @@ Generated: 2026-01-08 15:30:42 UTC
 | ✅ PASS | Crypto mining | No activity detected | Continue monitoring | Malware/Backdoors |
 ```
 
+### PDF Format
+
+`--format pdf` renders the same report data as the HTML output into a
+printable PDF without adding a runtime dependency: the generator writes a
+plain PDF 1.4 document with the built-in Helvetica and Courier fonts, wraps
+long findings, and paginates large check lists. It is deterministic for a
+given report payload and works on air-gapped hosts. All `--redact` kinds are
+applied before the PDF is written. Stored reports can be re-rendered with
+`GET /api/reports/{id}/report?format=pdf` (HTML is available through the
+same route).
+
 ### JSON Format
 
 Machine-readable structured output for automation and tool integration:
@@ -1208,6 +1478,7 @@ Generate machine-readable JSON reports for seamless integration with security or
 ```json
 {
   "scan_info": {
+    "schema_version": "1.0",
     "generated_at": "2024-01-15T10:30:00Z",
     "scanner": "Auditless Security Scanner",
     "version": "2.0.0",
@@ -1355,12 +1626,39 @@ weighs 3 and WARN weighs 1, multiplied by the category's exposure
 (`(100 − category index) / 100`), so a failure in a broadly weak area
 outranks the same failure in an otherwise healthy one. All reports must
 describe the same hostname; mismatches exit with status 2 rather than
-comparing unrelated systems. Use `--format text` for plain text and
-`--output PATH` to write the page to a file.
+comparing unrelated systems. Use `--format text` for plain text,
+`--format json` for deterministic data, and `--output PATH` to write a file.
+
+### Report Verification
+
+Validate archived JSON before ingest or archival. The command checks the
+report schema version (`scan_info.schema_version`), required sections,
+check-result statuses and port entries, all offline:
+
+```bash
+auditless report verify current.json
+# report OK: current.json (schema 1.0, 53 checks)
+
+# Pipeline form: accept a report straight from stdin
+auditless web-01 admin --ask-password --format json | auditless report verify -
+```
+
+Exit status is 0 for a valid report, 1 for schema problems (every problem
+is printed to stderr) and 2 for unreadable or malformed JSON. Reports
+produced by this version carry `"schema_version": "1.0"` in `scan_info`.
 
 ### Scan Profiles & Configuration System
 
 Customize scan behavior, skip irrelevant checks, and optimize performance with flexible YAML-based configuration profiles—ideal for environment-specific scanning requirements. Tune FIM database freshness (`FINT-4316`) with `fim_max_age_days` (1-3650 days, default 90; bad values fall back to 90), and the local service certificate warning window (`TLS-4500`) with `tls_cert_warn_days` (1-3650 days, default 30; bad values fall back to 30).
+
+A profile that is not a YAML mapping, or that gives a field the wrong
+type, is rejected with `ValueError`. A string `skip_tests` is not split
+into characters, and `timeout` and `command_timeout` must be positive
+integers. Unknown test IDs, overlapping `only_tests` and `skip_tests`,
+and invalid freshness thresholds produce warnings (the thresholds still
+fall back to their defaults). `--profile` prints the error for a bad or
+malformed file, including invalid YAML, and continues without that
+profile.
 
 #### Profile Structure
 
@@ -3131,7 +3429,7 @@ Cite this software using [CITATION.cff](CITATION.cff). DOI: [10.5281/zenodo.2448
   - Avoid false positives from expected configurations
 
 - ✅ **Enhanced CLI** — New command-line arguments
-  - `--format {text|md|json|html|sarif|junit}` — Choose output format
+  - `--format {text|md|json|html|pdf|sarif|junit}` — Choose output format
   - `--profile <path>` — Load YAML configuration profile
   - Backward compatible with v1.x
 
@@ -3233,16 +3531,27 @@ flag, and for stored/dashboard reports, output is unchanged.
 
 ```bash
 auditless web.example.com admin --ask-password \
-  --format md --redact ips,users --output shared-report.md
+  --format md --redact hosts,ips,users --output shared-report.md
 ```
 
-- `ips` replaces valid IPv4/IPv6 literals with `[REDACTED-IP]` while
-  leaving version numbers, timestamps, CIDR suffixes and MACs intact.
+- `hosts` replaces the report hostname with `[REDACTED-HOST]` across text,
+  Markdown, JSON, HTML, SARIF and JUnit output, including hostnames embedded
+  in finding details and compliance evidence exports.
+- `ips` replaces valid IPv4/IPv6 literals, including IPv6-mapped IPv4
+  (such as `::ffff:192.0.2.1`) as one placeholder, with
+  `[REDACTED-IP]` while leaving version numbers, timestamps, CIDR
+  suffixes and MACs intact.
 - `users` replaces usernames in the logged-in and SSH-login fields with
   `[REDACTED-USER]`.
 
 Unknown kinds are rejected with a clear CLI error; redaction never changes
 the stored report or the hardening index.
+
+Redaction is a best-effort text transform, not a guarantee that no
+identifying data remains. Non-standard IPv4 spellings (octal or integer
+forms), addresses hidden in hostnames or encoded payloads, and usernames
+outside the recognised login phrases are not rewritten. Review a report
+before sharing it outside your team.
 
 ---
 
@@ -3271,6 +3580,11 @@ without a network connection and prints cleanly from a browser. CSS is
 inline, there are no scripts or external assets, and host-controlled text
 is HTML-escaped. It includes summary, category, check and open-port
 sections plus a print stylesheet.
+
+A PDF report rendered with `--format pdf` carries the same sections and
+uses only built-in PDF fonts, so it can be generated on an air-gapped host
+or attached to a ticket without a browser. Large reports paginate
+automatically, and the dashboard exposes both formats for stored reports.
 
 ---
 

@@ -194,13 +194,15 @@ def render_executive_summary(
     limit: int = 5,
     fmt: str = "md",
 ) -> str:
-    """Render a one-page summary as Markdown (``md``) or plain text."""
+    """Render a one-page summary as Markdown, plain text or stable JSON."""
     data = executive_summary(report, previous=previous, limit=limit)
     if fmt == "md":
         return _render_markdown(data)
     if fmt == "text":
         return _render_text(data)
-    raise ValueError(f"unknown summary format {fmt!r} (use md or text)")
+    if fmt == "json":
+        return json.dumps(data, indent=2, sort_keys=True) + "\n"
+    raise ValueError(f"unknown summary format {fmt!r} (use md, text or json)")
 
 
 def _render_markdown(data: dict[str, Any]) -> str:

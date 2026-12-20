@@ -22,6 +22,13 @@ import urllib.request
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .maintenance import (
+    MaintenanceWindow,
+    active_window,
+    maintenance_status,
+    parse_maintenance_windows,
+    windows_spec,
+)
 from .notifiers import notifier_payload
 
 WEBHOOK_SECRET_ENV = "AUDITLESS_WEBHOOK_SECRET"
@@ -237,6 +244,37 @@ _running: set[str] = set()
 _running_lock = threading.Lock()
 
 
+def _maintenance_window_at(now: float) -> MaintenanceWindow | None:
+    """Active maintenance window at ``now``, or None (bad config ignored)."""
+    spec = windows_spec()
+    if not spec.strip():
+        return None
+    try:
+        windows = parse_maintenance_windows(spec)
+    except ValueError:
+        return None
+    return active_window(windows, now)
+
+
+def _suppress_alert(
+    store: Any, schedule: dict, event: str, report_id: str, now: float
+) -> MaintenanceWindow | None:
+    """Record an alert suppressed by an active maintenance window."""
+    if not schedule.get("webhook_url"):
+        return None
+    window = _maintenance_window_at(now)
+    if window is None:
+        return None
+    store.audit(
+        "scheduler",
+        "alert.suppressed",
+        "schedule",
+        schedule["id"],
+        f"report={report_id} event={event} window={window.label}",
+    )
+    return window
+
+
 def run_due_schedules(store: Any, scan_host: Any) -> list[dict]:
     """Run every enabled schedule whose next_run has passed.
 
@@ -276,7 +314,13 @@ def run_due_schedules(store: Any, scan_host: Any) -> list[dict]:
                         digest = build_digest(
                             store, schedule, since, run_now, report, diff
                         )
-                        if post_webhook(store.webhook_for(schedule), digest):
+                        window = _suppress_alert(
+                            store, schedule, "scan.digest", job.id, run_now
+                        )
+                        if window is not None:
+                            outcome["suppressed"] = True
+                            outcome["maintenance_window"] = window.label
+                        elif post_webhook(store.webhook_for(schedule), digest):
                             store.audit(
                                 "scheduler",
                                 "digest.sent",
@@ -287,7 +331,14 @@ def run_due_schedules(store: Any, scan_host: Any) -> list[dict]:
                             outcome["notified"] = True
                             outcome["digest"] = True
                 elif should_notify(schedule, report, diff):
-                    if post_webhook(
+                    notify_now = time.time()
+                    window = _suppress_alert(
+                        store, schedule, "scan.completed", job.id, notify_now
+                    )
+                    if window is not None:
+                        outcome["suppressed"] = True
+                        outcome["maintenance_window"] = window.label
+                    elif post_webhook(
                         store.webhook_for(schedule),
                         {
                             "event": "scan.completed",
@@ -353,6 +404,7 @@ def scheduler_status(store: Any) -> dict[str, Any]:
         "failures": failures,
         "active_runs": active,
         "worker_saturation": 1.0 if active else 0.0,
+        "maintenance": maintenance_status(now),
     }
 
 

@@ -502,6 +502,19 @@ class TestCheckDockerDaemonConfig(unittest.TestCase):
         assert "user namespace remapping" in result.details
         assert "live restore" in result.details
 
+    def test_daemon_config_userns_remap_only_passes(self):
+        """User namespace remapping alone is a security feature, not a gap."""
+        client = mock_ssh_exec(
+            [
+                (0, "exists\n", ""),
+                (0, '{"userns-remap": "default"}', ""),
+            ]
+        )
+        result = check_docker_daemon_config(client)
+        assert result.status == "pass"
+        assert "user namespace remapping" in result.details
+        assert "lacks recommended security settings" not in result.details
+
     def test_daemon_config_missing(self):
         """Test Docker daemon.json does not exist."""
         client = mock_ssh_exec(
@@ -974,6 +987,106 @@ class TestCheckKubeletCisLite(unittest.TestCase):
         )
         result = check_kubelet_cis_lite(client)
         assert result.status == "unknown"
+
+    def test_non_mapping_auth_keeps_other_settings(self):
+        """A scalar authentication block must not hide numeric settings."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/config.yaml\n"
+                    "authentication: disabled\n"
+                    "readOnlyPort: 0\n"
+                    "eventRecordQPS: 0\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "fail"
+        assert "anonymous-auth=not set" in result.details
+        assert "read-only-port=0" in result.details
+        assert "event-qps=0" in result.details
+
+    def test_non_scalar_settings_are_ignored(self):
+        """Non-numeric ports/QPS and non-boolean auth are not trusted."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/config.yaml\n"
+                    "authentication:\n"
+                    "  anonymous: enabled\n"
+                    "readOnlyPort: '0'\n"
+                    "eventRecordQPS: true\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "unknown"
+        assert "no readable settings" in result.details
+
+    def test_leading_output_before_first_section_is_ignored(self):
+        """Probe noise before the first path marker does not shift sections."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "warning: deprecated kubelet flag\n"
+                    "### /etc/default/kubelet\n"
+                    "--anonymous-auth=false --read-only-port=0 --event-qps=0\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "pass"
+        assert "/etc/default/kubelet" in result.details
+
+    def test_missing_read_only_port_is_not_treated_as_exposed(self):
+        """An absent readOnlyPort setting means unset, not an exposed port."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/config.yaml\n"
+                    "authentication:\n"
+                    "  anonymous:\n"
+                    "    enabled: false\n"
+                    "eventRecordQPS: 0\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "pass"
+        assert "anonymous-auth=false" in result.details
+        assert "read-only-port=not set" in result.details
+
+    def test_commented_flags_do_not_override_config(self):
+        """Example flags in comments must not be treated as effective settings."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "### /var/lib/kubelet/config.yaml\n"
+                    "# legacy: --anonymous-auth=true --read-only-port=10255 "
+                    "--event-qps=5\n"
+                    "authentication:\n"
+                    "  anonymous:\n"
+                    "    enabled: false\n"
+                    "readOnlyPort: 0\n"
+                    "eventRecordQPS: 0\n",
+                    "",
+                )
+            ]
+        )
+        result = check_kubelet_cis_lite(client)
+        assert result.status == "pass"
+        assert "anonymous-auth=false" in result.details
+        assert "read-only-port=0" in result.details
+        assert "event-qps=0" in result.details
 
     def test_boolean_auth_and_string_port_are_tolerated(self):
         """Boolean auth shorthand is read; non-numeric ports are ignored."""

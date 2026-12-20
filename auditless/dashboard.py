@@ -22,10 +22,11 @@ Usage:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import contextlib
 import dataclasses
+import heapq
 import io
 import json
 import os
@@ -42,9 +43,9 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -58,17 +59,21 @@ from .host_import import (
     render_csv,
     render_json,
 )
+from .scanner import MAX_PORT, MIN_PORT, parse_port
 from .store import Store
 
 MAX_JOBS = 50
 MAX_REPORT_PAGE = 200
 MAX_HOST_PAGE = 500
 MAX_AUDIT_PAGE = 1000
-SCAN_STATUSES = {"queued", "running", "done", "error"}
+SCAN_STATUSES = {"queued", "running", "done", "error", "canceled"}
+TERMINAL_JOB_STATUSES = {"done", "error", "canceled"}
 REPORT_STATUSES = {"done", "error"}
 HEALTH_CACHE_TTL = 60.0
 HEALTH_PROBE_TIMEOUT = 1.0
 HEALTH_PROBE_CONCURRENCY = 16
+SCAN_EVENT_POLL_SECONDS = 0.5
+SCAN_EVENT_MAX_SECONDS = 60 * 60
 
 _auth_scheme = HTTPBearer(auto_error=False)
 
@@ -202,13 +207,18 @@ class ScanJob:
     id: str
     hostname: str
     username: str
-    status: str = "queued"  # queued | running | done | error
+    status: str = "queued"  # queued | running | done | error | canceled
     progress: str = "queued"
+    priority: int = 0
+    cancel_requested: bool = False
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     report: dict | None = None
     error: str | None = None
     log: str = ""
+    _cancel_event: threading.Event = field(
+        default_factory=threading.Event, repr=False, compare=False
+    )
 
     def summary(self) -> dict:
         """Public summary safe for API responses."""
@@ -219,12 +229,38 @@ class ScanJob:
             "username": self.username,
             "status": self.status,
             "progress": self.progress,
+            "priority": self.priority,
+            "cancel_requested": self.cancel_requested,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "hardening_index": hardening,
             "error": self.error,
             "log": self.log,
         }
+
+
+class _BoundedPorts(BaseModel):
+    """Reject booleans before int coercion so ``True`` is not port 1."""
+
+    @field_validator("port", "jump_port", mode="before", check_fields=False)
+    @classmethod
+    def _reject_bool_port(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("port must be an integer from 1 to 65535")
+        return value
+
+
+def _validated_port_list(value: str) -> str:
+    """Reject a scan-port list that contains anything outside 1..65535."""
+    if not value or not value.strip():
+        return value
+    for part in value.split(","):
+        token = part.strip()
+        if token and parse_port(token) is None:
+            raise ValueError(
+                f"Invalid port: {token} (must be an integer from 1 to 65535)"
+            )
+    return value
 
 
 def _append_job_log(job: ScanJob, text: str) -> None:
@@ -241,7 +277,7 @@ def _append_job_log(job: ScanJob, text: str) -> None:
         job.log = (job.log + chunk)[-MAX_JOB_LOG_CHARS:]
 
 
-class ScanRequest(BaseModel):
+class ScanRequest(_BoundedPorts):
     """Parameters for starting a scan. Password is write-only."""
 
     hostname: str = Field(default="", examples=["192.168.1.100"])
@@ -258,12 +294,12 @@ class ScanRequest(BaseModel):
         default=None,
         description="Saved host to scan (alternative to hostname/username).",
     )
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     timeout: float = 5.0
     command_timeout: float = 60.0
     scan_ports: str = Field(
         default="",
-        description="Comma-separated ports; default uses common ports.",
+        description="Comma-separated ports in 1-65535; default uses common ports.",
     )
     profile: str = Field(
         default="", description="Profile name or path (see GET /api/profiles)."
@@ -273,9 +309,17 @@ class ScanRequest(BaseModel):
     strict_host_key_checking: bool = Field(
         default=False, description="Reject unknown host keys (MITM protection)."
     )
+    priority: int = Field(
+        default=0, ge=0, le=10, description="Queue priority; higher runs first."
+    )
+
+    @field_validator("scan_ports")
+    @classmethod
+    def _scan_ports_in_range(cls, value: str) -> str:
+        return _validated_port_list(value)
 
 
-class RangeScanRequest(BaseModel):
+class RangeScanRequest(_BoundedPorts):
     """Probe a network range for SSH and scan each reachable host.
 
     Credentials follow the same write-only rule as ``ScanRequest``: the
@@ -290,7 +334,7 @@ class RangeScanRequest(BaseModel):
     password: SecretStr | None = Field(
         default=None, description="SSH password. Memory-only; never stored or returned."
     )
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     max_hosts: int = Field(
         default=256, ge=1, le=1024, description="Cap on addresses in the range."
     )
@@ -313,6 +357,11 @@ class RangeScanRequest(BaseModel):
         default=False, description="Reject unknown host keys."
     )
 
+    @field_validator("scan_ports")
+    @classmethod
+    def _scan_ports_in_range(cls, value: str) -> str:
+        return _validated_port_list(value)
+
 
 class RangeJob(BaseModel):
     """One launched job, paired with the host it targets."""
@@ -330,13 +379,13 @@ class RangeScanResponse(BaseModel):
     jobs: list[RangeJob]
 
 
-class HostCreate(BaseModel):
+class HostCreate(_BoundedPorts):
     """Register a host for saved key auth and report history."""
 
     name: str = Field(examples=["prod-web-01"])
     hostname: str = Field(examples=["192.168.1.100"])
     username: str = Field(examples=["admin"])
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     auth: str = Field(
         default="password",
         description="'password' (prompted per scan) or 'key' (stored server-side).",
@@ -344,21 +393,21 @@ class HostCreate(BaseModel):
     jump_hostname: str = Field(
         default="", description="Bastion host (empty = direct connection)."
     )
-    jump_port: int = 22
+    jump_port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     jump_username: str = ""
     jump_auth: str = Field(default="password", description="'password' or 'key'.")
 
 
-class HostUpdate(BaseModel):
+class HostUpdate(_BoundedPorts):
     """Partial host update (all fields optional)."""
 
     name: str | None = None
     hostname: str | None = None
     username: str | None = None
-    port: int | None = None
+    port: int | None = Field(default=None, ge=MIN_PORT, le=MAX_PORT)
     auth: str | None = None
     jump_hostname: str | None = None
-    jump_port: int | None = None
+    jump_port: int | None = Field(default=None, ge=MIN_PORT, le=MAX_PORT)
     jump_username: str | None = None
     jump_auth: str | None = None
 
@@ -419,6 +468,18 @@ class KeyUpload(BaseModel):
     """Private key material (write-only; stored 0600, never readable back)."""
 
     key: str = Field(description="PEM/OpenSSH private key text.")
+
+
+class ComplianceWaiverCreate(BaseModel):
+    """Time-boxed risk acceptance for one host compliance control."""
+
+    framework: str = Field(examples=["cis-ubuntu22"])
+    control: str = Field(min_length=1, examples=["5.2"])
+    reason: str = Field(min_length=1, examples=["Compensating control in place"])
+    approver: str = Field(min_length=1, examples=["security-lead"])
+    expires_at: float = Field(
+        description="Expiry as epoch seconds; must be in the future."
+    )
 
 
 class ScheduleCreate(BaseModel):
@@ -490,6 +551,8 @@ class ScanJobPublic(BaseModel):
     username: str
     status: str
     progress: str
+    priority: int = 0
+    cancel_requested: bool = False
     created_at: float
     finished_at: float | None = None
     hardening_index: int | None = None
@@ -694,13 +757,31 @@ def _persist_job(job: ScanJob, host_id: str | None, status: str | None = None) -
         pass
 
 
+def _job_canceled(job: ScanJob) -> bool:
+    """Whether cancellation was requested before a job reached a terminal state."""
+    return job.cancel_requested or job._cancel_event.is_set()
+
+
+def _mark_job_canceled(job: ScanJob) -> None:
+    """Move a running job to the terminal canceled state (discard report)."""
+    with _jobs_lock:
+        job.report = None
+        job.status = "canceled"
+        job.progress = "canceled"
+        job.finished_at = time.time()
+        job.error = "canceled"
+
+
 def _run_job(
     job: ScanJob, params: dict, host_id: str | None = None, actor: str = "unknown"
 ) -> None:
     # NOTE: the stored row is written with its terminal status BEFORE the
     # in-memory flag flips, so pollers that observe done/error are
     # guaranteed a matching stored row (no save race).
-    job.status = "running"
+    with _jobs_lock:
+        if _job_canceled(job) or job.status == "canceled":
+            return
+        job.status = "running"
     target = job.hostname
     if params.get("port") not in (None, "", 22, "22"):
         target = f"{job.hostname}:{params['port']}"
@@ -721,15 +802,23 @@ def _run_job(
     _append_job_log(job, "connecting over SSH and gathering system/check data")
 
     def _on_output(text: str) -> None:
+        if _job_canceled(job):
+            return
         clean = text.rstrip()
         if clean:
             _append_job_log(job, clean)
 
     try:
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         try:
             job.report = run_scan(params, log_cb=_on_output)
         except TypeError:
             job.report = run_scan(params)
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         summary = (job.report or {}).get("summary", {})
         hardening_index = summary.get("hardening_index")
         passed = summary.get("passed")
@@ -755,7 +844,19 @@ def _run_job(
         job.finished_at = time.time()
         _scrub_temp_key(params)
         _persist_job(job, host_id, status="done")
-        job.status = "done"
+        with _jobs_lock:
+            if _job_canceled(job):
+                # Cancellation arrived while the report was being persisted:
+                # drop the stored copy and surface only the canceled state.
+                with contextlib.suppress(Exception):
+                    get_store().delete_report(job.id)
+                job.report = None
+                job.status = "canceled"
+                job.progress = "canceled"
+                job.finished_at = time.time()
+                job.error = "canceled"
+                return
+            job.status = "done"
         _audit(
             actor,
             "scan.completed",
@@ -764,6 +865,9 @@ def _run_job(
             f"index={hardening_index}",
         )
     except Exception as exc:  # keep the job record, report the failure
+        if _job_canceled(job):
+            _mark_job_canceled(job)
+            return
         job.progress = "failed"
         job.error = str(exc)[:1000]
         _append_job_log(job, f"scan failed: {job.error}")
@@ -782,15 +886,28 @@ def _scrub_temp_key(params: dict) -> None:
             Path(temp_key).unlink()
 
 
-def start_scan(params: dict) -> ScanJob:
-    """Validate params, register a job, and return it (caller runs it)."""
+def start_scan(params: dict, priority: int = 0) -> ScanJob:
+    """Validate params, register a job, and return it (caller runs it).
+
+    ``priority`` orders queued fleet work (0–10, higher runs first); the
+    scanner receives ``params`` unchanged so credentials never enter the job.
+    """
     hostname = (params.get("hostname") or "").strip()
     username = (params.get("username") or "").strip()
     password = params.get("password") or ""
     key_path = params.get("key_path") or ""
     if not hostname or not username or (not password and not key_path):
         raise ValueError("hostname, username and password (or key) are required")
-    job = ScanJob(id=uuid.uuid4().hex[:12], hostname=hostname, username=username)
+    if isinstance(priority, bool) or not isinstance(priority, int):
+        raise ValueError("priority must be an integer between 0 and 10")
+    if not 0 <= priority <= 10:
+        raise ValueError("priority must be between 0 and 10")
+    job = ScanJob(
+        id=uuid.uuid4().hex[:12],
+        hostname=hostname,
+        username=username,
+        priority=priority,
+    )
     _register_job(job)
     return job
 
@@ -969,6 +1086,58 @@ def _queue_depth() -> int:
         )
 
 
+def _sse_event(event: str, payload: dict) -> str:
+    """Render one Server-Sent Events frame with a JSON data line."""
+    return f"event: {event}\ndata: " f"{json.dumps(payload, separators=(',', ':'))}\n\n"
+
+
+def _scan_event_stream(
+    job_id: str,
+    poll_seconds: float = SCAN_EVENT_POLL_SECONDS,
+    max_seconds: float = SCAN_EVENT_MAX_SECONDS,
+) -> Iterator[str]:
+    """Yield SSE status frames for a scan until it reaches a terminal state.
+
+    Emits a ``status`` frame whenever the public job summary changes and a
+    final ``done`` (or ``timeout``) frame before closing. The payload is the
+    same sanitized summary as ``GET /api/scans/{id}``; the full report is
+    never streamed, so callers fetch it once the scan is done.
+    """
+    deadline = time.time() + max_seconds
+    last: tuple[str, str, int] | None = None
+    while True:
+        job = get_job(job_id)
+        if job is None:
+            yield _sse_event("error", {"id": job_id, "error": "unknown scan id"})
+            return
+        summary = job.summary()
+        current = (summary["status"], summary["progress"], len(summary["log"]))
+        if current != last:
+            yield _sse_event("status", summary)
+            last = current
+        if job.status in TERMINAL_JOB_STATUSES:
+            # The job may have advanced while the previous frame was being
+            # written, so take a fresh terminal snapshot for the last frames.
+            final = job.summary()
+            final_key = (final["status"], final["progress"], len(final["log"]))
+            if final_key != last:
+                yield _sse_event("status", final)
+            yield _sse_event(
+                "done",
+                {
+                    "id": job_id,
+                    "status": final["status"],
+                    "hardening_index": final["hardening_index"],
+                    "error": final["error"],
+                },
+            )
+            return
+        if time.time() >= deadline:
+            yield _sse_event("timeout", {"id": job_id})
+            return
+        time.sleep(max(0.0, poll_seconds))
+
+
 def _prom_number(value: float) -> str:
     """Render a finite number in Prometheus text format without noise."""
     rendered = f"{float(value):.6f}".rstrip("0").rstrip(".")
@@ -1034,12 +1203,20 @@ def list_profiles() -> list[dict]:
     return found
 
 
-def render_report_dict(report: dict, fmt: str) -> tuple[str, str]:
-    """Re-render a stored report dict in json/md/text (no job needed)."""
-    if fmt not in ("json", "md", "text"):
-        raise ValueError(f"unknown format {fmt!r}: use json, md or text")
+def render_report_dict(report: dict, fmt: str) -> tuple[str | bytes, str]:
+    """Re-render a stored report dict in json/md/text/html/pdf (no job needed)."""
+    if fmt not in ("json", "md", "text", "html", "pdf"):
+        raise ValueError(f"unknown format {fmt!r}: use json, md, text, html or pdf")
     if fmt == "json":
         return json.dumps(report, indent=2), "application/json"
+    if fmt == "html":
+        from .html_report import render_html_report
+
+        return render_html_report(report), "text/html; charset=utf-8"
+    if fmt == "pdf":
+        from .pdf_report import render_pdf_report
+
+        return render_pdf_report(report), "application/pdf"
 
     from .checks import CheckResult, DetailedSecurityInfo, SystemInfo
     from .report import render_report, render_report_text
@@ -1096,8 +1273,8 @@ def render_report_dict(report: dict, fmt: str) -> tuple[str, str]:
     )
 
 
-def render_saved_report(job: ScanJob, fmt: str) -> tuple[str, str]:
-    """Re-render a finished in-memory job in json/md/text.
+def render_saved_report(job: ScanJob, fmt: str) -> tuple[str | bytes, str]:
+    """Re-render a finished in-memory job in json/md/text/html/pdf.
 
     Raises:
         ValueError: If the format is unknown.
@@ -1164,8 +1341,29 @@ overflow:hidden;padding:3px;color:#fff;font-size:11px;line-height:1.15}
 overflow:hidden;text-overflow:ellipsis}
 .hmempty{position:absolute;inset:0;display:flex;align-items:center;
 justify-content:center;color:var(--dim)}
+.skip{position:absolute;left:-9999px;top:0;z-index:100;background:var(--acc);
+color:#fff;padding:8px 12px;border-radius:0 0 6px 0;text-decoration:none}
+.skip:focus{left:0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,
+textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc);
+outline-offset:2px}
+@media (max-width:720px){
+ body{padding:12px}
+ .row{grid-template-columns:1fr!important}
+ .card{overflow-x:auto}
+ .toolbar{flex-wrap:wrap}
+ .toolbar input,.toolbar select{min-width:0;flex:1 1 100%}
+ .toolbar button{flex:1 1 auto}
+ button{min-height:44px}
+ input,select,textarea{font-size:16px}
+ .score{font-size:36px}
+ .heatmap{height:320px}
+}
 @media print{
  body{background:#fff;color:#000;padding:0}
+ .skip{display:none!important}
  body>.wrap>*:not(#result){display:none!important}
  .wrap{max-width:none;margin:0}
  #result .card{background:#fff;border-color:#bbb;break-inside:avoid}
@@ -1177,13 +1375,16 @@ justify-content:center;color:var(--dim)}
 </style>
 </head>
 <body>
-<div class="wrap">
+<a class="skip" href="#main">Skip to main content</a>
+<main id="main" class="wrap" tabindex="-1">
+<header>
 <h1>Auditless</h1>
 <div class="sub">Agentless Linux security scanner &mdash; hardening index, checks &amp; remediation &mdash; <a style="color:var(--acc)" href="/docs">API reference (Swagger)</a>
 <button id="themeBtn" style="margin:0;padding:4px 10px;font-size:12px" onclick="toggleTheme()" aria-label="Switch to light theme">Light mode</button></div>
+</header>
 <div class="card" id="tokbar" style="display:none;border-color:var(--yel)">
 <h3 style="margin-top:0">API token required</h3>
-<div class="toolbar"><input id="tokinput" type="password" placeholder="paste bearer token"></div>
+<div class="toolbar"><input id="tokinput" type="password" placeholder="paste bearer token" aria-label="API token"></div>
 <div class="toolbar"><button style="margin:0" onclick="saveTok()">Save for this tab</button>
 <button style="margin:0" onclick="clearTok()">Clear</button></div>
 <div class="note">Set <code>AUDITLESS_TOKEN</code> on the server. The token lives in
@@ -1191,19 +1392,19 @@ session storage only &mdash; never persisted.</div>
 </div>
 <div class="card">
 <h3 style="margin-top:0">Search <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts, reports, check IDs &amp; CVEs (Ctrl+K)</span></h3>
-<div class="toolbar"><input id="searchq" placeholder="web-01, FIRE-4512, CVE-2024-&hellip;" oninput="runSearch()"></div>
-<div id="searchres" class="hist"></div>
+<div class="toolbar"><input id="searchq" placeholder="web-01, FIRE-4512, CVE-2024-&hellip;" oninput="runSearch()" aria-label="Search hosts, reports, checks and CVEs"></div>
+<div id="searchres" class="hist" aria-live="polite">type a hostname, test ID or CVE to search saved data</div>
 </div>
 <div class="card">
 <h3 style="margin-top:0">New scan</h3>
-<div style="margin-bottom:8px"><label>Saved host (optional &mdash; overrides manual fields)</label><select id="hostsel" onchange="hostPick()"><option value="">manual entry</option></select></div>
+<div style="margin-bottom:8px"><label for="hostsel">Saved host (optional &mdash; overrides manual fields)</label><select id="hostsel" onchange="hostPick()"><option value="">manual entry</option></select></div>
 <div class="row">
-<div><label>Hostname / IP</label><input id="host" placeholder="192.168.1.100"></div>
-<div><label>SSH username</label><input id="user" placeholder="admin"></div>
-<div><label>SSH password</label><input id="pass" type="password" placeholder="required"></div>
-<div><label>SSH port</label><input id="port" value="22"></div>
+<div><label for="host">Hostname / IP</label><input id="host" placeholder="192.168.1.100"></div>
+<div><label for="user">SSH username</label><input id="user" placeholder="admin"></div>
+<div><label for="pass">SSH password</label><input id="pass" type="password" placeholder="required"></div>
+<div><label for="port">SSH port</label><input id="port" value="22"></div>
 </div>
-<div style="margin-bottom:8px"><label>Network range (optional &mdash; scans every host with the port above open)</label>
+<div style="margin-bottom:8px"><label for="net">Network range (optional &mdash; scans every host with the port above open)</label>
 <input id="net" placeholder="192.168.1.0/24 or 192.168.1.10-20" style="max-width:420px"></div>
 <div class="opts">
 <label><input type="checkbox" id="strict"> strict host-key checking</label>
@@ -1214,11 +1415,11 @@ session storage only &mdash; never persisted.</div>
 <div class="note">A range probes each address for open SSH first, then scans only responsive hosts
 (up to 256 addresses; CIDR, hyphen range or single IP). Password stays in server memory for the
 run only &mdash; never stored or logged. Binds to localhost; do not expose without auth + TLS.</div>
-<div id="status" style="margin-top:10px"></div>
+<div id="status" style="margin-top:10px" role="status" aria-live="polite"></div>
 </div>
 <div class="card"><h3 style="margin-top:0">Recent scans (this session)</h3><div id="hist" class="hist">loading&hellip;</div></div>
 <div class="card"><h3 style="margin-top:0">API tokens</h3>
-<div class="toolbar"><input id="tokname" placeholder="token name (e.g. ci-pipe)"></div>
+<div class="toolbar"><input id="tokname" placeholder="token name (e.g. ci-pipe)" aria-label="Token name"></div>
 <button style="margin:0" onclick="addToken()">Create token</button>
 <div id="tokout" class="hist" style="margin-top:8px"></div>
 <div id="toks" class="hist" style="margin-top:8px">loading&hellip;</div></div>
@@ -1232,17 +1433,51 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <button style="margin:0" onclick="scanFleet()">Scan all (parallel)</button></div>
 <div id="fleet" class="hist">loading&hellip;</div>
 <div id="trend"></div>
-<div class="toolbar"><select id="compfw"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select></div>
+<div class="toolbar"><select id="compfw" aria-label="Fleet compliance framework"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select></div>
+</div>
+<div class="card"><h3 style="margin-top:0">Remediation metrics <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; MTTR &amp; fix success rate</span></h3>
+<div class="toolbar"><button style="margin:0" onclick="loadRemediationMetrics()">Refresh</button></div>
+<div id="remmetrics" class="hist">loading&hellip;</div>
+</div>
+<div class="card"><h3 style="margin-top:0">Remediation history <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; per host, before/after index</span></h3>
+<div class="toolbar"><select id="rhhost" onchange="loadRemediationHistory()" aria-label="Remediation history host"></select>
+<button style="margin:0" onclick="loadRemediationHistory()">Refresh</button></div>
+<div id="remhist" class="hist">select a host to see remediation history</div>
 </div>
 <div class="card"><h3 style="margin-top:0">Compliance coverage <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; mapped vs extended checks</span></h3>
-<div class="toolbar"><select id="covfw" onchange="loadCoverage()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option></select>
+<div class="toolbar"><select id="covfw" onchange="loadCoverage()" aria-label="Compliance coverage framework"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
 <button style="margin:0" onclick="loadCoverage()">Refresh</button></div>
 <div id="covsum" class="hist">loading&hellip;</div>
 <div id="covunmapped" class="hist"></div>
 </div>
+<div class="card"><h3 style="margin-top:0">Compliance trend <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; score over time, section deltas</span></h3>
+<div class="toolbar"><select id="cthost" onchange="loadComplianceTrend()" aria-label="Compliance trend host"></select>
+<select id="ctfw" onchange="loadComplianceTrend()" aria-label="Compliance trend framework"><option value="auto">framework: auto</option><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="hipaa">HIPAA Technical Safeguards</option></select>
+<button style="margin:0" onclick="loadComplianceTrend()">Refresh</button></div>
+<div id="ctsum" class="hist">select a host &mdash; add one under Saved hosts below to track compliance over time</div>
+<div id="ctdelta" class="hist"></div>
+<div id="ctpoints" class="hist"></div>
+</div>
+<div class="card"><h3 style="margin-top:0">Compliance waivers <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; risk-accepted controls with expiry &amp; approver</span></h3>
+<div class="row" style="grid-template-columns:1fr 1fr 1fr 1fr">
+<div><label for="wvhost">Host</label><select id="wvhost" onchange="loadWaivers()"></select></div>
+<div><label for="wvfw">Framework</label><select id="wvfw" onchange="loadWaivers()"><option value="cis-ubuntu22">CIS Ubuntu 22.04</option><option value="cis-ubuntu24">CIS Ubuntu 24.04</option><option value="cis-debian12">CIS Debian 12</option><option value="cis-debian13">CIS Debian 13</option><option value="cis-rhel9">CIS RHEL 9</option><option value="cis-rocky9">CIS Rocky 9</option><option value="cis-almalinux9">CIS AlmaLinux 9</option><option value="pci-dss4">PCI-DSS 4.0</option><option value="iso27001">ISO/IEC 27001:2022</option><option value="hipaa">HIPAA Technical Safeguards</option></select></div>
+<div><label for="wvcontrol">Control</label><input id="wvcontrol" placeholder="5.2"></div>
+<div><label for="wvapprover">Approver</label><input id="wvapprover" placeholder="security-lead"></div>
+</div>
+<div class="row" style="grid-template-columns:2fr 1fr 200px">
+<div><label for="wvreason">Reason</label><input id="wvreason" placeholder="Compensating control in place"></div>
+<div><label for="wvstatus">Show</label><select id="wvstatus" onchange="loadWaivers()"><option value="all">all</option><option value="active">active only</option></select></div>
+<div><label for="wvexpires">Expires (local time)</label><input id="wvexpires" type="datetime-local"></div>
+</div>
+<div class="toolbar"><button style="margin:0" onclick="createWaiver()">Create waiver</button>
+<button style="margin:0" onclick="loadWaivers()">Refresh</button></div>
+<div class="note">Waived controls keep their original verdict but are excluded from score denominators until expiry or revocation; creation and revocation are recorded in the audit trail with the approver.</div>
+<div id="wvlist" class="hist">add a saved host and scan it before waiving a failing control</div>
+</div>
 <div class="card"><h3 style="margin-top:0">Heatmap <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; hosts / issues at a glance</span></h3>
 <div class="toolbar">
-<select id="hmmode" onchange="loadHeatmap()" style="max-width:180px"><option value="host">by host</option><option value="issue">by issue</option></select>
+<select id="hmmode" onchange="loadHeatmap()" style="max-width:180px" aria-label="Heatmap mode"><option value="host">by host</option><option value="issue">by issue</option></select>
 <button style="margin:0" onclick="loadHeatmap()">Refresh</button>
 </div>
 <div id="hmlegend" class="note"></div>
@@ -1251,46 +1486,46 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 </div>
 <div class="card"><h3 style="margin-top:0">Scan schedules</h3>
 <div class="row" style="grid-template-columns:1fr 1fr 140px 120px 160px">
-<div><label>Host</label><select id="schedhost"></select></div>
-<div><label>Name</label><input id="schedname" placeholder="nightly"></div>
-<div><label>Cron</label><input id="schedcron" value="0 3 * * *"></div>
-<div><label>Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option><option value="digest">digest (daily summary)</option></select></div>
-<div><label>Timezone</label><input id="schedtz" value="UTC" placeholder="America/New_York"></div>
+<div><label for="schedhost">Host</label><select id="schedhost"></select></div>
+<div><label for="schedname">Name</label><input id="schedname" placeholder="nightly"></div>
+<div><label for="schedcron">Cron</label><input id="schedcron" value="0 3 * * *"></div>
+<div><label for="schednotify">Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option><option value="digest">digest (daily summary)</option></select></div>
+<div><label for="schedtz">Timezone</label><input id="schedtz" value="UTC" placeholder="America/New_York"></div>
 </div>
 <div class="row" style="grid-template-columns:1fr 120px">
-<div><label>Webhook URL (optional, stored server-side, never shown)</label><input id="schedhook" placeholder="https://hooks.example.com/..."></div>
-<div><label>Min index</label><input id="schedmin" placeholder="70"></div>
+<div><label for="schedhook">Webhook URL (optional, stored server-side, never shown)</label><input id="schedhook" placeholder="https://hooks.example.com/..."></div>
+<div><label for="schedmin">Min index</label><input id="schedmin" placeholder="70"></div>
 </div>
 <button onclick="addSched()">Add schedule</button>
 <div id="scheds" class="hist" style="margin-top:10px">loading&hellip;</div>
 </div>
 <div class="card"><h3 style="margin-top:0">Compare reports <span style="color:var(--dim);font-size:12px;font-weight:400">&mdash; pick any two runs for a host</span></h3>
 <div class="row" style="grid-template-columns:1fr 1fr 1fr 130px">
-<div><label>Host</label><select id="cmpHost" onchange="loadCompareReports()"><option value="">all saved reports</option></select></div>
-<div><label>Baseline (A)</label><select id="cmpA"></select></div>
-<div><label>Current (B)</label><select id="cmpB"></select></div>
+<div><label for="cmpHost">Host</label><select id="cmpHost" onchange="loadCompareReports()"><option value="">all saved reports</option></select></div>
+<div><label for="cmpA">Baseline (A)</label><select id="cmpA"></select></div>
+<div><label for="cmpB">Current (B)</label><select id="cmpB"></select></div>
 <div><label>&nbsp;</label><button id="cmpGo" style="margin:0" onclick="runDiff()" disabled>Compare</button></div>
 </div>
 <div class="note">Checks are matched by test ID; the newest 200 reports for the selected host are listed. The A/B shortcuts in Saved reports prefill these selectors.</div>
 <div class="toolbar"><button style="margin:0" onclick="loadCompareHosts()">Refresh list</button></div>
-<div id="cmpstat" class="hist"></div><div id="cmpout"></div></div>
+<div id="cmpstat" class="hist" aria-live="polite"></div><div id="cmpout"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved reports (persisted)</h3>
 <div class="row" style="grid-template-columns:1fr 150px 150px 150px 140px">
-<div><label>Host contains</label><input id="repq" placeholder="web-01" onchange="loadReports()"></div>
-<div><label>Status</label><select id="repstatus" onchange="loadReports()"><option value="">any</option><option value="done">done</option><option value="error">error</option></select></div>
-<div><label>Since (UTC date)</label><input id="repsince" type="date" onchange="loadReports()"></div>
-<div><label>Until (UTC date)</label><input id="repuntil" type="date" onchange="loadReports()"></div>
+<div><label for="repq">Host contains</label><input id="repq" placeholder="web-01" onchange="loadReports()"></div>
+<div><label for="repstatus">Status</label><select id="repstatus" onchange="loadReports()"><option value="">any</option><option value="done">done</option><option value="error">error</option></select></div>
+<div><label for="repsince">Since (UTC date)</label><input id="repsince" type="date" onchange="loadReports()"></div>
+<div><label for="repuntil">Until (UTC date)</label><input id="repuntil" type="date" onchange="loadReports()"></div>
 <div><label>&nbsp;</label><button style="margin:0" onclick="copyReportView()">Copy view link</button></div>
 </div>
 <div class="toolbar"><button style="margin:0" onclick="loadReports()">Refresh</button><span class="note">Filters sync to the URL; copy it to share this view.</span></div>
 <div id="reps" class="hist">loading&hellip;</div><div id="diff"></div></div>
 <div class="card"><h3 style="margin-top:0">Saved hosts</h3>
 <div class="row" style="grid-template-columns:1fr 1fr 1fr 100px 110px">
-<div><label>Name</label><input id="hname" placeholder="prod-web-01"></div>
-<div><label>Hostname / IP</label><input id="hhost" placeholder="192.168.1.100"></div>
-<div><label>SSH username</label><input id="huser" placeholder="admin"></div>
-<div><label>Port</label><input id="hport" value="22"></div>
-<div><label>Auth</label><select id="hauth"><option value="password">password</option><option value="key">key</option></select></div>
+<div><label for="hname">Name</label><input id="hname" placeholder="prod-web-01"></div>
+<div><label for="hhost">Hostname / IP</label><input id="hhost" placeholder="192.168.1.100"></div>
+<div><label for="huser">SSH username</label><input id="huser" placeholder="admin"></div>
+<div><label for="hport">Port</label><input id="hport" value="22"></div>
+<div><label for="hauth">Auth</label><select id="hauth"><option value="password">password</option><option value="key">key</option></select></div>
 </div>
 <button onclick="addHost()">Add host</button>
 <div id="hosts" class="hist" style="margin-top:10px">loading&hellip;</div>
@@ -1303,17 +1538,17 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <button style="margin:0" onclick="exportHosts('json')">Export JSON</button>
 </div>
 <div class="note">Header: name, hostname, username, port, auth. Invalid rows are listed and skipped; valid rows still import. The same hostname and username updates the saved host. Passwords and private keys are rejected.</div>
-<div id="hostimpstat" class="hist"></div></div>
-<div style="margin-top:10px"><label>Private key for selected host (write-only, stored 0600, never readable back)</label>
-<div class="toolbar"><select id="keyhost"></select></div>
+<div id="hostimpstat" class="hist" aria-live="polite"></div></div>
+<div style="margin-top:10px"><label for="keytext">Private key for selected host (write-only, stored 0600, never readable back)</label>
+<div class="toolbar"><select id="keyhost" aria-label="Host for private key"></select></div>
 <textarea id="keytext" rows="4" style="width:100%;background:#0d1117;border:1px solid var(--line);color:var(--txt);border-radius:6px" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
 <div class="toolbar"><button style="margin:0" onclick="putKey()">Save key</button>
 <button style="margin:0" onclick="delKey()">Delete key</button></div></div>
 </div>
-<div id="result"></div>
-</div>
+<div id="result" aria-live="polite"></div>
+</main>
 <script>
-let cur=null,timer=null,rangeTimer=null,rangeJobs=[],rangeReports={},rangeSummary="";
+let cur=null,timer=null,scanES=null,rangeTimer=null,rangeJobs=[],rangeReports={},rangeSummary="";
 let TOK=sessionStorage.getItem("auditless_tok")||"";
 const THEME_KEY="auditless_theme";
 function applyTheme(mode){document.documentElement.dataset.theme=mode;
@@ -1420,7 +1655,27 @@ async function showRangeLog(i){
 }
 function hostPick(){const d=!!hostsel.value;
  [host,user,port].forEach(i=>i.disabled=d)}
-async function poll(){
+function poll(){
+ if(scanES){scanES.close();scanES=null}
+ clearInterval(timer);
+ if(!window.EventSource){pollFallback();return}
+ const q=TOK?"?token="+encodeURIComponent(TOK):"";
+ scanES=new EventSource("/api/scans/"+cur+"/events"+q);
+ scanES.addEventListener("status",e=>{const j=JSON.parse(e.data);
+  status(esc(j.progress||j.status)+"&hellip;", j.log||"", true)});
+ scanES.addEventListener("done",async e=>{const j=JSON.parse(e.data);
+  if(scanES){scanES.close();scanES=null}
+  go.disabled=false;
+  if(j.status==="done"){
+   try{const full=await api("/api/scans/"+j.id);
+    status("done", full.log||"", false);render(full.report)}
+   catch(err){status('<span class="err">'+esc(err.message)+"</span>")}
+  }else{status('<span class="err">'+esc(j.error||"failed")+"</span>", "", true)}
+  loadHist();});
+ scanES.onerror=()=>{const wasOpen=!!scanES;if(scanES){scanES.close();scanES=null}
+  if(wasOpen)pollFallback()};
+}
+function pollFallback(){
  clearInterval(timer);
  timer=setInterval(async()=>{
   try{const j=await api("/api/scans/"+cur);
@@ -1446,7 +1701,7 @@ async function loadHist(){
    `<div><a onclick="show('${j.id}')">${esc(j.hostname)}</a> &mdash; ${j.status}`+
    (j.hardening_index!=null?` &mdash; <b>${j.hardening_index}/100</b>`:"")+
    (j.error?` &mdash; <span class="err">${esc(j.error.slice(0,80))}</span>`:"")+"</div>").join("")
-  :"no scans yet";}
+  :"no scans yet &mdash; start one with the New scan form above";}
  catch(e){document.getElementById("hist").textContent="unavailable"}}
 async function show(id){cur=id;const j=await api("/api/scans/"+id);
  if(j.status==="done"){status("done", j.log||"", false);render(j.report);}
@@ -1480,7 +1735,7 @@ async function loadCompareReports(){
  b.value=ids.includes(prevB)?prevB:(ids[0]||"");
  document.getElementById("cmpGo").disabled=cmpData.length<2;
  const stat=document.getElementById("cmpstat");
- if(!cmpData.length){stat.textContent="no saved reports for this selection";
+ if(!cmpData.length){stat.textContent="no saved reports for this selection \u2014 run a scan to create two runs to compare";
   document.getElementById("cmpout").innerHTML=""}
  else if(cmpData.length===1){stat.textContent="one report \u2014 scan again to compare";
   document.getElementById("cmpout").innerHTML=""}
@@ -1501,7 +1756,7 @@ async function loadHosts(){
    `<div>${esc(x.name)} &mdash; ${esc(x.username)}@${esc(x.hostname)}:${x.port}`+
    ` [${x.auth}${x.has_key?", key stored":""}] `+
    `<a onclick="scanHost('${x.id}')">scan</a> `+
-   `<a onclick="delHost('${x.id}')">delete</a></div>`).join(""):"no saved hosts yet";}
+   `<a onclick="delHost('${x.id}')">delete</a></div>`).join(""):"no saved hosts yet &mdash; add one above or import a CSV/JSON inventory";}
  catch(e){document.getElementById("hosts").textContent="unavailable"}}
 async function addHost(){
  const b={name:hname.value,hostname:hhost.value,username:huser.value,
@@ -1558,7 +1813,7 @@ async function loadTokens(){
  try{const t=await api("/api/tokens");
   document.getElementById("toks").innerHTML=t.length?t.map(x=>
    `<div>${esc(x.name)} &mdash; last used: ${x.last_used?new Date(x.last_used*1000).toLocaleString():"never"} `+
-   `<a onclick="delToken('${x.id}')">revoke</a></div>`).join(""):"no named tokens";}
+   `<a onclick="delToken('${x.id}')">revoke</a></div>`).join(""):"no named tokens yet &mdash; create one above for API or CI access";}
  catch(e){document.getElementById("toks").textContent="unavailable"}}
 async function addToken(){
  const t=await api("/api/tokens",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -1572,7 +1827,7 @@ async function loadAudit(){
   document.getElementById("audit").innerHTML=a.length?a.map(x=>
    `<div>${new Date(x.ts*1000).toLocaleString()} &mdash; <b>${esc(x.actor)}</b> `+
    `${esc(x.action)} ${esc(x.target_type)}:${esc(x.target_id)} `+
-   `<span style="color:var(--dim)">${esc((x.detail||"").slice(0,80))}</span></div>`).join(""):"no audit records";}
+   `<span style="color:var(--dim)">${esc((x.detail||"").slice(0,80))}</span></div>`).join(""):"no audit records yet &mdash; scans, host changes and token actions will appear here";}
  catch(e){document.getElementById("audit").textContent="unavailable"}}
 async function verifyAudit(){
  const v=await api("/api/audit/verify");
@@ -1594,31 +1849,169 @@ async function loadFleet(force){
     `<td class="${lvl(x.latest_index||0)}"><b>${x.latest_index??"&ndash;"}</b></td>`+
     `<td>${x.total_reports}</td><td>${seen}</td><td>${state}</td>`+
     `<td><a onclick="showTrend('${x.host_id}','${esc(x.name)}')">trend</a></td></tr>`}).join("")+
-   "</table>"):"no saved hosts yet";}
+   "</table>"):"no saved hosts yet &mdash; add one under Saved hosts below or run a manual scan";}
  catch(e){document.getElementById("fleet").textContent="unavailable"}}
+async function loadRemediationMetrics(){
+ const el=document.getElementById("remmetrics");
+ try{const m=await api("/api/remediation/metrics");
+  const rows=m.by_remediation||[];
+  const t=m.totals||{};
+  const active=rows.some(x=>(x.proposed||0)+(x.approved||0)+(x.applied||0)+
+   (x.preflight_failed||0)+(x.verification_succeeded||0)+
+   (x.verification_failed||0)+(x.verification_pending||0)>0);
+  if(!active){el.innerHTML="no remediation activity yet &mdash; propose a fix from a saved report to start tracking MTTR and success rate";return}
+  const pct=v=>v==null?"&ndash;":esc(String(v))+"%";
+  const secs=v=>v==null?"&ndash;":esc(String(v))+"s";
+  el.innerHTML=`<div><b>${esc(String(t.applied||0))}</b> applied &mdash; success rate: ${pct(t.success_rate)} &mdash; MTTR: ${secs(t.mttr_seconds)}</div>`+
+   "<table><tr><th>Fix</th><th>Checks</th><th>Proposed</th><th>Applied</th>"+
+   "<th>Preflight failed</th><th>Verified</th><th>Pending</th><th>Success</th><th>MTTR</th></tr>"+
+   rows.map(x=>`<tr><td>${esc(x.title||x.remediation_id)}<br><span style="color:var(--dim)">${esc(x.remediation_id)}</span></td>`+
+    `<td>${esc((x.test_ids||[]).join(", "))}</td>`+
+    `<td>${esc(String(x.proposed||0))}</td><td>${esc(String(x.applied||0))}</td>`+
+    `<td>${esc(String(x.preflight_failed||0))}</td>`+
+    `<td>${esc(String(x.verification_succeeded||0))}/${esc(String((x.verification_succeeded||0)+(x.verification_failed||0)))}</td>`+
+    `<td>${esc(String(x.verification_pending||0))}</td>`+
+    `<td>${pct(x.success_rate)}</td><td>${secs(x.mttr_seconds)}</td></tr>`).join("")+
+   "</table>";}
+ catch(e){el.textContent="unavailable"}}
+async function loadRemediationHistoryHosts(){
+ const sel=document.getElementById("rhhost");
+ if(!sel)return;
+ const prev=sel.value;
+ try{const hs=await api("/api/hosts");
+  sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} (${esc(h.hostname)})</option>`).join(""):"";
+  if(hs.some(h=>h.id===prev))sel.value=prev;
+  if(hs.length)loadRemediationHistory();
+  else document.getElementById("remhist").textContent="no saved hosts yet \u2014 add one under Saved hosts below to track remediation history";}
+ catch(e){document.getElementById("remhist").textContent="unavailable"}}
+async function loadRemediationHistory(){
+ const host=(document.getElementById("rhhost")||{}).value||"";
+ const el=document.getElementById("remhist");
+ if(!host){el.textContent="add a saved host to track remediation history";return}
+ try{const h=await api("/api/hosts/"+encodeURIComponent(host)+"/remediation-history?limit=50");
+  if(!h.length){el.textContent="no remediation history for this host \u2014 propose and apply a fix from a saved report";return}
+  const when=x=>x.applied_at||x.preflight_failed_at||x.approved_at||x.proposed_at;
+  const idx=v=>v==null?"&ndash;":esc(String(v));
+  const delta=x=>x.delta==null?"":` <span class="${x.delta>=0?"pass":"err"}">(${x.delta>=0?"+":""}${esc(String(x.delta))})</span>`;
+  el.innerHTML="<table><tr><th>Fix</th><th>When</th><th>By</th><th>Before</th><th>After</th><th>Status</th></tr>"+
+   h.map(x=>`<tr><td>${esc(x.title||x.remediation_id)}<br><span style="color:var(--dim)">${esc(x.remediation_id)}</span></td>`+
+    `<td>${when(x)?esc(new Date(when(x)*1000).toLocaleString()):"&ndash;"}</td>`+
+    `<td>${esc(x.actor||"unknown")}</td><td>${idx(x.before_index)}</td>`+
+    `<td>${idx(x.after_index)}${delta(x)}</td><td>${esc(x.status||"")}</td></tr>`).join("")+"</table>";}
+ catch(e){el.textContent="unavailable"}}
 async function loadCoverage(){
  const fw=(document.getElementById("covfw")||{}).value||"cis-ubuntu22";
  const sum=document.getElementById("covsum"),un=document.getElementById("covunmapped");
  try{const c=await api("/api/compliance/controls?framework="+encodeURIComponent(fw));
   const mapped=Object.keys(c.mapping||{}).length;
   const unmapped=Object.entries(c.unmapped||{}).sort((a,b)=>a[0].localeCompare(b[0]));
-  sum.innerHTML=`<b>${esc(c.benchmark)}</b> &mdash; ${mapped} mapped test IDs, ${unmapped.length} extended (non-CIS) checks`;
+  const statement=c.coverage_statement?"<p class='hist'>"+esc(c.coverage_statement)+"</p>":"";
+  sum.innerHTML=`<b>${esc(c.benchmark)}</b> &mdash; ${mapped} mapped test IDs, ${unmapped.length} extended (non-CIS) checks`+statement;
   un.innerHTML=unmapped.length?("<table><tr><th>Test ID</th><th>Why it is unmapped</th></tr>"+
    unmapped.map(([tid,why])=>`<tr><td><code>${esc(tid)}</code></td><td>${esc(why)}</td></tr>`).join("")+
    "</table>"):"<p class='hist'>no unmapped checks for this framework</p>";}
  catch(e){sum.textContent="unavailable";un.textContent=""}}
+async function loadTrendHosts(){
+ const sel=document.getElementById("cthost");
+ if(!sel)return;
+ try{const hs=await api("/api/hosts");
+  sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)}</option>`).join(""):"";
+  if(hs.length)loadComplianceTrend();else document.getElementById("ctsum").textContent="no saved hosts yet \u2014 add one under Saved hosts below to track compliance";}
+ catch(e){document.getElementById("ctsum").textContent="unavailable"}}
+async function loadComplianceTrend(){
+ const host=(document.getElementById("cthost")||{}).value||"";
+ const fw=(document.getElementById("ctfw")||{}).value||"auto";
+ const sum=document.getElementById("ctsum"),delta=document.getElementById("ctdelta"),
+  pts=document.getElementById("ctpoints");
+ if(!host){sum.textContent="select a host \u2014 add one under Saved hosts below";delta.textContent="";pts.textContent="";return}
+ try{const t=await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+
+   "/trend?framework="+encodeURIComponent(fw)+"&limit=20");
+  const p=t.points||[];
+  if(!p.length){sum.textContent="no completed reports for this host \u2014 run a scan to start the trend";delta.textContent="";pts.textContent="";return}
+  const last=p[p.length-1],d=t.delta||{};
+  const overall=d.overall;
+  const tag=overall==null?"":` <span class="${overall>=0?"pass":"err"}">${overall>=0?"+":""}${overall}</span>`;
+  sum.innerHTML=`<b>${esc(last.framework)}</b> &mdash; ${p.length} report${p.length===1?"":"s"}, latest score ${last.overall_score??"&ndash;"}${tag}`;
+  const titles=t.section_titles||{};
+  const secs=Object.entries(d.sections||{}).sort((a,b)=>a[0].localeCompare(b[0]));
+  delta.innerHTML=secs.length?("<table><tr><th>Section</th><th>Change</th></tr>"+
+   secs.map(([k,v])=>`<tr><td>${esc(titles[k]||k)}</td>`+
+    `<td class="${v==null?"":(v>=0?"pass":"err")}">${v==null?"&ndash;":(v>=0?"+":"")+v}</td></tr>`).join("")+
+   "</table>"):"";
+  pts.innerHTML="<table><tr><th>Report</th><th>When</th><th>Score</th></tr>"+
+   p.slice().reverse().map(x=>`<tr><td><a onclick="viewReport('${esc(x.report_id||"")}');return false">${esc(x.report_id)}</a></td>`+
+    `<td>${new Date((x.created_at||0)*1000).toLocaleString()}</td>`+
+    `<td class="${lvl(x.overall_score||0)}">${x.overall_score??"&ndash;"}</td></tr>`).join("")+
+   "</table>";}
+ catch(e){sum.textContent="unavailable";delta.textContent="";pts.textContent=""}}
+async function loadWaiverHosts(){
+ const sel=document.getElementById("wvhost");
+ if(!sel)return;
+ const prev=sel.value;
+ try{const hs=await api("/api/hosts");
+  sel.innerHTML=hs.length?hs.map(h=>`<option value="${esc(h.id)}">${esc(h.name)} (${esc(h.hostname)})</option>`).join(""):"";
+  if(hs.some(h=>h.id===prev))sel.value=prev;
+  if(hs.length)loadWaivers();
+  else document.getElementById("wvlist").textContent="add a saved host and scan it before waiving a failing control";}
+ catch(e){document.getElementById("wvlist").textContent="unavailable"}}
+async function loadWaivers(){
+ const host=(document.getElementById("wvhost")||{}).value||"";
+ const fw=(document.getElementById("wvfw")||{}).value||"";
+ const only=((document.getElementById("wvstatus")||{}).value||"all")==="active";
+ const el=document.getElementById("wvlist");
+ if(!host){el.textContent="add a saved host and scan it before waiving a failing control";return}
+ try{const r=await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+
+   "/waivers?active_only="+(only?"true":"false")+"&framework="+encodeURIComponent(fw));
+  const ws=r.waivers||[];
+  if(!ws.length){el.innerHTML="no waivers for this host &mdash; choose a control with an approver and expiry to accept the risk";return}
+  el.innerHTML="<table><tr><th>Control</th><th>Framework</th><th>Status</th><th>Approver</th><th>Expires</th><th>Reason</th><th></th></tr>"+
+   ws.map(x=>`<tr><td><code>${esc(x.control)}</code></td><td>${esc(x.framework)}</td>`+
+    `<td class="${x.status==="active"?"pass":x.status==="expired"?"warn":"fail"}">${esc(x.status)}</td>`+
+    `<td>${esc(x.approver)}<br><span style="color:var(--dim)">by ${esc(x.created_by||"anonymous")}</span></td>`+
+    `<td>${esc(new Date((x.expires_at||0)*1000).toLocaleString())}</td>`+
+    `<td>${esc(x.reason)}</td>`+
+    `<td>${x.status==="active"?`<a onclick="revokeWaiver('${esc(x.id)}')">revoke</a>`:""}</td></tr>`).join("")+"</table>";}
+ catch(e){el.textContent="unavailable"}}
+async function createWaiver(){
+ const host=(document.getElementById("wvhost")||{}).value||"";
+ const fw=(document.getElementById("wvfw")||{}).value||"";
+ const control=(document.getElementById("wvcontrol")||{}).value||"";
+ const reason=(document.getElementById("wvreason")||{}).value||"";
+ const approver=(document.getElementById("wvapprover")||{}).value||"";
+ const expires=(document.getElementById("wvexpires")||{}).value||"";
+ const el=document.getElementById("wvlist");
+ if(!host){el.textContent="add a saved host and scan it before waiving a failing control";return}
+ if(!expires){el.textContent="pick an expiry date and time in the future";return}
+ try{await api("/api/compliance/v1/hosts/"+encodeURIComponent(host)+"/waivers",
+   {method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({framework:fw,control:control,reason:reason,approver:approver,
+     expires_at:new Date(expires).getTime()/1000})});
+  document.getElementById("wvcontrol").value="";
+  document.getElementById("wvreason").value="";
+  document.getElementById("wvapprover").value="";
+  document.getElementById("wvexpires").value="";
+  loadWaivers();loadAudit();}
+ catch(e){el.textContent="waiver not created: "+e.message}}
+async function revokeWaiver(id){
+ try{await api("/api/compliance/v1/waivers/"+encodeURIComponent(id),{method:"DELETE"});
+  loadWaivers();loadAudit();}
+ catch(e){document.getElementById("wvlist").textContent="waiver not revoked: "+e.message}}
 async function showTrend(id,name){
  const t=await api("/api/hosts/"+id+"/trend?limit=100");
  const el=document.getElementById("trend");
- if(!t.length){el.innerHTML="<p class='hist'>no reports yet for "+esc(name)+"</p>";return}
+ if(!t.length){el.innerHTML="<p class='hist'>no reports yet for "+esc(name)+" &mdash; run a scan to build the trend</p>";return}
  const W=520,H=160,P=28,vals=t.map(x=>x.hardening_index??0);
  const pts=vals.map((v,i)=>[P+i*(W-2*P)/Math.max(1,vals.length-1),H-P-v/100*(H-2*P)]);
+ const rid=i=>esc(t[i].report_id||"");
  el.innerHTML=`<h4>${esc(name)} hardening trend</h4>`+
   `<svg width="${W}" height="${H}" style="background:#0d1117;border:1px solid var(--line);border-radius:6px">`+
   `<line x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}" stroke="#30363d"/>`+
   `<polyline fill="none" stroke="#58a6ff" stroke-width="2" points="${pts.map(p=>p.join(",")).join(" ")}"/>`+
-  pts.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="3" fill="${vals[i]>=75?"#3fb950":vals[i]>=60?"#d29922":"#f85149"}"><title>${vals[i]} @ ${esc(t[i].report_id||"")}</title></circle>`).join("")+
-  `</svg>`}
+  pts.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="3" fill="${vals[i]>=75?"#3fb950":vals[i]>=60?"#d29922":"#f85149"}" style="cursor:pointer" role="button" tabindex="0" aria-label="Open report ${rid(i)} with index ${vals[i]}" onclick="viewReport('${rid(i)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();viewReport('${rid(i)}')}"><title>${vals[i]} @ ${rid(i)}</title></circle>`).join("")+
+  `</svg>`+
+  `<div class="hist" style="margin-top:8px">`+
+  t.slice().reverse().map(x=>`<div><a href="#" onclick="viewReport('${esc(x.report_id||"")}');return false">${esc(x.created_at?new Date(x.created_at*1000).toLocaleString():"unknown time")}</a> &mdash; index <b>${x.hardening_index??"&ndash;"}</b> &mdash; ${esc(x.status||"")}</div>`).join("")+
+  `</div>`}
 let hmData=null,hmMode="host";
 function hmTreemap(items,x,y,w,h,out){
  items=(items||[]).filter(i=>i&&i.value>0).slice().sort((a,b)=>b.value-a.value);
@@ -1645,7 +2038,7 @@ function hmRender(el){
  if(!hmData)return;
  const groups=(hmData.groups||[]).filter(g=>g.tiles&&g.tiles.length);
  if(!groups.length){
-  el.innerHTML='<div class="hmempty">no reports yet &mdash; scan a host to populate the heatmap</div>';
+  el.innerHTML='<div class="hmempty">no reports yet &mdash; add a saved host and scan it to populate the heatmap</div>';
   document.getElementById("hmlegend").textContent="";return}
  document.getElementById("hmlegend").textContent=hmMode==="host"
   ?"size = findings + 1 · colour = hardening index · click a tile for trend"
@@ -1672,7 +2065,12 @@ function hmRender(el){
    d.style.background=t.color||"#30363d";
    d.title=(t.label||"")+" — "+(t.sublabel||"")+"\\n"+
     (t.hosts||[]).map(x=>x.name+" ("+x.status+")").join("\\n");
+   d.setAttribute("role","button");
+   d.setAttribute("tabindex","0");
+   d.setAttribute("aria-label",(t.label||"tile")+" — "+(t.sublabel||""));
    d.onclick=(function(tile){return function(){hmSelect(tile)}})(t);
+   d.onkeydown=(function(tile){return function(e){
+    if(e.key==="Enter"||e.key===" "){e.preventDefault();hmSelect(tile)}}})(t);
    const lab=document.createElement("div");lab.className="hmlabel";
    lab.textContent=t.label||"";d.appendChild(lab);
    const sub=document.createElement("div");sub.className="hmsub";
@@ -1703,7 +2101,7 @@ async function loadScheds(){
    `${x.has_webhook?" (webhook)":""} &mdash; next:${x.next_run?new Date(x.next_run*1000).toLocaleString():"?"}`+
    ` <a onclick="runSched('${x.id}')">run now</a> `+
    `<a onclick="toggleSched('${x.id}',${x.enabled?0:1})">${x.enabled?"disable":"enable"}</a> `+
-   `<a onclick="delSched('${x.id}')">delete</a></div>`).join(""):"no schedules yet";}
+   `<a onclick="delSched('${x.id}')">delete</a></div>`).join(""):"no schedules yet &mdash; pick a saved host above and add a cron to run scans automatically";}
  catch(e){document.getElementById("scheds").textContent="unavailable"}}
 async function addSched(){
  const b={host_id:schedhost.value,name:schedname.value,cron:schedcron.value,
@@ -1751,24 +2149,38 @@ async function loadReports(){
    `<div><a onclick="viewReport('${x.id}')">${esc(x.hostname)}</a> &mdash; ${x.status}`+
    (x.hardening_index!=null?` &mdash; <b>${x.hardening_index}/100</b>`:"")+
    ` <a onclick="setDiff('A','${x.id}')">A</a> <a onclick="setDiff('B','${x.id}')">B</a> `+
-   (x.host_id?`<a onclick="showComp('${x.host_id}')">compliance</a> `:"")+
+   (x.host_id?`<a onclick="showComp('${x.host_id}','${x.id}')">compliance</a> `:"")+
    `<a onclick="proposeFixes('${x.id}')">fix</a> `+
-   `<a onclick="delReport('${x.id}')">delete</a></div>`).join(""):"no saved reports yet";}
+   `<a onclick="delReport('${x.id}')">delete</a></div>`).join(""):"no saved reports yet &mdash; run a scan or adjust the filters to find one";}
  catch(e){document.getElementById("reps").textContent="unavailable"}}
 async function viewReport(id){const r=await api("/api/reports/"+id);
  window._repHost=r.host_id||null;
  if(r.report)render(r.report);else status("report has no payload")}
-async function proposeFixes(id){
- const ps=await api("/api/reports/"+id+"/remediations",{method:"POST"});
- if(!ps.length){status("no safe fixes proposed for this report");return}
+async function proposeFixes(id,only){
+ let ps=await api("/api/reports/"+id+"/remediations",{method:"POST"});
+ if(only)ps=ps.filter(p=>p.remediation_id===only);
+ if(!ps.length){status(only?"no matching fix proposed for this control":"no safe fixes proposed for this report");return}
  window._props=Object.fromEntries(ps.map(p=>[p.proposal_id,p]));
  document.getElementById("diff").innerHTML="<h3>Proposed fixes (dry-run — nothing executed)</h3>"+
   ps.map(p=>`<div class="card"><b>${esc(p.title)}</b> `+
-   `<span class="chip">${p.risk}</span> <span class="chip">${esc(p.test_id)} ${esc(p.item)}</span>`+
+   (p.risk_badges||[p.risk]).map(b=>`<span class="chip">${esc(b)}</span>`).join(" ")+
+   ` <span class="chip">${esc(p.test_id)} ${esc(p.item)}</span>`+
    (p.requires_confirmation?`<span class="chip">typed confirmation</span>`:"")+
    `<p class="hist">${esc(p.description)}<br>Preconditions: ${esc(p.preconditions)}</p>`+
    `<pre>${esc(p.script.join("\\n"))}</pre>`+
+   `<div class="hist" id="fixprev-${p.proposal_id}"></div>`+
+   `<button onclick="previewFix('${p.proposal_id}')">Preview diff</button> `+
    `<button onclick="approveFix('${p.proposal_id}')">Approve &amp; apply</button></div>`).join("");}
+async function previewFix(pid){
+ const pw=prompt("SSH/sudo password for read-only preview (empty for key-auth hosts):","")||"";
+ const hid=window._repHost||(hostsel.value||prompt("Host id to preview:","")||"");
+ if(!hid){status('<span class="err">no host selected</span>');return}
+ const out=document.getElementById("fixprev-"+pid);
+ try{const r=await api("/api/remediations/"+pid+"/preview",{method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({host_id:hid,password:pw})});
+  if(out)out.innerHTML=r.diff?`<pre>${esc(r.diff)}</pre>`:"no file change would be made"}
+ catch(e){if(out)out.textContent="preview failed: "+e.message}}
 async function approveFix(pid){
  const prop=(window._props||{})[pid]||{};
  let confirmation="";
@@ -1800,19 +2212,29 @@ async function setDiff(which,id){
  document.getElementById("cmpstat").textContent=
   (which==="A"?"baseline A":"current B")+": "+(picked?picked.text:"");
  document.getElementById("cmpout").scrollIntoView({behavior:"smooth",block:"nearest"})}
-async function showComp(hostId){
+async function showComp(hostId,reportId){
  const fw=(document.getElementById("compfw")||{}).value||"auto";
  const c=await api("/api/hosts/"+hostId+"/compliance?framework="+fw);
+ const rid=reportId||c.report_id||"";
+ window._repHost=hostId;
+ const fixes=x=>{
+  const links=(x.remediations||[]).map(r=>rid
+   ?`<a onclick="proposeFixes('${esc(rid)}','${esc(r.id)}');return false">${esc(r.title)}</a> <span style="color:var(--dim)">${esc(r.id)}</span>`
+   :`${esc(r.title)} <span style="color:var(--dim)">${esc(r.id)}</span>`).join("<br>");
+  return links||(x.status==="fail"||x.status==="warn"?'<span style="color:var(--dim)">no matching fix in catalog</span>':"")};
  const rows=c.controls.map(x=>`<tr><td>${esc(x.control)}<br><span style="color:var(--dim)">${esc(x.title)}</span></td>`+
-  `<td>${x.level}</td><td class="${x.status}"><b>${esc(String(x.status).toUpperCase())}</b></td>`+
-  `<td>${x.score??"n/a"}</td><td>${x.tests.map(t=>esc(t.test_id)).join(", ")}</td></tr>`).join("");
+  `<td>${x.level}</td><td class="${x.waived?"":x.status}">${x.waived
+   ?`<span class="chip">waived</span><br><span style="color:var(--dim)">${esc((x.waiver||{}).approver||"")} until ${esc(new Date(((x.waiver||{}).expires_at||0)*1000).toLocaleDateString())}</span>`
+   :`<b>${esc(String(x.status).toUpperCase())}</b>`}</td>`+
+  `<td>${x.score??"n/a"}</td><td>${x.tests.map(t=>esc(t.test_id)).join(", ")}</td>`+
+  `<td>${fixes(x)}</td></tr>`).join("");
  const secs=Object.entries(c.sections).map(([k,v])=>
   `<tr><td>${esc(v.section)}</td><td class="${v.score==null?"unknown":v.score>=75?"pass":v.score>=60?"warn":"fail"}"><b>${v.score??"n/a"}</b></td><td>${v.controls}</td></tr>`).join("");
  document.getElementById("diff").innerHTML=
   `<h3>CIS compliance: <span class="score ${c.overall_score==null?"unknown":lvl(c.overall_score)}">${c.overall_score??"n/a"}/100</span></h3>`+
-  `<p class="hist">${esc(c.benchmark)} &mdash; coverage ${c.coverage.mapped_checks}/${c.coverage.total_checks} checks (${c.coverage.percent}%) &mdash; ${c.extended.length} extended (non-CIS) checks</p>`+
+  `<p class="hist">${esc(c.benchmark)} &mdash; coverage ${c.coverage.mapped_checks}/${c.coverage.total_checks} checks (${c.coverage.percent}%) &mdash; ${c.extended.length} extended (non-CIS) checks &mdash; ${(c.waivers_applied||[]).length} active waivers</p>`+
   `<h4>By section</h4><table><tr><th>Section</th><th>Score</th><th>Controls</th></tr>${secs}</table>`+
-  `<h4>Controls</h4><table><tr><th>Control</th><th>Level</th><th>Status</th><th>Score</th><th>Tests</th></tr>${rows}</table>`}
+  `<h4>Controls</h4><table><tr><th>Control</th><th>Level</th><th>Status</th><th>Score</th><th>Tests</th><th>Fixes</th></tr>${rows}</table>`}
 async function runDiff(){
  const a=document.getElementById("cmpA").value;
  const b=document.getElementById("cmpB").value;
@@ -1860,10 +2282,10 @@ function render(r){
     onclick="dl()">Download JSON</button>
    <button style="margin:0 0 0 12px;padding:4px 10px;font-size:12px"
     onclick="printReport()">Print report</button></h3>
-  <div class="toolbar"><select id="f" onchange="flt()"><option value="">all</option>
+  <div class="toolbar"><select id="f" onchange="flt()" aria-label="Filter checks by status"><option value="">all</option>
   <option value="fail">fail</option><option value="warn">warn</option>
   <option value="pass">pass</option><option value="unknown">unknown</option></select>
-  <input id="q" placeholder="filter text or test id&hellip;" oninput="flt()"></div>
+  <input id="q" placeholder="filter text or test id&hellip;" oninput="flt()" aria-label="Filter checks by text or test ID"></div>
   <table id="ct"><tr><th>Status</th><th>Test</th><th>Item</th><th>Details</th><th>Fix</th></tr>
   ${(r.checks||[]).map(c=>`<tr data-s="${c.status}"
    data-t="${esc((c.item+" "+c.details+" "+(c.test_id||"")).toLowerCase())}">
@@ -1885,7 +2307,7 @@ function runSearch(){clearTimeout(searchTimer);
 async function doSearch(){
  const q=(document.getElementById("searchq").value||"").trim();
  const el=document.getElementById("searchres");
- if(!q){el.innerHTML="";return}
+ if(!q){el.innerHTML="type a hostname, test ID or CVE to search saved data";return}
  try{const r=await api("/api/search?q="+encodeURIComponent(q));
   const parts=[];
   if(r.hosts.length)parts.push("<b>Hosts</b><br>"+r.hosts.map(x=>
@@ -1899,12 +2321,28 @@ async function doSearch(){
     x.checks.map(c=>esc(c.test_id||"")+" "+esc(c.item||"")).join(", "):"")).join("<br>"));
   if(r.checks.length)parts.push("<b>Checks</b><br>"+r.checks.map(c=>
    `<code>${esc(c.test_id)}</code> ${esc(c.name)}`).join("<br>"));
-  el.innerHTML=parts.length?parts.join("<br><br>"):"no matches";}
+  el.innerHTML=parts.length?parts.join("<br><br>"):"no matches &mdash; try a hostname, test ID or CVE prefix";}
  catch(e){el.innerHTML='<span class="err">'+esc(e.message)+"</span>"}}
+function enhanceLinks(root){
+ (root||document).querySelectorAll("a[onclick]:not([href])").forEach(a=>{
+  if(!a.hasAttribute("tabindex"))a.setAttribute("tabindex","0");
+  if(!a.hasAttribute("role"))a.setAttribute("role","link");
+  if(!a.hasAttribute("aria-label"))a.setAttribute("aria-label",a.textContent.trim()||"action")});
+}
+document.addEventListener("keydown",e=>{
+ const a=e.target&&e.target.closest?e.target.closest("a[onclick]:not([href])"):null;
+ if(a&&(e.key==="Enter"||e.key===" ")){e.preventDefault();a.click()}});
+if(window.MutationObserver){
+ new MutationObserver(muts=>{
+  for(const m of muts)for(const n of m.addedNodes){
+   if(n.nodeType!==1)continue;
+   if(n.matches&&n.matches("a[onclick]:not([href])"))enhanceLinks(n.parentNode);
+   else enhanceLinks(n)}}).observe(document.body,{childList:true,subtree:true})}
 document.addEventListener("keydown",e=>{
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){
   const el=document.getElementById("searchq");
   if(el){e.preventDefault();el.focus();el.select()}}});
+enhanceLinks(document);
 initTheme();
 loadHist();
 loadHosts();
@@ -1912,7 +2350,11 @@ loadCompareHosts();
 restoreReportFilters();
 loadReports();
 loadFleet();
+loadRemediationMetrics();
+loadRemediationHistoryHosts();
 loadCoverage();
+loadWaiverHosts();
+loadTrendHosts();
 loadHeatmap();
 loadScheds();
 loadTokens();
@@ -2307,7 +2749,7 @@ def api_start_scan(
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             params = run_params
-            job = start_scan({**base, "password": secret})
+            job = start_scan({**base, "password": secret}, priority=data.priority)
         else:
             params = {
                 "hostname": data.hostname,
@@ -2316,7 +2758,7 @@ def api_start_scan(
                 "key_path": "",
                 **overrides,
             }
-            job = start_scan(params)
+            job = start_scan(params, priority=data.priority)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Own thread (not BackgroundTasks): deterministic under both uvicorn
@@ -2422,6 +2864,28 @@ def api_get_scan(job_id: str) -> ScanJobPublic:
     return _public_job(job, include_report=True)
 
 
+@app.get(
+    "/api/scans/{job_id}/events",
+    dependencies=_guarded,
+    summary="Live scan progress as Server-Sent Events",
+)
+def api_scan_events(job_id: str) -> StreamingResponse:
+    """Stream ``status`` frames until the scan finishes.
+
+    Clients that can use ``EventSource`` should connect here instead of
+    polling ``GET /api/scans/{id}`` every second. Pass the bearer token as
+    ``?token=...`` because browser EventSource cannot set headers. The
+    stream never includes credentials or the report body.
+    """
+    if get_job(job_id) is None:
+        raise HTTPException(status_code=404, detail="unknown scan id")
+    return StreamingResponse(
+        _scan_event_stream(job_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.delete(
     "/api/scans/{job_id}",
     dependencies=_guarded,
@@ -2433,6 +2897,41 @@ def api_delete_scan(job_id: str, actor: str = Depends(require_token)) -> dict:
         raise HTTPException(status_code=404, detail="unknown scan id")
     _audit(actor, "scan.delete", "scan", job_id)
     return {"deleted": job_id}
+
+
+@app.post(
+    "/api/scans/{job_id}/cancel",
+    dependencies=_guarded,
+    response_model=ScanJobPublic,
+    summary="Cancel a queued or running scan",
+)
+def api_cancel_scan(job_id: str, actor: str = Depends(require_token)) -> ScanJobPublic:
+    """Cancel a queued scan immediately or request a running scan to discard.
+
+    Queued jobs never start. Running jobs finish their current SSH operation
+    but their result is discarded and the job becomes ``canceled`` instead of
+    ``done`` (the remote command is cooperative, not forcefully killed).
+    Already-terminal jobs return ``409``.
+    """
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="unknown scan id")
+        if job.status in TERMINAL_JOB_STATUSES:
+            raise HTTPException(status_code=409, detail="scan already finished")
+        job.cancel_requested = True
+        job._cancel_event.set()
+        if job.status == "queued":
+            job.status = "canceled"
+            job.progress = "canceled"
+            job.finished_at = time.time()
+            job.error = "canceled"
+            state = "queued"
+        else:
+            job.progress = "cancelling"
+            state = "running"
+    _audit(actor, "scan.cancel", "scan", job_id, state)
+    return _public_job(job)
 
 
 @app.get(
@@ -2503,7 +3002,7 @@ def _compliance_controls_payload(framework: str) -> dict:
         active = framework_by_ref(framework)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="unknown framework") from exc
-    return {
+    payload = {
         "benchmark": f"{active.title} {active.version}",
         "framework": active.id,
         "framework_ref": active.ref,
@@ -2517,36 +3016,218 @@ def _compliance_controls_payload(framework: str) -> dict:
         },
         "unmapped": active.unmapped,
     }
+    if active.coverage_statement:
+        payload["coverage_statement"] = active.coverage_statement
+    return payload
 
 
-def _host_compliance_payload(host_id: str, framework: str) -> dict:
-    """Shared host-score payload for legacy and v1 compliance routes."""
+def _latest_completed_report_entry(host_id: str) -> tuple[str, dict] | None:
+    """Newest completed stored report id and payload for a host, if any."""
     import json as _json
 
-    from .compliance import compliance_summary, framework_by_ref
-
-    if framework != "auto":
-        try:
-            framework_by_ref(framework)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="unknown framework") from exc
-    if not get_store().get_host(host_id):
-        raise HTTPException(status_code=404, detail="unknown host")
-    latest = None
     for row in get_store().list_reports(host_id, limit=20):
         if row["status"] == "done":
             full = get_store().get_report(row["id"])
             if full and full.get("report_json"):
-                latest = _json.loads(full["report_json"])
-                break
+                parsed: dict = _json.loads(full["report_json"])
+                return str(row["id"]), parsed
+    return None
+
+
+def _latest_completed_report(host_id: str) -> dict | None:
+    """Newest completed stored report payload for a host, if any."""
+    entry = _latest_completed_report_entry(host_id)
+    return entry[1] if entry else None
+
+
+def _check_compliance_framework(framework: str) -> None:
+    """Reject an unknown framework id before loading a report."""
+    from .compliance import framework_by_ref
+
+    if framework == "auto":
+        return
+    try:
+        framework_by_ref(framework)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="unknown framework") from exc
+
+
+def _normalize_waiver_framework(framework: str) -> str:
+    """Resolve a waiver framework id/ref; auto is not valid for a waiver."""
+    from .compliance import framework_by_ref
+
+    if framework.strip() == "auto":
+        raise HTTPException(
+            status_code=400, detail="framework must be explicit for waivers"
+        )
+    try:
+        return framework_by_ref(framework).id
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="unknown framework") from exc
+
+
+def _public_waiver(row: dict, now: float | None = None) -> dict:
+    """Operator-facing waiver metadata with a computed lifecycle status."""
+    from .compliance import waiver_status
+
+    return {
+        "id": str(row["id"]),
+        "host_id": str(row["host_id"]),
+        "framework": str(row["framework"]),
+        "control": str(row["control"]),
+        "reason": str(row["reason"]),
+        "approver": str(row["approver"]),
+        "created_by": str(row.get("created_by", "")),
+        "created_at": float(row["created_at"]),
+        "expires_at": float(row["expires_at"]),
+        "revoked_at": row.get("revoked_at"),
+        "revoked_by": str(row.get("revoked_by", "")),
+        "status": waiver_status(row, now),
+    }
+
+
+def _host_waivers(host_id: str, active_only: bool = False) -> list[dict]:
+    """All or only currently active waivers stored for one host."""
+    return get_store().list_compliance_waivers(host_id, active_only=active_only)
+
+
+def _host_compliance_payload(host_id: str, framework: str) -> dict:
+    """Shared host-score payload for legacy and v1 compliance routes."""
+    from .compliance import compliance_summary
+
+    _check_compliance_framework(framework)
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    latest = _latest_completed_report_entry(host_id)
+    if latest is None:
+        raise HTTPException(status_code=409, detail="no completed report")
+    report_id, report = latest
+    try:
+        result = compliance_summary(
+            report, framework, waivers=_host_waivers(host_id, active_only=True)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result["host_id"] = host_id
+    result["report_id"] = report_id
+    return result
+
+
+def _host_compliance_evidence_payload(
+    host_id: str, framework: str, redact: str
+) -> dict:
+    """Per-control evidence payload with optional redaction."""
+    from .compliance import compliance_evidence
+    from .redaction import parse_redact_kinds
+
+    _check_compliance_framework(framework)
+    try:
+        kinds = parse_redact_kinds(redact)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    latest = _latest_completed_report(host_id)
     if latest is None:
         raise HTTPException(status_code=409, detail="no completed report")
     try:
-        result = compliance_summary(latest, framework)
+        result = compliance_evidence(
+            latest,
+            framework,
+            kinds,
+            waivers=_host_waivers(host_id, active_only=True),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     result["host_id"] = host_id
     return result
+
+
+def _host_compliance_trend_payload(host_id: str, framework: str, limit: int) -> dict:
+    """Score a host's recent completed reports, oldest first, with deltas."""
+    import json as _json
+
+    from .compliance import compliance_trend
+
+    _check_compliance_framework(framework)
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    entries = []
+    for row in get_store().list_reports(host_id, limit=min(500, limit * 2)):
+        if row["status"] != "done":
+            continue
+        full = get_store().get_report(row["id"])
+        if full and full.get("report_json"):
+            entries.append(
+                {
+                    "report_id": row["id"],
+                    "created_at": row["created_at"],
+                    "report": _json.loads(full["report_json"]),
+                }
+            )
+        if len(entries) >= limit:
+            break
+    if not entries:
+        raise HTTPException(status_code=409, detail="no completed report")
+    return compliance_trend(
+        entries,
+        framework,
+        limit,
+        waivers=_host_waivers(host_id, active_only=True),
+    )
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}/trend",
+    summary="Compliance score trend for a host's recent reports (API v1)",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host_trend(
+    host_id: str,
+    framework: str = "auto",
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """Score-over-time points and per-section deltas under the v1 namespace."""
+    return {
+        "api_version": "v1",
+        "host_id": host_id,
+        **_host_compliance_trend_payload(host_id, framework, limit),
+    }
+
+
+@app.get(
+    "/api/hosts/{host_id}/compliance/trend",
+    summary="Compliance score trend for a host's recent reports (legacy alias)",
+    dependencies=_guarded,
+)
+def api_host_compliance_trend(
+    host_id: str,
+    framework: str = "auto",
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """Legacy alias for the versioned host compliance trend route."""
+    return _host_compliance_trend_payload(host_id, framework, limit)
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}/evidence",
+    summary="Per-control evidence for a host's latest report (API v1)",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host_evidence(
+    host_id: str,
+    framework: str = "auto",
+    redact: str = "",
+) -> dict:
+    """Export the evidence behind each control verdict (optionally redacted).
+
+    ``redact`` accepts the same comma-separated kinds as the CLI
+    ``--redact`` flag (``hosts``, ``ips``, ``users``).
+    """
+    return {
+        "api_version": "v1",
+        **_host_compliance_evidence_payload(host_id, framework, redact),
+    }
 
 
 @app.get(
@@ -2599,6 +3280,136 @@ def api_compliance_v1_host(host_id: str, framework: str = "auto") -> dict:
 def api_host_compliance(host_id: str, framework: str = "auto") -> dict:
     """Score the host's latest completed report (auto-detects distro)."""
     return _host_compliance_payload(host_id, framework)
+
+
+@app.get(
+    "/api/compliance/v1/hosts/{host_id}/waivers",
+    summary="List compliance risk-acceptance waivers for a host (API v1)",
+    dependencies=_guarded,
+)
+def api_compliance_v1_host_waivers(
+    host_id: str,
+    framework: str = "",
+    active_only: bool = False,
+) -> dict:
+    """List waivers with computed active/expired/revoked lifecycle status."""
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    normalized = _normalize_waiver_framework(framework) if framework else None
+    rows = get_store().list_compliance_waivers(
+        host_id, framework=normalized, active_only=active_only
+    )
+    return {
+        "api_version": "v1",
+        "host_id": host_id,
+        "waivers": [_public_waiver(row) for row in rows],
+    }
+
+
+@app.post(
+    "/api/compliance/v1/hosts/{host_id}/waivers",
+    summary="Create a time-boxed compliance waiver (API v1)",
+    dependencies=_guarded,
+    status_code=201,
+)
+def api_create_compliance_waiver(
+    host_id: str,
+    data: ComplianceWaiverCreate,
+    actor: str = Depends(require_token),
+) -> dict:
+    """Risk-accept one control until ``expires_at`` with a named approver."""
+    import math
+
+    from .compliance import framework_by_ref
+
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    framework = _normalize_waiver_framework(data.framework)
+    active = framework_by_ref(framework)
+    control = data.control.strip()
+    known_controls = set(active.titles)
+    known_controls.update(
+        name for mappings in active.mapping.values() for name, _level in mappings
+    )
+    if control not in known_controls:
+        raise HTTPException(status_code=400, detail="unknown control for framework")
+    reason = data.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="reason is required")
+    approver = data.approver.strip()
+    if not approver:
+        raise HTTPException(status_code=400, detail="approver is required")
+    now = time.time()
+    if not math.isfinite(data.expires_at) or data.expires_at <= now:
+        raise HTTPException(status_code=400, detail="expires_at must be in the future")
+    existing = get_store().list_compliance_waivers(
+        host_id, framework=framework, active_only=True
+    )
+    if any(row["control"] == control for row in existing):
+        raise HTTPException(
+            status_code=409, detail="active waiver already exists for this control"
+        )
+    created = get_store().create_compliance_waiver(
+        host_id,
+        framework,
+        control,
+        reason,
+        approver,
+        data.expires_at,
+        created_by=actor,
+    )
+    _audit(
+        actor,
+        "compliance.waiver.create",
+        "host",
+        host_id,
+        json.dumps(
+            {
+                "waiver_id": created["id"],
+                "framework": framework,
+                "control": control,
+                "approver": approver,
+                "expires_at": data.expires_at,
+                "reason": reason,
+            },
+            sort_keys=True,
+        ),
+    )
+    return {"api_version": "v1", "waiver": _public_waiver(created)}
+
+
+@app.delete(
+    "/api/compliance/v1/waivers/{waiver_id}",
+    summary="Revoke a compliance waiver (API v1)",
+    dependencies=_guarded,
+)
+def api_revoke_compliance_waiver(
+    waiver_id: str, actor: str = Depends(require_token)
+) -> dict:
+    """Revoke an active waiver immediately and record who did it."""
+    row = get_store().get_compliance_waiver(waiver_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="unknown waiver")
+    if row.get("revoked_at") is not None:
+        raise HTTPException(status_code=409, detail="waiver already revoked")
+    updated = get_store().revoke_compliance_waiver(waiver_id, revoked_by=actor)
+    assert updated is not None
+    _audit(
+        actor,
+        "compliance.waiver.revoke",
+        "host",
+        str(row["host_id"]),
+        json.dumps(
+            {
+                "waiver_id": waiver_id,
+                "framework": row["framework"],
+                "control": row["control"],
+                "approver": row["approver"],
+            },
+            sort_keys=True,
+        ),
+    )
+    return {"api_version": "v1", "waiver": _public_waiver(updated)}
 
 
 def _host_public(row: dict) -> HostPublic:
@@ -2977,7 +3788,7 @@ def api_delete_stored_report(
 def api_get_stored_report_rendered(
     report_id: str, format: str = "json"  # pylint: disable=redefined-builtin
 ) -> Response:
-    """Stored report rendered as json, md or text."""
+    """Stored report rendered as json, md, text, html or pdf."""
     import json as _json
 
     row = get_store().get_report(report_id)
@@ -3149,6 +3960,23 @@ def api_host_trend(host_id: str, limit: int = 100) -> list[dict]:
 
 
 @app.get(
+    "/api/hosts/{host_id}/remediation-history",
+    summary="Per-host remediation history",
+    dependencies=_guarded,
+)
+def api_host_remediation_history(
+    host_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict]:
+    """Remediation attempts for a saved host with before/after index."""
+    from .remediations import remediation_history
+
+    if not get_store().get_host(host_id):
+        raise HTTPException(status_code=404, detail="unknown host")
+    return remediation_history(get_store(), host_id, limit)
+
+
+@app.get(
     "/api/search",
     summary="Search hosts, reports, check IDs and CVE strings",
     dependencies=_guarded,
@@ -3269,16 +4097,32 @@ def api_remediation_catalog() -> list[dict]:
             "id": r.id,
             "title": r.title,
             "risk": r.risk,
+            "risk_badges": r.badges,
+            "approval_policy": r.approval_policy,
             "description": r.description,
             "preconditions": r.preconditions,
             "services": list(r.services),
             "test_ids": r.test_ids,
             "script": list(r.script),
+            "preflight": list(r.preflight),
+            "preview_files": r.preview_files,
             "dangerous_patterns": r.dangerous_patterns,
             "requires_confirmation": r.requires_confirmation,
         }
         for r in REMEDIATIONS
     ]
+
+
+@app.get(
+    "/api/remediation/metrics",
+    summary="Remediation MTTR and fix success rate",
+    dependencies=_guarded,
+)
+def api_remediation_metrics() -> dict:
+    """Aggregate remediation outcomes from the latest 1000 audit records."""
+    from .remediations import remediation_metrics
+
+    return remediation_metrics(get_store())
 
 
 class RemediationApply(BaseModel):
@@ -3328,8 +4172,100 @@ def api_propose_remediations(
             proposal["proposal_id"],
             proposal["remediation_id"],
         )
+        _audit(
+            actor,
+            "remediation.context",
+            "remediation",
+            proposal["proposal_id"],
+            report_id,
+        )
         proposals.append(proposal)
     return proposals
+
+
+class RemediationPreviewRequest(BaseModel):
+    """Target host for a read-only dry-run diff preview (password write-only)."""
+
+    host_id: str
+    password: SecretStr | None = Field(
+        default=None,
+        description="SSH/sudo password (memory-only; key hosts may omit).",
+    )
+
+
+@app.post(
+    "/api/remediations/{proposal_id}/preview",
+    summary="Dry-run unified diff preview before applying a fix",
+    dependencies=_guarded,
+)
+def api_preview_remediation(proposal_id: str, data: RemediationPreviewRequest) -> dict:
+    """Fetch target files read-only and render the unified diff a fix would make."""
+    from .checks import _run, reset_command_cache
+    from .remediations import (
+        REMEDIATIONS,
+        preview_fetch_command,
+        preview_remediation,
+    )
+    from .ssh_client import SSHSession
+
+    with _proposals_lock:
+        proposal = _proposals.get(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="unknown proposal")
+    entry = next(
+        (r for r in REMEDIATIONS if r.id == proposal.get("remediation_id")), None
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="unknown remediation")
+    try:
+        base, run_params = resolve_host_scan(
+            data.host_id,
+            {"password": data.password.get_secret_value() if data.password else ""},
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    password = run_params.get("password", "")
+    fetched: dict[str, str] = {}
+    fetch_error = ""
+    try:
+        try:
+            with SSHSession(
+                hostname=base["hostname"],
+                username=base["username"],
+                password=password,
+                port=base["port"],
+                timeout=10.0,
+                key_path=base.get("key_path") or None,
+            ) as ssh:
+                reset_command_cache()
+                for path in entry.preview_files:
+                    code, out, err = _run(
+                        ssh,
+                        preview_fetch_command(path),
+                        password,
+                        use_cache=False,
+                    )
+                    if code == 0:
+                        fetched[path] = out
+                    elif code != 3:
+                        fetch_error = f"{path}: {(err or out)[-200:]}"
+                        break
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=f"preview fetch failed: {exc}"
+            ) from exc
+    finally:
+        _scrub_temp_key(base)
+    if fetch_error:
+        raise HTTPException(
+            status_code=502, detail=f"preview fetch failed for {fetch_error}"
+        )
+    result = preview_remediation(entry, fetched)
+    result["proposal_id"] = proposal_id
+    result["host_id"] = data.host_id
+    return result
 
 
 @app.post(
@@ -3371,13 +4307,22 @@ def api_apply_remediation(
 
     _audit(
         actor,
+        "remediation.host",
+        "remediation",
+        proposal_id,
+        data.host_id,
+    )
+    _audit(
+        actor,
         "remediation.approve",
         "remediation",
         proposal_id,
         proposal["remediation_id"],
     )
     password = run_params.get("password", "")
+    preflight_results = []
     results = []
+    failed_preflight = ""
     try:
         with SSHSession(
             hostname=base["hostname"],
@@ -3388,9 +4333,9 @@ def api_apply_remediation(
             key_path=base.get("key_path") or None,
         ) as ssh:
             reset_command_cache()
-            for line in proposal["script"]:
+            for line in proposal.get("preflight", []):
                 code, out, err = _run(ssh, line, password, use_cache=False)
-                results.append(
+                preflight_results.append(
                     {
                         "command": line,
                         "exit_code": code,
@@ -3398,8 +4343,39 @@ def api_apply_remediation(
                         "stderr": err[-500:],
                     }
                 )
+                if code != 0:
+                    failed_preflight = line
+                    break
+            if not failed_preflight:
+                for line in proposal["script"]:
+                    code, out, err = _run(ssh, line, password, use_cache=False)
+                    results.append(
+                        {
+                            "command": line,
+                            "exit_code": code,
+                            "stdout": out[-500:],
+                            "stderr": err[-500:],
+                        }
+                    )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"apply failed: {exc}") from exc
+
+    if failed_preflight:
+        _audit(
+            actor,
+            "remediation.preflight_failed",
+            "remediation",
+            proposal_id,
+            proposal["remediation_id"],
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "preflight failed; no fix commands were run",
+                "command": failed_preflight,
+                "results": preflight_results,
+            },
+        )
 
     # The fix may restart services (sshd); drop pooled sessions so the
     # verification rescan redials instead of racing a dying connection.
@@ -3425,7 +4401,11 @@ def api_apply_remediation(
     )
     worker.daemon = True
     worker.start()
-    return {"results": results, "verification_job_id": job.id}
+    return {
+        "preflight": preflight_results,
+        "results": results,
+        "verification_job_id": job.id,
+    }
 
 
 class FleetScanRequest(BaseModel):
@@ -3441,6 +4421,42 @@ class FleetScanRequest(BaseModel):
     max_concurrent: int = Field(
         default=4, ge=1, le=8, description="Cap simultaneous scans."
     )
+    priority: int = Field(
+        default=0, ge=0, le=10, description="Queue priority; higher runs first."
+    )
+    host_priorities: dict[str, int] | None = Field(
+        default=None,
+        description="Per-host priority overrides (0-10) for this fleet batch.",
+    )
+
+
+def _resolve_fleet_priorities(
+    hosts: list[dict], data: FleetScanRequest
+) -> dict[str, int]:
+    """Validate per-host priority overrides against the selected fleet."""
+    overrides = data.host_priorities
+    if overrides is None:
+        return {host["id"]: data.priority for host in hosts}
+    selected = {host["id"] for host in hosts}
+    unknown = sorted(set(overrides) - selected)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"host_priorities references unselected host(s): {', '.join(unknown)}",
+        )
+    priorities: dict[str, int] = {}
+    for host in hosts:
+        value = overrides.get(host["id"], data.priority)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= 10
+        ):
+            raise HTTPException(
+                status_code=400, detail="host_priorities values must be integers 0-10"
+            )
+        priorities[host["id"]] = value
+    return priorities
 
 
 @app.post(
@@ -3449,7 +4465,12 @@ class FleetScanRequest(BaseModel):
     dependencies=_guarded,
 )
 def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) -> dict:
-    """Start one persisted scan per host (bounded pool); returns job ids."""
+    """Queue one persisted scan per host in a bounded, priority-ordered pool.
+
+    Higher ``priority`` (or per-host ``host_priorities``) jobs are dequeued
+    first; ties keep the request order. Jobs stay ``queued`` until a worker
+    slot frees up and can be canceled through ``POST /api/scans/{id}/cancel``.
+    """
     store = get_store()
     targets = (
         [store.get_host(hid) for hid in (data.host_ids or [])]
@@ -3459,29 +4480,74 @@ def api_fleet_scan(data: FleetScanRequest, actor: str = Depends(require_token)) 
     if data.host_ids is not None and any(h is None for h in targets):
         raise HTTPException(status_code=404, detail="unknown host id")
     hosts = [h for h in targets if h is not None]
+    priorities = _resolve_fleet_priorities(hosts, data)
     secret = data.password.get_secret_value() if data.password else ""
-    slots = threading.Semaphore(min(max(1, data.max_concurrent), 8))
 
-    def _fleet_worker(job: ScanJob, params: dict, host_id: str, job_actor: str) -> None:
-        with slots:
-            _run_job(job, params, host_id, job_actor)
-
-    launched = []
+    prepared: list[tuple[dict, dict, str, int]] = []
     for host in hosts:
         try:
             base, run_params = resolve_host_scan(host["id"], {"password": secret})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        job = start_scan({**base, "password": secret})
-        worker = threading.Thread(
-            target=_fleet_worker,
-            args=(job, run_params, host["id"], actor),
-            daemon=True,
-        )
-        worker.start()
-        launched.append({"host_id": host["id"], "job_id": job.id})
-    _audit(actor, "fleet.scan", "fleet", "", f"hosts={len(launched)}")
+        prepared.append((base, run_params, host["id"], priorities[host["id"]]))
+
+    heap: list[tuple[int, int, ScanJob, dict, str]] = []
+    launched = []
+    for seq, (base, run_params, host_id, priority) in enumerate(prepared):
+        try:
+            job = start_scan({**base, "password": secret}, priority=priority)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        heapq.heappush(heap, (-priority, seq, job, run_params, host_id))
+        launched.append({"host_id": host_id, "job_id": job.id, "priority": priority})
+
+    queue_lock = threading.Lock()
+
+    def _fleet_worker() -> None:
+        while True:
+            with queue_lock:
+                if not heap:
+                    return
+                _, _, job, run_params, host_id = heapq.heappop(heap)
+            if job.status != "queued" or _job_canceled(job):
+                continue
+            _run_job(job, run_params, host_id, actor)
+
+    worker_count = min(max(1, data.max_concurrent), len(heap))
+    for _ in range(worker_count):
+        threading.Thread(target=_fleet_worker, daemon=True).start()
+    _audit(
+        actor,
+        "fleet.scan",
+        "fleet",
+        "",
+        f"hosts={len(launched)} max_concurrent={worker_count}",
+    )
     return {"jobs": launched}
+
+
+@app.get(
+    "/api/fleet/queue",
+    dependencies=_guarded,
+    response_model=list[ScanJobPublic],
+    summary="Active scan queue ordered by priority",
+)
+def api_fleet_queue() -> list[ScanJobPublic]:
+    """Running jobs first, then queued jobs by priority (higher first)."""
+    with _jobs_lock:
+        active = [
+            _jobs[job_id]
+            for job_id in _jobs_order
+            if job_id in _jobs and _jobs[job_id].status in {"queued", "running"}
+        ]
+    active.sort(
+        key=lambda job: (
+            0 if job.status == "running" else 1,
+            -job.priority,
+            job.created_at,
+        )
+    )
+    return [_public_job(job) for job in active]
 
 
 def _health_payload(sample: tuple[float, bool], *, cached: bool, port: int) -> dict:

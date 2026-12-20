@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import warnings
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Set
@@ -81,8 +82,63 @@ class ScanProfile:
     custom_settings: Dict[str, Any] = field(default_factory=dict)
 
 
+def _profile_error_is_soft(message: str) -> bool:
+    """Whether a lint error is a field ``load_profile`` normalizes.
+
+    ``fim_max_age_days`` and ``tls_cert_warn_days`` keep their documented
+    fallback instead of aborting the load. Unknown test IDs warn too:
+    they do not change the shape of the document.
+    """
+    if message.startswith("unknown test ID "):
+        return True
+    for name in ("fim_max_age_days", "tls_cert_warn_days"):
+        if message.startswith(f"'{name}' must be "):
+            return True
+        if message.startswith(f"{name} must be "):
+            return True
+    return False
+
+
+def _reject_invalid_profile(path: str | Path, data: object) -> None:
+    """Raise ValueError for bad types/fields; warn on non-fatal findings.
+
+    Fatal findings are unknown settings, wrong value types (including a
+    string ``skip_tests`` and a non-integer or non-positive
+    ``timeout`` / ``command_timeout``) and a document that is not a
+    mapping. Overlapping filters, unknown test IDs and the two freshness
+    thresholds that fall back to defaults are warnings.
+    """
+    errors, warns = lint_profile(data)
+    fatal: list[str] = []
+    for message in errors:
+        if _profile_error_is_soft(message):
+            warns.append(message)
+        else:
+            fatal.append(message)
+    for message in warns:
+        warnings.warn(f"profile {path}: {message}", UserWarning, stacklevel=3)
+    if fatal:
+        raise ValueError(f"invalid profile {path}: " + "; ".join(fatal))
+
+
 def load_profile(profile_path: str | Path) -> ScanProfile:
-    """Load a scan profile from YAML file."""
+    """Load a scan profile from a YAML file.
+
+    An empty document loads as the default profile. A document that is
+    not a mapping, an unknown setting, or a value of the wrong type
+    raises ValueError. In particular a string ``skip_tests`` is not
+    turned into a character set, and ``timeout`` / ``command_timeout``
+    must be positive integers. ``fim_max_age_days`` and
+    ``tls_cert_warn_days`` still fall back to their defaults when
+    invalid. Lint warnings, unknown test IDs and those fallbacks are
+    reported with ``warnings.warn``.
+
+    Raises:
+        ImportError: PyYAML is not installed.
+        FileNotFoundError: The profile path does not exist.
+        ValueError: The document is not a mapping or has invalid fields.
+        yaml.YAMLError: The file is not valid YAML.
+    """
     if not YAML_AVAILABLE:
         raise ImportError(
             "PyYAML is required for profile support. "
@@ -96,10 +152,13 @@ def load_profile(profile_path: str | Path) -> ScanProfile:
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
 
-    if not data:
+    if data is None:
         return ScanProfile()
 
-    # Convert lists to sets for skip/only tests
+    _reject_invalid_profile(profile_path, data)
+
+    # Convert lists to sets for skip/only tests. Validation above
+    # guarantees these are lists of strings when present.
     skip_tests = set(data.get("skip_tests", []))
     only_tests = set(data.get("only_tests", []))
     skip_categories = set(data.get("skip_categories", []))
@@ -141,9 +200,9 @@ name: custom
 description: Custom security scan profile
 
 # Skip specific tests by test ID (e.g., STOR-6310, AUTH-9328)
-skip_tests:
-  # - BOOT-5122  # Skip bootloader password check
-  # - KERN-5820  # Skip kernel hardening check
+#   - BOOT-5122  # Skip bootloader password check
+#   - KERN-5820  # Skip kernel hardening check
+skip_tests: []
 
 # Run only specific tests (if specified, all others are skipped)
 only_tests: []
@@ -372,6 +431,13 @@ def lint_profile(data: object) -> tuple[list[str], list[str]]:
                 errors.append(
                     f"tls_cert_warn_days must be 1..{MAX_TLS_CERT_WARN_DAYS} days"
                 )
+        if (
+            key in ("timeout", "command_timeout")
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+            and value < 1
+        ):
+            errors.append(f"{key} must be a positive number of seconds")
     skip = data.get("skip_tests") or []
     only = data.get("only_tests") or []
     if isinstance(skip, list) and isinstance(only, list):

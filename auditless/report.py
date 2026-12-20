@@ -12,6 +12,7 @@ from typing import Any, Iterable
 
 from . import __version__
 from .checks import CheckResult, DetailedSecurityInfo, SystemInfo
+from .report_verify import REPORT_SCHEMA_VERSION
 from .scanner import PortStatus
 
 STATUS_ICON = {
@@ -577,6 +578,7 @@ def build_report_json(
     # Build JSON structure
     report: dict[str, Any] = {
         "scan_info": {
+            "schema_version": REPORT_SCHEMA_VERSION,
             "generated_at": ts,
             "scanner": "Auditless",
             "version": __version__,

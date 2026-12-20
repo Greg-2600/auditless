@@ -28,6 +28,11 @@ runner wiring, the compliance stance, and offline test stubs.
 | `--output PATH` | Write the scaffold to a file instead of stdout |
 | `--force` | Overwrite an existing `--output` file |
 
+Registered checks appear automatically in `auditless checks list`, its
+`--format json` output, and `auditless checks show TEST-ID`; the catalog
+reads the live docstring, category and verdict paths, so there is no
+second metadata table to update.
+
 ## Where checks live
 
 - Core checks live in `auditless/checks.py`; focused modules use
@@ -156,6 +161,24 @@ pytest tests/test_check_authoring.py tests/test_checks_*.py \
 ruff check auditless tests
 black --check auditless tests
 ```
+
+## Lint enforcement
+
+A custom Pylint checker (`auditless/pylint_check_authoring.py`, loaded by
+`.pylintrc`) enforces the authoring metadata on every top-level `check_*`
+function in the `checks*.py` modules:
+
+- `W9701` (`check-authoring-missing-category`): a non-empty literal
+  `category = "..."` assignment is required.
+- `W9702` (`check-authoring-missing-test-id`): the function must be
+  registered in `CHECK_TEST_IDS` or assign a non-empty literal
+  `test_id = "..."`.
+- `W9703` (`check-authoring-missing-remediation`): every `_pass`, `_warn`,
+  `_fail` and `_unknown` call needs a non-empty remediation/recommendation
+  argument.
+
+The normal `pylint auditless/ --fail-under=10.0` gate runs these checks
+alongside the rest of the linters.
 
 ## Checklist before opening a PR
 

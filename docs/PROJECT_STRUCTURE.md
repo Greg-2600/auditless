@@ -6,6 +6,7 @@ auditless/
 │   ├── __init__.py         # Version + package docstring
 │   ├── __main__.py         # Entry point
 │   ├── check_authoring.py  # `auditless new-check` scaffold generator
+│   ├── check_catalog.py    # `auditless checks list|show` catalog
 │   ├── checks.py           # Core security checks + parallel runner
 │   ├── checks_audit.py     # Logging, auditd, logrotate, journald
 │   ├── checks_container.py # Container runtime + kubelet checks
@@ -20,6 +21,8 @@ auditless/
 │   ├── client.py           # First-party ApiClient (stdlib)
 │   ├── completions.py      # Bash/zsh/fish completion generation
 │   ├── compliance.py       # CIS mapping, catalog and scoring
+│   ├── compliance_authoring.py  # Custom framework YAML linting
+│   ├── compliance_attestation.py # Compliance PDF attestation pack
 │   ├── config.py           # Profile/configuration system
 │   ├── cron.py             # 5-field cron parser (stdlib)
 │   ├── dashboard.py        # FastAPI app + UI + all API routes
@@ -30,11 +33,15 @@ auditless/
 │   ├── heatmap.py          # Fleet heatmap aggregation
 │   ├── host_import.py      # CSV/JSON host inventory import and export
 │   ├── html_report.py      # Standalone HTML report output
+│   ├── maintenance.py      # UTC maintenance windows for alert suppression
 │   ├── notifiers.py        # Slack/Teams/PagerDuty webhook envelopes
+│   ├── pdf_report.py       # Dependency-free PDF report output
 │   ├── php_hardening.py    # PHP-FPM/opcache hardening checks
-│   ├── redaction.py        # `--redact ips,users` report redaction
+│   ├── pylint_check_authoring.py # Check-authoring Pylint rules
+│   ├── redaction.py        # `--redact hosts,ips,users` report redaction
 │   ├── remediations.py     # Fix catalog (dry-run scripts)
 │   ├── report.py           # Report formatting (text/md/json)
+│   ├── report_verify.py    # JSON report schema validation
 │   ├── sbom.py             # CycloneDX and SPDX SBOM generation
 │   ├── scanner.py          # Port scanning functionality
 │   ├── scheduler.py        # Unattended schedule loop + webhooks
@@ -53,6 +60,7 @@ auditless/
 ├── docs/                   # Documentation
 │   ├── README.md           # Documentation index
 │   ├── CHECK_AUTHORING.md  # Writing new checks
+│   ├── COMPLIANCE_AUTHORING.md  # Writing custom framework YAML
 │   ├── REMEDIATION_AUTHORING.md  # Writing new fixes
 │   ├── PROJECT_STRUCTURE.md
 │   └── adr/                # Architecture decision records
@@ -81,7 +89,7 @@ auditless/
 - **CLI Interface**: `auditless/cli.py`
 - **Security Checks**: `auditless/checks.py` plus the `checks_*.py` modules
 - **Configuration**: `auditless/config.py` (YAML profile system)
-- **Report Engine**: `auditless/report.py`, `html_report.py`, `ci_outputs.py`
+- **Report Engine**: `auditless/report.py`, `html_report.py`, `pdf_report.py`, `ci_outputs.py`
 - **Web API + UI**: `auditless/dashboard.py` (FastAPI routes and UI)
 - **Persistence**: `auditless/store.py` (SQLite + 0600 key files)
 - **Test Suite**: `tests/` (offline unit tests + optional containerized e2e)

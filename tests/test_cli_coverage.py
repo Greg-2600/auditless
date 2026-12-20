@@ -110,6 +110,71 @@ def test_main_warns_on_unloadable_profile(
     assert "Warning: Failed to load profile missing.yaml" in capsys.readouterr().out
 
 
+def test_main_warns_on_malformed_profile_yaml(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Malformed YAML warns and the scan continues without a traceback."""
+    _stub_scan(monkeypatch)
+    profile = tmp_path / "broken.yaml"
+    profile.write_text("name: [unclosed\n", encoding="utf-8")
+    output = tmp_path / "report.md"
+    assert (
+        cli.main(["h", "u", "pw", "--profile", str(profile), "--output", str(output)])
+        == 0
+    )
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert f"Warning: Failed to load profile {profile}" in captured.out
+    assert "Traceback" not in combined
+    assert output.is_file()
+
+
+def test_main_warns_on_invalid_profile_fields(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A string skip_tests warns and does not abort the scan."""
+    _stub_scan(monkeypatch)
+    profile = tmp_path / "bad.yaml"
+    profile.write_text("skip_tests: STOR-6310\n", encoding="utf-8")
+    output = tmp_path / "report.md"
+    assert (
+        cli.main(["h", "u", "pw", "--profile", str(profile), "--output", str(output)])
+        == 0
+    )
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "Warning: Failed to load profile" in captured.out
+    assert "skip_tests" in captured.out
+    assert "Traceback" not in combined
+    assert output.is_file()
+
+
+def test_is_yaml_error_matches_pyyaml() -> None:
+    """The CLI classifier accepts PyYAML errors and rejects other types."""
+    import yaml
+
+    assert cli._is_yaml_error(ValueError("nope")) is False
+    with pytest.raises(yaml.YAMLError) as exc_info:
+        yaml.safe_load("name: [unclosed\n")
+    assert cli._is_yaml_error(exc_info.value) is True
+
+
+def test_main_reraises_unexpected_profile_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only YAML, missing-file and ValueError failures are swallowed."""
+    _stub_scan(monkeypatch)
+
+    def boom(path: str) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "load_profile", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        cli.main(
+            ["h", "u", "pw", "--profile", "x.yaml", "--output", str(tmp_path / "r.md")]
+        )
+
+
 def test_main_builds_bastion_gateway(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -166,9 +231,9 @@ def test_main_returns_two_when_parser_error_is_nonfatal(
 def test_fix_cli_rejects_unknown_subcommand(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Direct fix dispatch rejects anything other than export/help."""
+    """Direct fix dispatch rejects anything other than list/export/help."""
     assert cli._fix_cli(["bogus"]) == 2
-    assert "usage: auditless fix export" in capsys.readouterr().err
+    assert "usage: auditless fix <list|export>" in capsys.readouterr().err
 
 
 def test_profile_cli_without_config_support(
@@ -271,6 +336,40 @@ def test_main_writes_standalone_html_output(
     assert "Hardening index" in document
 
 
+def test_main_writes_pdf_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--format pdf` writes a valid PDF and honours hostname redaction."""
+    _stub_scan(monkeypatch)
+    output = tmp_path / "report.pdf"
+    assert cli.main(["h", "u", "pw", "--format", "pdf", "--output", str(output)]) == 0
+    document = output.read_bytes()
+    assert document.startswith(b"%PDF-1.4")
+    assert b"Hardening index:" in document
+    assert b"Port 22:" in document
+
+    redacted = tmp_path / "report-redacted.pdf"
+    assert (
+        cli.main(
+            [
+                "h",
+                "u",
+                "pw",
+                "--format",
+                "pdf",
+                "--redact",
+                "hosts",
+                "--output",
+                str(redacted),
+            ]
+        )
+        == 0
+    )
+    payload = redacted.read_bytes()
+    assert b"[REDACTED-HOST]" in payload
+    assert b"Auditless Security Report" in payload
+
+
 def test_module_entrypoint_propagates_cli_exit_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -279,3 +378,113 @@ def test_module_entrypoint_propagates_cli_exit_status(
     with pytest.raises(SystemExit) as excinfo:
         runpy.run_module("auditless", run_name="__main__")
     assert excinfo.value.code == 7
+
+
+def _stub_statuses(monkeypatch: pytest.MonkeyPatch, *statuses: str) -> None:
+    """Run the stubbed scan against checks with the given statuses."""
+    _stub_scan(monkeypatch)
+    checks = [
+        CheckResult(
+            "C", f"Item {index}", status, "details", "fix", test_id=f"T-{index}"
+        )
+        for index, status in enumerate(statuses)
+    ]
+    monkeypatch.setattr(cli, "run_all_checks_parallel", lambda ssh, pw, **kw: checks)
+
+
+def test_policy_statuses_requires_an_explicit_flag() -> None:
+    """No --fail-on-* flag keeps the legacy exit-0 policy (empty set)."""
+    assert (
+        cli._policy_statuses(
+            fail_on_fail=False, fail_on_warn=False, fail_on_unknown=False
+        )
+        == set()
+    )
+
+
+def test_policy_statuses_always_include_fail() -> None:
+    """Any exit-policy flag gates FAIL, and each adds its own status."""
+    assert cli._policy_statuses(
+        fail_on_fail=True, fail_on_warn=False, fail_on_unknown=False
+    ) == {"fail"}
+    assert cli._policy_statuses(
+        fail_on_fail=False, fail_on_warn=True, fail_on_unknown=False
+    ) == {"fail", "warn"}
+    assert cli._policy_statuses(
+        fail_on_fail=False, fail_on_warn=False, fail_on_unknown=True
+    ) == {"fail", "unknown"}
+    assert cli._policy_statuses(
+        fail_on_fail=True, fail_on_warn=True, fail_on_unknown=True
+    ) == {"fail", "warn", "unknown"}
+
+
+def test_main_fail_on_fail_exits_one_for_fail_findings(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """--fail-on-fail turns a FAIL finding into exit status 1."""
+    _stub_statuses(monkeypatch, "pass", "fail")
+    output = str(tmp_path / "report.md")
+    assert cli.main(["h", "u", "pw", "--fail-on-fail", "--output", output]) == 1
+    err = capsys.readouterr().err
+    assert "scan policy: 1 finding(s) (fail=1)" in err
+
+
+def test_main_default_keeps_exit_zero_for_fail_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without an exit-policy flag a completed scan still exits 0."""
+    _stub_statuses(monkeypatch, "fail")
+    output = str(tmp_path / "report.md")
+    assert cli.main(["h", "u", "pw", "--output", output]) == 0
+
+
+def test_main_fail_on_warn_gates_warn_and_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """--fail-on-warn fails on WARN and FAIL but passes a clean scan."""
+    output = str(tmp_path / "report.md")
+    _stub_statuses(monkeypatch, "warn")
+    assert cli.main(["h", "u", "pw", "--fail-on-warn", "--output", output]) == 1
+    _stub_statuses(monkeypatch, "fail")
+    assert cli.main(["h", "u", "pw", "--fail-on-warn", "--output", output]) == 1
+    _stub_statuses(monkeypatch, "pass", "unknown")
+    assert cli.main(["h", "u", "pw", "--fail-on-warn", "--output", output]) == 0
+
+
+def test_main_fail_on_unknown_gates_unknown_and_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """--fail-on-unknown fails on UNKNOWN and FAIL but not WARN."""
+    output = str(tmp_path / "report.md")
+    _stub_statuses(monkeypatch, "unknown")
+    assert cli.main(["h", "u", "pw", "--fail-on-unknown", "--output", output]) == 1
+    _stub_statuses(monkeypatch, "fail")
+    assert cli.main(["h", "u", "pw", "--fail-on-unknown", "--output", output]) == 1
+    _stub_statuses(monkeypatch, "warn", "pass")
+    assert cli.main(["h", "u", "pw", "--fail-on-unknown", "--output", output]) == 0
+
+
+def test_main_combined_exit_policy_fails_on_any_non_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """--fail-on-warn plus --fail-on-unknown gates every non-pass status."""
+    output = str(tmp_path / "report.md")
+    for status in ("pass", "warn", "fail", "unknown"):
+        _stub_statuses(monkeypatch, status)
+        expected = 0 if status == "pass" else 1
+        assert (
+            cli.main(
+                [
+                    "h",
+                    "u",
+                    "pw",
+                    "--fail-on-warn",
+                    "--fail-on-unknown",
+                    "--output",
+                    output,
+                ]
+            )
+            == expected
+        )

@@ -18,6 +18,7 @@ Welcome to the comprehensive documentation for **Auditless**
 
 #### Development & Architecture
 - **[PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)** - Project organization and directory structure
+- **[COMPLIANCE_AUTHORING.md](COMPLIANCE_AUTHORING.md)** - Framework YAML
 - **[../.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md)** - Contribution guidelines
 - **[../.github/CODE_OF_CONDUCT.md](../.github/CODE_OF_CONDUCT.md)** - Community code of conduct
 
@@ -47,6 +48,20 @@ Welcome to the comprehensive documentation for **Auditless**
 
 The generated check-to-fix matrix lives in
 [REMEDIATION_COVERAGE.md](REMEDIATION_COVERAGE.md).
+
+## Compliance attestation
+
+Auditor-ready PDF and JSON attestation packs (scope, method, versions and
+SHA-256 hashes) are generated offline from archived reports with
+`auditless compliance attestation REPORT.json`. See the compliance
+section in [../README.md](../README.md#cis-compliance-mapping).
+
+## Compliance waivers
+
+Time-boxed risk acceptance with a named approver and audit-trail records is
+available through `/api/compliance/v1/hosts/{id}/waivers` and the dashboard
+Compliance waivers card. See the compliance section in
+[../README.md](../README.md#cis-compliance-mapping).
 
 ## Privilege scoping
 

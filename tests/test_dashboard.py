@@ -211,6 +211,77 @@ def test_scheduler_status_endpoint(client):
     assert status["worker_saturation"] == 0.0
 
 
+def test_compliance_trend_endpoint_scores_history(client):
+    """Host trend scores newest reports oldest-first and diffs sections."""
+    from auditless import dashboard
+
+    host = client.create_host("ctrend", "10.44.0.1", "u")
+
+    def score_report(status: str) -> dict:
+        return {"checks": [{"test_id": "BOOT-5122", "status": status}]}
+
+    store = dashboard.get_store()
+    store.save_report(
+        "ct-old",
+        "ctrend",
+        "u",
+        "done",
+        score_report("fail"),
+        None,
+        host["id"],
+        100.0,
+        101.0,
+    )
+    store.save_report(
+        "ct-new",
+        "ctrend",
+        "u",
+        "done",
+        score_report("pass"),
+        None,
+        host["id"],
+        200.0,
+        201.0,
+    )
+    trend = client.compliance_v1_host_trend(host["id"], framework="cis-ubuntu22")
+    assert trend["api_version"] == "v1"
+    assert trend["host_id"] == host["id"]
+    assert [point["report_id"] for point in trend["points"]] == ["ct-old", "ct-new"]
+    assert [point["overall_score"] for point in trend["points"]] == [0, 100]
+    assert trend["delta"]["overall"] == 100
+    assert trend["delta"]["sections"] == {"1": 100}
+    assert trend["section_titles"]["1"] == "Initial Setup"
+    limited = client.compliance_v1_host_trend(
+        host["id"], framework="cis-ubuntu22", limit=1
+    )
+    assert [point["report_id"] for point in limited["points"]] == ["ct-new"]
+    legacy = client.host_compliance_trend(host["id"], framework="cis-ubuntu22")
+    assert legacy["points"] == trend["points"]
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_trend(host["id"], framework="not-a-framework")
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_trend("missing")
+    assert exc_info.value.status == 404
+    empty_host = client.create_host("empty-trend", "10.44.0.2", "u")
+    with pytest.raises(ApiError) as exc_info:
+        client.compliance_v1_host_trend(empty_host["id"])
+    assert exc_info.value.status == 409
+
+
+def test_index_compliance_trend_card(client):
+    """The dashboard renders a per-host score trend with section deltas."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("cthost", "ctfw", "ctsum", "ctdelta", "ctpoints"):
+        assert f'id="{control}"' in html
+    assert '"/trend?framework="' in html
+    assert "loadComplianceTrend();" in html
+    assert "loadTrendHosts();" in html
+
+
 def test_index_serves_spa(client):
     import urllib.request
 
@@ -218,6 +289,32 @@ def test_index_serves_spa(client):
         html = resp.read().decode()
     assert "Auditless" in html
     assert "/docs" in html
+
+
+def test_index_empty_states_explain_next_action(client):
+    """Every card with an empty collection tells the operator what to do."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    hints = (
+        "type a hostname, test ID or CVE to search saved data",
+        "start one with the New scan form above",
+        "create one above for API or CI access",
+        "scans, host changes and token actions will appear here",
+        "add one under Saved hosts below or run a manual scan",
+        "propose a fix from a saved report to start tracking MTTR and success rate",
+        "add one under Saved hosts below to track compliance over time",
+        "run a scan to start the trend",
+        "add a saved host and scan it to populate the heatmap",
+        "pick a saved host above and add a cron to run scans automatically",
+        "run a scan to create two runs to compare",
+        "run a scan or adjust the filters to find one",
+        "add one above or import a CSV/JSON inventory",
+        "try a hostname, test ID or CVE prefix",
+    )
+    missing = [hint for hint in hints if hint not in html]
+    assert missing == []
 
 
 def test_index_compare_reports_controls(client):
@@ -234,6 +331,236 @@ def test_index_compare_reports_controls(client):
     assert "esc(x.test_id" in html
 
 
+def test_index_compliance_controls_link_to_propose_approve(client):
+    """Failed control rows open the report's propose/approve fix flow."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert "showComp('${x.host_id}','${x.id}')" in html
+    assert "x.remediations" in html
+    assert "proposeFixes('${esc(rid)}','${esc(r.id)}')" in html
+    assert "no matching fix in catalog" in html
+    assert "<th>Fixes</th>" in html
+
+
+def test_index_compliance_waivers_card(client):
+    """The dashboard can list, create and revoke waiver records."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in (
+        "wvhost",
+        "wvfw",
+        "wvcontrol",
+        "wvapprover",
+        "wvreason",
+        "wvstatus",
+        "wvexpires",
+        "wvlist",
+    ):
+        assert f'id="{control}"' in html
+    assert "/api/compliance/v1/hosts/" in html
+    assert "/waivers" in html
+    assert "createWaiver()" in html
+    assert "revokeWaiver(" in html
+    assert "loadWaiverHosts();" in html
+    assert "x.waived" in html
+
+
+def test_compliance_waiver_workflow(client):
+    """Create, score-exclude, audit, list, revoke and restore a waiver."""
+    from auditless import dashboard
+
+    host = client.create_host("waiver-host", "10.5.6.1", "u")
+    report = {
+        "system": {"hostname": "waiver-host"},
+        "checks": [
+            {
+                "test_id": "BOOT-5122",
+                "item": "Bootloader password",
+                "status": "pass",
+                "details": "",
+            },
+            {
+                "test_id": "SSH-7408",
+                "item": "SSH password authentication",
+                "status": "fail",
+                "details": "password login enabled",
+            },
+        ],
+    }
+    dashboard.get_store().save_report(
+        "waiver-report", "waiver-host", "u", "done", report, None, host["id"], 1.0, 2.0
+    )
+    baseline = client.compliance_v1_host(host["id"], framework="cis-ubuntu22")
+    assert baseline["overall_score"] == 50
+
+    expires = time.time() + 3600
+    waiver = client.create_compliance_waiver(
+        host["id"],
+        "cis-ubuntu22@v2.0.0",
+        "5.2",
+        "Compensating control in place",
+        "security-lead",
+        expires,
+    )
+    assert waiver["framework"] == "cis-ubuntu22"
+    assert waiver["control"] == "5.2"
+    assert waiver["approver"] == "security-lead"
+    assert waiver["created_by"] == "anonymous"
+    assert waiver["expires_at"] == expires
+    assert waiver["status"] == "active"
+    assert waiver["revoked_at"] is None
+
+    listed = client.list_compliance_waivers(host["id"], framework="cis-ubuntu22@v2.0.0")
+    assert [row["id"] for row in listed] == [waiver["id"]]
+    assert client.list_compliance_waivers(host["id"], framework="pci-dss4") == []
+    active = client.list_compliance_waivers(host["id"], active_only=True)
+    assert [row["id"] for row in active] == [waiver["id"]]
+
+    comp = client.compliance_v1_host(host["id"], framework="cis-ubuntu22")
+    assert comp["overall_score"] == 100
+    by_control = {c["control"]: c for c in comp["controls"]}
+    assert by_control["5.2"]["waived"] is True
+    assert by_control["5.2"]["status"] == "fail"
+    assert by_control["5.2"]["waiver"]["approver"] == "security-lead"
+    assert comp["waivers_applied"][0]["control"] == "5.2"
+
+    evidence = client.compliance_v1_host_evidence(host["id"], framework="cis-ubuntu22")
+    assert evidence["overall_score"] == 100
+    assert evidence["waivers_applied"][0]["id"] == waiver["id"]
+    ev_control = {c["control"]: c for c in evidence["controls"]}
+    assert ev_control["5.2"]["waived"] is True
+
+    trend = client.compliance_v1_host_trend(host["id"], framework="cis-ubuntu22")
+    assert trend["points"][0]["overall_score"] == 100
+
+    audit = client.list_audit(limit=20)
+    created_record = next(
+        row for row in audit if row["action"] == "compliance.waiver.create"
+    )
+    assert created_record["actor"] == "anonymous"
+    assert created_record["target_type"] == "host"
+    assert created_record["target_id"] == host["id"]
+    detail = json.loads(created_record["detail"])
+    assert detail["waiver_id"] == waiver["id"]
+    assert detail["approver"] == "security-lead"
+    assert detail["expires_at"] == expires
+    assert detail["control"] == "5.2"
+
+    revoked = client.revoke_compliance_waiver(waiver["id"])
+    assert revoked["status"] == "revoked"
+    assert revoked["revoked_by"] == "anonymous"
+    assert (
+        client.compliance_v1_host(host["id"], framework="cis-ubuntu22")["overall_score"]
+        == 50
+    )
+    assert client.list_compliance_waivers(host["id"], active_only=True) == []
+    after = client.list_compliance_waivers(host["id"])
+    assert after[0]["status"] == "revoked"
+    revoke_record = next(
+        row
+        for row in client.list_audit(limit=20)
+        if row["action"] == "compliance.waiver.revoke"
+    )
+    assert json.loads(revoke_record["detail"])["waiver_id"] == waiver["id"]
+    assert client.verify_audit()["ok"] is True
+
+    with pytest.raises(ApiError) as exc_info:
+        client.revoke_compliance_waiver(waiver["id"])
+    assert exc_info.value.status == 409
+
+
+def test_compliance_waiver_validation_and_expiry(client):
+    """Reject bad waivers, duplicate active controls and expired listings."""
+    from auditless import dashboard
+
+    future = time.time() + 3600
+    with pytest.raises(ApiError) as exc_info:
+        client.list_compliance_waivers("missing")
+    assert exc_info.value.status == 404
+    host = client.create_host("waiver-errors", "10.5.6.2", "u")
+    for framework in ("auto", "bogus"):
+        with pytest.raises(ApiError) as exc_info:
+            client.create_compliance_waiver(
+                host["id"], framework, "5.2", "reason", "approver", future
+            )
+        assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "9.9", "reason", "approver", future
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "   ", "approver", future
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "reason", "   ", future
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "reason", "approver", time.time() - 1
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "reason", "approver", float("inf")
+        )
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.list_compliance_waivers(host["id"], framework="auto")
+    assert exc_info.value.status == 400
+    with pytest.raises(ApiError) as exc_info:
+        client.list_compliance_waivers(host["id"], framework="bogus")
+    assert exc_info.value.status == 400
+
+    active = client.create_compliance_waiver(
+        host["id"], "cis-ubuntu22", "5.2", "reason", "approver", future
+    )
+    with pytest.raises(ApiError) as exc_info:
+        client.create_compliance_waiver(
+            host["id"], "cis-ubuntu22", "5.2", "again", "approver", future
+        )
+    assert exc_info.value.status == 409
+    store = dashboard.get_store()
+    expired = store.create_compliance_waiver(
+        host["id"],
+        "pci-dss4",
+        "2.2",
+        "old acceptance",
+        "ciso",
+        time.time() - 10,
+    )
+    rows = {row["id"]: row for row in client.list_compliance_waivers(host["id"])}
+    assert rows[expired["id"]]["status"] == "expired"
+    assert rows[active["id"]]["status"] == "active"
+    active_only = client.list_compliance_waivers(host["id"], active_only=True)
+    assert [row["id"] for row in active_only] == [active["id"]]
+    with pytest.raises(ApiError) as exc_info:
+        client.revoke_compliance_waiver("missing")
+    assert exc_info.value.status == 404
+
+
+def test_index_remediation_history_card(client):
+    """The dashboard shows per-host remediation outcomes with index deltas."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    for control in ("rhhost", "remhist"):
+        assert f'id="{control}"' in html
+    assert "/remediation-history?limit=50" in html
+    assert "loadRemediationHistoryHosts();" in html
+    assert "x.before_index" in html and "x.after_index" in html
+    assert "no remediation history for this host" in html
+
+
 def test_index_compliance_coverage_surfaces_unmapped(client):
     """The UI lists mapped counts and every extended check per framework."""
     import urllib.request
@@ -246,28 +573,29 @@ def test_index_compliance_coverage_surfaces_unmapped(client):
     assert "Object.entries(c.unmapped" in html
     assert "Why it is unmapped" in html
     assert "loadCoverage();" in html
+    assert "c.coverage_statement" in html
 
 
 def test_index_offers_debian13_compliance_framework(client):
-    """Both compliance selectors expose the Debian 13 benchmark."""
+    """All four compliance selectors expose the Debian 13 benchmark."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
-    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 2
+    assert html.count('<option value="cis-debian13">CIS Debian 13</option>') == 4
 
 
 def test_index_offers_ubuntu24_compliance_framework(client):
-    """Both compliance selectors expose the Ubuntu 24.04 benchmark."""
+    """All four compliance selectors expose the Ubuntu 24.04 benchmark."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
         html = resp.read().decode()
-    assert html.count('<option value="cis-ubuntu24">CIS Ubuntu 24.04</option>') == 2
+    assert html.count('<option value="cis-ubuntu24">CIS Ubuntu 24.04</option>') == 4
 
 
 def test_index_offers_rocky_and_alma_compliance_frameworks(client):
-    """Both selectors expose the RHEL-family reuse benchmarks."""
+    """All four selectors expose the RHEL-family reuse benchmarks."""
     import urllib.request
 
     with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
@@ -276,7 +604,26 @@ def test_index_offers_rocky_and_alma_compliance_frameworks(client):
         '<option value="cis-rocky9">CIS Rocky 9</option>',
         '<option value="cis-almalinux9">CIS AlmaLinux 9</option>',
     ):
-        assert html.count(option) == 2
+        assert html.count(option) == 4
+
+
+def test_index_offers_iso27001_compliance_framework(client):
+    """Three selectors expose the ISO/IEC 27001:2022 Annex A overlay."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert html.count('<option value="iso27001">ISO/IEC 27001:2022</option>') == 3
+
+
+def test_index_offers_hipaa_compliance_framework(client):
+    """All four selectors expose the HIPAA technical-safeguards overlay."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    option = '<option value="hipaa">HIPAA Technical Safeguards</option>'
+    assert html.count(option) == 4
 
 
 def test_index_saved_report_views_are_shareable(client):
@@ -313,6 +660,33 @@ def test_index_supports_light_dark_and_report_printing(client):
     assert "#result button,#result .toolbar" in html
     assert 'onclick="printReport()"' in html
     assert "window.print()" in html
+
+
+def test_index_streams_live_scan_progress(client):
+    """The UI prefers EventSource for live progress and keeps poll fallback."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert 'new EventSource("/api/scans/"+cur+"/events"+q)' in html
+    assert 'addEventListener("status"' in html
+    assert 'addEventListener("done"' in html
+    assert "encodeURIComponent(TOK)" in html
+    assert "function pollFallback()" in html
+    assert 'const j=await api("/api/scans/"+cur);' in html
+
+
+def test_index_host_trend_points_open_reports(client):
+    """Trend points and timeline rows drill down to the stored report."""
+    import urllib.request
+
+    with urllib.request.urlopen(client.base_url + "/", timeout=10) as resp:
+        html = resp.read().decode()
+    assert "Open report ${rid(i)} with index ${vals[i]}" in html
+    assert "onkeydown=\"if(event.key==='Enter'||event.key===' ')" in html
+    assert "t.slice().reverse().map(x=>" in html
+    assert "viewReport('${esc(x.report_id||\"\")}');return false" in html
+    assert 'index <b>${x.hardening_index??"&ndash;"}</b>' in html
 
 
 def test_swagger_ui_available(client):
@@ -352,6 +726,69 @@ def test_unknown_scan_id_404(client):
     with pytest.raises(ApiError) as exc_info:
         client.get_scan("nope123")
     assert exc_info.value.status == 404
+
+
+def test_scan_events_stream_status_and_done(client):
+    """The SSE endpoint streams sanitized status frames, never the report."""
+    dashboard._register_job(
+        dashboard.ScanJob(
+            id="sse-done",
+            hostname="web-01",
+            username="root",
+            status="done",
+            progress="complete",
+            log="scan complete\n",
+        )
+    )
+    try:
+        events = client.scan_events("sse-done")
+    finally:
+        dashboard.delete_job("sse-done")
+
+    assert events.startswith("event: status\n")
+    assert '"status":"done"' in events
+    assert "event: done" in events
+    assert '"report"' not in events
+    assert events.count("data:") >= 2
+
+
+def test_scan_events_unknown_id_404(client):
+    with pytest.raises(ApiError) as exc_info:
+        client.scan_events("missing-scan")
+    assert exc_info.value.status == 404
+
+
+def test_scan_event_stream_emits_progress_changes():
+    """Status frames follow the live job until it reaches a terminal state."""
+    dashboard._register_job(
+        dashboard.ScanJob(
+            id="sse-live",
+            hostname="db-01",
+            username="root",
+            status="running",
+            progress="connecting",
+        )
+    )
+    try:
+        stream = dashboard._scan_event_stream(
+            "sse-live", poll_seconds=0.0, max_seconds=5.0
+        )
+        first = next(stream)
+        assert '"status":"running"' in first
+        assert '"progress":"connecting"' in first
+        job = get_job("sse-live")
+        assert job is not None
+        job.status = "done"
+        job.progress = "complete"
+        job.report = canned_report()
+        job.finished_at = time.time()
+        rest = list(stream)
+    finally:
+        dashboard.delete_job("sse-live")
+
+    assert any("event: status" in frame for frame in rest)
+    assert any("event: done" in frame for frame in rest)
+    assert any('"hardening_index":50' in frame for frame in rest)
 
 
 def test_full_scan_flow_hides_password(client, monkeypatch):
@@ -476,6 +913,7 @@ def test_openapi_spec_is_complete(client):
         "/api/scans/range",
         "/api/scans/{job_id}",
         "/api/scans/{job_id}/report",
+        "/api/scans/{job_id}/events",
         "/api/profiles",
         "/api/hosts",
         "/api/hosts/export",
@@ -489,6 +927,7 @@ def test_openapi_spec_is_complete(client):
         "/api/schedules/{schedule_id}",
         "/api/schedules/{schedule_id}/run",
         "/api/hosts/{host_id}/trend",
+        "/api/hosts/{host_id}/remediation-history",
         "/api/fleet",
         "/api/fleet/health",
         "/api/fleet/heatmap",
@@ -496,9 +935,14 @@ def test_openapi_spec_is_complete(client):
         "/api/compliance/v1/frameworks",
         "/api/compliance/v1/controls",
         "/api/compliance/v1/hosts/{host_id}",
+        "/api/compliance/v1/hosts/{host_id}/trend",
+        "/api/compliance/v1/hosts/{host_id}/evidence",
         "/api/hosts/{host_id}/compliance",
+        "/api/hosts/{host_id}/compliance/trend",
         "/api/remediations",
+        "/api/remediation/metrics",
         "/api/reports/{report_id}/remediations",
+        "/api/remediations/{proposal_id}/preview",
         "/api/remediations/{proposal_id}/apply",
         "/api/tokens",
         "/api/tokens/{token_id}",
@@ -703,6 +1147,19 @@ def test_wait_for_times_out(client, monkeypatch):
             client.wait_for(job["id"], deadline=0.3, interval=0.05)
     finally:
         release.set()
+    # Drain the worker before the fixture resets the store. After release the
+    # scan persists its report and audit row; letting that finish here stops a
+    # slow Windows thread from writing into the next test's data directory.
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        if any(
+            row.get("action") == "scan.completed" and row.get("target_id") == job["id"]
+            for row in client.list_audit(limit=100)
+        ):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("scan worker did not persist its audit row")
 
 
 def test_client_refuses_non_http_scheme():
@@ -933,6 +1390,9 @@ def test_trend_and_fleet(client, monkeypatch):
     assert len(trend) == 2
     assert [t["hardening_index"] for t in trend] == [50, 50]
     assert trend[0]["created_at"] <= trend[1]["created_at"]
+    for point in trend:
+        stored = client.get_stored_report(point["report_id"])
+        assert stored["report"]["summary"]["hardening_index"] == 50
     fleet = client.fleet()
     entry = next(f for f in fleet if f["host_id"] == host["id"])
     assert entry["latest_index"] == 50

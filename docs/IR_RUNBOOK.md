@@ -73,7 +73,7 @@ auditless summary \
 ```
 
 If the report must be shared outside the incident team, redact it:
-`--redact ips,users`. Keep the unredacted original in the evidence
+`--redact hosts,ips,users`. Keep the unredacted original in the evidence
 store.
 
 ## 4. Record provenance and integrity

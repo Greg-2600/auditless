@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import math
 import os
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -50,6 +52,7 @@ from .checks_tls import run_all_tls_checks, set_tls_cert_warn_days
 from .checks_webserver import run_all_webserver_checks
 from .ci_outputs import render_junit, render_sarif
 from .html_report import render_html_report
+from .pdf_report import render_pdf_report
 from .redaction import parse_redact_kinds, redact_report
 from .report import (
     build_report_json,
@@ -57,7 +60,7 @@ from .report import (
     render_report_json,
     render_report_text,
 )
-from .scanner import COMMON_PORTS, scan_ports
+from .scanner import COMMON_PORTS, parse_port, scan_ports
 from .ssh_client import SSHSession, pooled_session
 
 try:
@@ -73,6 +76,33 @@ except ImportError:
     HAS_CONFIG = False
 
 
+def _tcp_port(raw: str) -> int:
+    """argparse converter for a TCP port in 1..65535."""
+    port = parse_port(raw)
+    if port is None:
+        raise argparse.ArgumentTypeError(
+            f"Invalid port: {raw} (must be an integer from 1 to 65535)"
+        )
+    return port
+
+
+def _serve_port_default() -> int:
+    """Dashboard port from ``AUDITLESS_PORT``.
+
+    A usable value is returned as-is. An integer outside 1..65535 is
+    preserved so ``--serve`` can reject it, and a non-integer becomes
+    ``0`` (also rejected) instead of crashing parser construction.
+    """
+    raw = os.environ.get("AUDITLESS_PORT", "8080")
+    port = parse_port(raw)
+    if port is not None:
+        return port
+    try:
+        return int(str(raw).strip(), 10)
+    except ValueError:
+        return 0
+
+
 def parse_ports(raw: str | None) -> list[int]:
     """Parse comma-separated port list or return common ports.
 
@@ -83,7 +113,7 @@ def parse_ports(raw: str | None) -> list[int]:
         List of port integers, or COMMON_PORTS if empty
 
     Raises:
-        argparse.ArgumentTypeError: If any port is not a valid integer
+        argparse.ArgumentTypeError: If any port is not an integer in 1..65535
     """
     if not raw:
         return COMMON_PORTS
@@ -92,10 +122,12 @@ def parse_ports(raw: str | None) -> list[int]:
         part = part.strip()
         if not part:
             continue
-        try:
-            ports.append(int(part))
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"Invalid port: {part}") from exc
+        port = parse_port(part)
+        if port is None:
+            raise argparse.ArgumentTypeError(
+                f"Invalid port: {part} (must be an integer from 1 to 65535)"
+            )
+        ports.append(port)
     return ports if ports else COMMON_PORTS
 
 
@@ -105,6 +137,64 @@ def _redact_arg(raw: str) -> set[str]:
         return parse_redact_kinds(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _is_yaml_error(exc: BaseException) -> bool:
+    """Whether ``exc`` is a PyYAML ``YAMLError`` (malformed profile)."""
+    try:
+        import yaml as _yaml  # type: ignore[import-untyped]
+    except ImportError:
+        return False
+    error_type = getattr(_yaml, "YAMLError", None)
+    return isinstance(error_type, type) and isinstance(exc, error_type)
+
+
+def _positive_seconds(raw: str) -> float:
+    """argparse converter for ``--watch``: a finite interval above zero."""
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid interval: {raw}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("interval must be a positive number")
+    return value
+
+
+def _redact_payload(
+    payload: dict[str, Any], kinds: set[str], hostname: str
+) -> dict[str, Any]:
+    """Redact a structured report before rendering it as a binary format."""
+    import json
+
+    text = redact_report(
+        json.dumps(payload, ensure_ascii=False, default=str),
+        kinds,
+        hostnames=[hostname],
+    )
+    redacted = json.loads(text)
+    if not isinstance(redacted, dict):
+        raise ValueError("redacted report must remain a JSON object")
+    return redacted
+
+
+def _policy_statuses(
+    *, fail_on_fail: bool, fail_on_warn: bool, fail_on_unknown: bool
+) -> set[str]:
+    """Return the check statuses selected by the CI exit-policy flags.
+
+    FAIL is always part of the policy once any ``--fail-on-*`` flag is
+    used, so asking for stricter handling never silently ignores a
+    failure. With no flag the historical exit-0 behaviour is preserved
+    for existing callers.
+    """
+    if not (fail_on_fail or fail_on_warn or fail_on_unknown):
+        return set()
+    statuses = {"fail"}
+    if fail_on_warn:
+        statuses.add("warn")
+    if fail_on_unknown:
+        statuses.add("unknown")
+    return statuses
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -127,7 +217,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="SSH password (prefer key auth in production; use '-' with --ask-password to prompt)",
     )
-    parser.add_argument("--port", type=int, default=22, help="SSH port (default: 22)")
+    parser.add_argument(
+        "--port",
+        type=_tcp_port,
+        default=22,
+        help="SSH port 1-65535 (default: 22)",
+    )
     parser.add_argument(
         "--scan-ports",
         dest="scan_ports",
@@ -194,10 +289,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to write report; prints to stdout if omitted",
     )
     parser.add_argument(
+        "--fail-on-fail",
+        action="store_true",
+        help="Exit 1 when the scan reports any FAIL finding "
+        "(default: exit 0 after a completed scan)",
+    )
+    parser.add_argument(
+        "--fail-on-warn",
+        action="store_true",
+        help="Exit 1 when the scan reports any WARN or FAIL finding",
+    )
+    parser.add_argument(
+        "--fail-on-unknown",
+        action="store_true",
+        help="Exit 1 when the scan reports any UNKNOWN or FAIL finding",
+    )
+    parser.add_argument(
         "--format",
-        choices=["md", "text", "json", "html", "sarif", "junit"],
+        choices=["md", "text", "json", "html", "pdf", "sarif", "junit"],
         default="text",
-        help="Report format (md, text, json, html, sarif, or junit)",
+        help="Report format (md, text, json, html, pdf, sarif, or junit)",
     )
     parser.add_argument(
         "--redact",
@@ -205,7 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=set(),
         metavar="KINDS",
         help="Comma-separated report fields to redact before output "
-        "(ips, users); default: none",
+        "(hosts, ips, users); default: none",
     )
     parser.add_argument(
         "--profile",
@@ -243,7 +354,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Bastion host to tunnel through (empty = direct connection)",
     )
-    parser.add_argument("--jump-port", type=int, default=22, help="Bastion SSH port")
+    parser.add_argument(
+        "--jump-port",
+        type=_tcp_port,
+        default=22,
+        help="Bastion SSH port 1-65535 (default: 22)",
+    )
     parser.add_argument("--jump-user", type=str, default="", help="Bastion username")
     parser.add_argument(
         "--jump-password",
@@ -286,9 +402,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--serve-port",
-        type=int,
-        default=int(os.environ.get("AUDITLESS_PORT", "8080")),
-        help="Dashboard port (env AUDITLESS_PORT; default: 8080)",
+        type=_tcp_port,
+        default=_serve_port_default(),
+        help="Dashboard port 1-65535 (env AUDITLESS_PORT; default: 8080)",
+    )
+    parser.add_argument(
+        "--watch",
+        type=_positive_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="Rescan every SECONDS and show a live terminal dashboard "
+        "until interrupted (Ctrl-C)",
     )
     parser.add_argument(
         "--no-scheduler",
@@ -346,11 +470,122 @@ def _open_session(
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _strip_watch_args(argv: list[str]) -> list[str]:
+    """Drop ``--watch``/``--format``/``--output`` for one watch child scan."""
+    out: list[str] = []
+    skip_next = False
+    for token in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if token in ("--watch", "--format", "--output"):
+            skip_next = True
+            continue
+        if token.startswith(("--watch=", "--format=", "--output=")):
+            continue
+        out.append(token)
+    return out
+
+
+def _render_watch_dashboard(
+    report: dict[str, Any],
+    previous: dict[str, Any] | None,
+    cycle: int,
+    interval: float,
+    clear: bool = False,
+) -> str:
+    """Render one terminal dashboard frame from a JSON scan report."""
+    from .executive import render_executive_summary
+
+    history = [previous] if previous else []
+    try:
+        body = render_executive_summary(report, previous=history, fmt="text")
+    except ValueError:
+        body = render_executive_summary(report, fmt="text")
+    lines = [
+        f"AUDITLESS WATCH — cycle {cycle} — every {interval:g}s (Ctrl-C to stop)",
+        body.rstrip("\n"),
+        f"[next refresh in {interval:g}s]",
+    ]
+    frame = "\n".join(lines) + "\n"
+    return "\033[2J\033[H" + frame if clear else frame
+
+
+def _watch_loop(
+    scan_once: Callable[[], dict[str, Any]],
+    interval: float,
+    *,
+    clear: bool = False,
+    sleep: Callable[[float], None] | None = None,
+) -> int:
+    """Run ``scan_once`` forever, rendering a dashboard until Ctrl-C."""
+    sleeper = sleep or time.sleep
+    previous: dict[str, Any] | None = None
+    cycle = 0
+    try:
+        while True:
+            cycle += 1
+            try:
+                report = scan_once()
+            except Exception as exc:  # pylint: disable=broad-except
+                prefix = "\033[2J\033[H" if clear else ""
+                print(
+                    f"{prefix}AUDITLESS WATCH — cycle {cycle} failed: {exc}\n"
+                    f"[retrying in {interval:g}s; Ctrl-C to stop]"
+                )
+            else:
+                print(
+                    _render_watch_dashboard(
+                        report, previous, cycle, interval, clear=clear
+                    )
+                )
+                previous = report
+            sleeper(interval)
+    except KeyboardInterrupt:
+        print("\nwatch stopped")
+        return 0
+
+
+def _watch_mode(raw: list[str], args: argparse.Namespace, password: str) -> int:
+    """Rescan on an interval through the normal pipeline (item 118)."""
+    import contextlib
+    import io
+    import json
+    import tempfile
+
+    scan_argv = _strip_watch_args(raw)
+
+    def _scan_once() -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="auditless-watch-") as tmp:
+            out = Path(tmp) / "report.json"
+            buf = io.StringIO()
+            child = scan_argv + ["--format", "json", "--output", str(out)]
+            try:
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    code = main(child, _watch_password=password)
+            except SystemExit as exc:
+                detail = buf.getvalue().strip()
+                raise RuntimeError(detail or f"scan failed (exit {exc.code})") from exc
+            if not out.exists():
+                detail = buf.getvalue().strip()
+                raise RuntimeError(detail or f"scan failed (exit {code})")
+            text = out.read_text(encoding="utf-8")
+            if args.output:
+                Path(args.output).write_text(text, encoding="utf-8")
+            payload = json.loads(text)
+            if not isinstance(payload, dict):
+                raise RuntimeError("scan report was not a JSON object")
+            return payload
+
+    return _watch_loop(_scan_once, args.watch, clear=sys.stdout.isatty())
+
+
+def main(argv: list[str] | None = None, *, _watch_password: str | None = None) -> int:
     """Execute the security scan orchestration from CLI arguments.
 
     Args:
         argv: Command-line arguments (defaults to sys.argv[1:] if None)
+        _watch_password: Internal resolved password reused by watch cycles.
 
     Returns:
         Exit code (0 for success, 1 for errors)
@@ -358,12 +593,16 @@ def main(argv: list[str] | None = None) -> int:
     raw = argv if argv is not None else sys.argv[1:]
     if len(raw) >= 2 and raw[0] == "profile" and raw[1] in ("lint", "-h", "--help"):
         return _profile_cli(list(raw[1:]))
+    if raw and raw[0] == "compliance":
+        return _compliance_cli(list(raw[1:]))
     if raw and raw[0] == "completions":
         return _completions_cli(list(raw[1:]))
+    if raw and raw[0] == "checks":
+        return _checks_cli(list(raw[1:]))
     if (
         raw
         and raw[0] == "fix"
-        and (len(raw) == 1 or raw[1] in ("export", "-h", "--help"))
+        and (len(raw) == 1 or raw[1] in ("list", "export", "-h", "--help"))
     ):
         return _fix_cli(list(raw[1:]))
     if raw and raw[0] == "summary":
@@ -372,10 +611,20 @@ def main(argv: list[str] | None = None) -> int:
         return _sbom_cli(list(raw[1:]))
     if raw and raw[0] == "new-check":
         return _new_check_cli(list(raw[1:]))
+    if raw and raw[0] == "report":
+        return _report_cli(list(raw[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.serve:
+        if args.watch is not None:
+            parser.error("--watch cannot be combined with --serve")
+        if parse_port(args.serve_port) is None:
+            parser.error(
+                f"Invalid port: {args.serve_port} "
+                "(must be an integer from 1 to 65535)"
+            )
+            return 2
         from .dashboard import serve_forever
 
         serve_forever(args.serve_host, args.serve_port, not args.no_scheduler)
@@ -385,10 +634,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("hostname and username are required (or use --serve)")
     if args.password is None and not args.key_file:
         parser.error("password is required (or use --key-file / --serve)")
-    ports = parse_ports(args.scan_ports)
+    try:
+        ports = parse_ports(args.scan_ports)
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
+        return 2
 
     password = args.password or ""
-    if args.ask_password or password == "-":
+    if _watch_password is not None:
+        password = _watch_password
+    elif args.ask_password or password == "-":
         password = getpass.getpass("SSH password: ")
     elif password or args.jump_password:
         print(
@@ -397,14 +652,22 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    if args.watch is not None:
+        return _watch_mode(raw, args, password)
+
     # Load profile if specified
     profile = None
     if args.profile and HAS_CONFIG:
         try:
             profile = load_profile(args.profile)
             print(f"Loaded scan profile from {args.profile}")
-        except (FileNotFoundError, ValueError) as e:
-            print(f"Warning: Failed to load profile {args.profile}: {e}")
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"Warning: Failed to load profile {args.profile}: {exc}")
+        except Exception as exc:  # pylint: disable=broad-except
+            # PyYAML raises YAMLError (not ValueError) for malformed files.
+            if not _is_yaml_error(exc):
+                raise
+            print(f"Warning: Failed to load profile {args.profile}: {exc}")
 
     # CLI test filters layer over the profile (or stand alone without one)
     if HAS_CONFIG and (args.only_tests or args.skip_tests):
@@ -569,7 +832,16 @@ def main(argv: list[str] | None = None) -> int:
             if not should_skip_test(c.test_id, c.category, profile)
         ]
 
-    if args.format == "text":
+    report = ""
+    pdf_bytes: bytes | None = None
+    if args.format == "pdf":
+        payload = build_report_json(
+            system_info, check_results, port_results, detailed_security
+        )
+        if args.redact:
+            payload = _redact_payload(payload, args.redact, system_info.hostname)
+        pdf_bytes = render_pdf_report(payload)
+    elif args.format == "text":
         report = render_report_text(
             system_info, check_results, port_results, detailed_security
         )
@@ -594,17 +866,44 @@ def main(argv: list[str] | None = None) -> int:
             system_info, check_results, port_results, detailed_security
         )
 
-    if args.redact:
-        report = redact_report(report, args.redact)
+    if args.redact and pdf_bytes is None:
+        report = redact_report(report, args.redact, hostnames=[system_info.hostname])
 
     if args.output:
-        Path(args.output).write_text(report, encoding="utf-8")
+        if pdf_bytes is not None:
+            Path(args.output).write_bytes(pdf_bytes)
+        else:
+            Path(args.output).write_text(report, encoding="utf-8")
         print(f"Report written to {args.output}")
     else:
-        # Print to stdout with UTF-8 encoding to handle Unicode characters on Windows
-        stdout: Any = sys.stdout
-        stdout.reconfigure(encoding="utf-8")
-        print(report)
+        if pdf_bytes is not None:
+            sys.stdout.buffer.write(pdf_bytes)
+            sys.stdout.buffer.flush()
+        else:
+            # Print to stdout with UTF-8 encoding to handle Unicode characters
+            stdout: Any = sys.stdout
+            stdout.reconfigure(encoding="utf-8")
+            print(report)
+
+    fail_statuses = _policy_statuses(
+        fail_on_fail=args.fail_on_fail,
+        fail_on_warn=args.fail_on_warn,
+        fail_on_unknown=args.fail_on_unknown,
+    )
+    matched = [check for check in check_results if check.status in fail_statuses]
+    if matched:
+        counts = Counter(check.status for check in matched)
+        summary = ", ".join(
+            f"{status}={counts[status]}"
+            for status in ("fail", "warn", "unknown")
+            if counts[status]
+        )
+        print(
+            f"scan policy: {len(matched)} finding(s) ({summary}) "
+            "matched --fail-on-*; exiting 1",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -638,31 +937,165 @@ def _completions_cli(args: list[str]) -> int:
     return 0
 
 
-def _fix_cli(args: list[str]) -> int:
-    """Handle `auditless fix export` (returns the exit code)."""
-    from .remediations import REMEDIATIONS, render_shell_export
+def _checks_cli(args: list[str]) -> int:
+    """Handle `auditless checks list|show` (returns the exit code)."""
+    import json
+
+    from .check_catalog import (
+        SEVERITIES,
+        catalog_as_dicts,
+        filter_catalog,
+        render_text,
+    )
 
     if not args or args[0] in ("-h", "--help"):
-        print("usage: auditless fix export [--format sh] [--id ID] [--output PATH]")
+        print("usage: auditless checks <list|show> [options]")
         print()
-        print("Export reviewable remediation scripts for air-gapped hosts.")
-        print("Nothing runs at export time; review, then run as root.")
+        print("Inspect the built-in checks and their metadata. Offline.")
         print()
-        print("  --format sh    Output format (only sh is supported)")
         print(
-            "  --id ID        Export one fix by catalog id (repeatable/comma-separated)"
+            "  auditless checks list [--format text|json] "
+            "[--category CATEGORY] [--severity SEV]"
         )
-        print("  --output PATH  Write the script to PATH instead of stdout")
+        print("      List checks with test ID, severity, category and fixes.")
+        print("  auditless checks show TEST-ID")
+        print("      Show one check's description, verdict and remediation links.")
         return 0
+    if args[0] == "show":
+        return _checks_show_cli(args[1:])
+    if args[0] != "list":
+        print("usage: auditless checks <list|show> [options]", file=sys.stderr)
+        return 2
+
+    parser = argparse.ArgumentParser(
+        prog="auditless checks list",
+        description="List the built-in checks and their metadata.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    parser.add_argument(
+        "--category",
+        metavar="CATEGORY",
+        help="only list checks in this category (case-insensitive)",
+    )
+    parser.add_argument(
+        "--severity",
+        type=str.lower,
+        choices=SEVERITIES,
+        metavar="SEV",
+        help="only list checks with this strongest verdict (fail, warn, info)",
+    )
+    try:
+        opts = parser.parse_args(args[1:])
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    entries = filter_catalog(category=opts.category, severity=opts.severity)
+    if opts.format == "json":
+        print(json.dumps(catalog_as_dicts(entries), indent=2))
+    else:
+        print(render_text(entries))
+    return 0
+
+
+def _checks_show_cli(args: list[str]) -> int:
+    """Handle `auditless checks show TEST-ID` (returns the exit code)."""
+    from .check_catalog import find_checks, render_detail
+
+    parser = argparse.ArgumentParser(
+        prog="auditless checks show",
+        description="Show one built-in check's metadata and remediation links.",
+    )
+    parser.add_argument("test_id", metavar="TEST-ID", help="canonical check test ID")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    entries = find_checks(opts.test_id)
+    if not entries:
+        print(
+            f"unknown test id: {opts.test_id} "
+            "(run 'auditless checks list' to see known IDs)",
+            file=sys.stderr,
+        )
+        return 2
+    print(render_detail(entries))
+    return 0
+
+
+def _fix_list_cli(args: list[str]) -> int:
+    """Handle `auditless fix list` (returns the exit code)."""
+    import json
+
+    from .remediations import fix_catalog_as_dicts, render_fix_catalog_text
+
+    parser = argparse.ArgumentParser(
+        prog="auditless fix list",
+        description="List the remediation catalog and its metadata.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    if opts.format == "json":
+        print(json.dumps(fix_catalog_as_dicts(), indent=2))
+    else:
+        print(render_fix_catalog_text())
+    return 0
+
+
+def _fix_cli(args: list[str]) -> int:
+    """Handle `auditless fix list|export` (returns the exit code)."""
+    from .remediations import EXPORT_FORMATS, REMEDIATIONS, render_fix_export
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless fix <list|export> [options]")
+        print()
+        print("Inspect or export reviewable remediation scripts. Offline.")
+        print()
+        print("  auditless fix list [--format text|json]")
+        print("      List every fix with risk, services, test IDs and preconditions.")
+        print(
+            "  auditless fix export [--format sh|ansible|puppet|chef] "
+            "[--id ID] [--output PATH]"
+        )
+        print("      Export scripts for air-gapped hosts or config management.")
+        print()
+        print("  --format FORMAT  sh (default), ansible, puppet or chef; config")
+        print("                   formats run as root and refuse dangerous fixes")
+        print(
+            "  --id ID          Export one fix by catalog id "
+            "(repeatable/comma-separated)"
+        )
+        print("  --output PATH    Write the script to PATH instead of stdout")
+        return 0
+    if args[0] == "list":
+        return _fix_list_cli(args[1:])
     if args[0] != "export":
-        print("usage: auditless fix export [options]", file=sys.stderr)
+        print("usage: auditless fix <list|export> [options]", file=sys.stderr)
         return 2
 
     parser = argparse.ArgumentParser(
         prog="auditless fix export",
-        description="Export remediation scripts as a POSIX shell script.",
+        description="Export remediation fixes as shell or config management.",
     )
-    parser.add_argument("--format", default="sh", choices=["sh"])
+    parser.add_argument(
+        "--format",
+        default="sh",
+        choices=list(EXPORT_FORMATS),
+    )
     parser.add_argument(
         "--id",
         action="append",
@@ -689,7 +1122,11 @@ def _fix_cli(args: list[str]) -> int:
         return 2
 
     selected = [catalog[entry_id] for entry_id in requested] if requested else None
-    text = render_shell_export(selected)
+    try:
+        text = render_fix_export(selected, opts.format)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if opts.output:
         Path(opts.output).write_text(text, encoding="utf-8")
         count = len(selected) if selected is not None else len(REMEDIATIONS)
@@ -710,7 +1147,7 @@ def _summary_cli(args: list[str]) -> int:
         print()
         print("  --previous PATH  Older report for delta/trend (repeatable;")
         print("                   pass oldest first, same hostname required)")
-        print("  --format FORMAT  md (default) or text")
+        print("  --format FORMAT  md (default), text or json")
         print("  --output PATH    Write the summary to PATH instead of stdout")
         print()
         print("REPORT.json may be '-' to read the current report from stdin.")
@@ -728,7 +1165,7 @@ def _summary_cli(args: list[str]) -> int:
         metavar="PATH",
         help="older JSON report for delta/trend (repeatable, oldest first)",
     )
-    parser.add_argument("--format", choices=["md", "text"], default="md")
+    parser.add_argument("--format", choices=["md", "text", "json"], default="md")
     parser.add_argument("--output", default=None, help="write to PATH")
     try:
         opts = parser.parse_args(args)
@@ -748,6 +1185,56 @@ def _summary_cli(args: list[str]) -> int:
         print(f"Executive summary written to {opts.output}")
     else:
         print(text, end="")
+    return 0
+
+
+def _report_cli(args: list[str]) -> int:
+    """Handle `auditless report verify REPORT.json` (returns the exit code)."""
+    from .executive import load_report
+    from .report_verify import verify_report
+
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless report verify REPORT.json [options]")
+        print()
+        print("Validate an archived JSON report before ingest or archival.")
+        print("Checks the schema version, required sections and check results.")
+        print("Exit 0 when valid, 1 when problems are found, 2 on misuse.")
+        print()
+        print("REPORT.json may be '-' to read the report from stdin.")
+        return 0
+    if args[0] != "verify":
+        print("usage: auditless report verify REPORT.json", file=sys.stderr)
+        return 2
+
+    parser = argparse.ArgumentParser(
+        prog="auditless report verify",
+        description="Validate an Auditless JSON report.",
+    )
+    parser.add_argument("report", help="JSON report path ('-' for stdin)")
+    try:
+        opts = parser.parse_args(args[1:])
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    try:
+        data = load_report(opts.report)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    errors = verify_report(data)
+    if errors:
+        print(f"error: {opts.report}: {len(errors)} problem(s)", file=sys.stderr)
+        for error in errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
+
+    scan_info = data["scan_info"]
+    checks = data["checks"]
+    print(
+        f"report OK: {opts.report} "
+        f"(schema {scan_info['schema_version']}, {len(checks)} checks)"
+    )
     return 0
 
 
@@ -881,6 +1368,131 @@ def _profile_cli(args: list[str]) -> int:
             print(f"error: {error}", file=sys.stderr)
         return 1
     print(f"profile OK: {args[1]}")
+    return 0
+
+
+def _compliance_cli(args: list[str]) -> int:
+    """Handle ``auditless compliance lint|attestation`` (exit code)."""
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: auditless compliance lint FRAMEWORK.yaml")
+        print("usage: auditless compliance attestation REPORT.json [options]")
+        print()
+        print("Validate a custom compliance framework YAML file offline, or")
+        print("build an auditor-ready compliance PDF attestation pack from an")
+        print("archived JSON report (scope, method, versions and hashes).")
+        print("Exit 0 when clean, 1 when problems are found, 2 on misuse.")
+        return 0
+    if args[0] == "attestation":
+        return _compliance_attestation_cli(args[1:])
+    if args[0] != "lint":
+        print("usage: auditless compliance lint FRAMEWORK.yaml", file=sys.stderr)
+        print(
+            "usage: auditless compliance attestation REPORT.json [options]",
+            file=sys.stderr,
+        )
+        return 2
+    return _compliance_lint_cli(args[1:])
+
+
+def _compliance_lint_cli(args: list[str]) -> int:
+    """Handle `auditless compliance lint FRAMEWORK.yaml` (exit code)."""
+    from . import compliance_authoring
+
+    parser = argparse.ArgumentParser(
+        prog="auditless compliance lint",
+        description="Validate a custom compliance framework YAML file.",
+    )
+    parser.add_argument("framework", help="custom framework YAML path")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    if not compliance_authoring.YAML_AVAILABLE:
+        print(
+            "compliance lint requires PyYAML (pip install pyyaml)",
+            file=sys.stderr,
+        )
+        return 2
+
+    errors, warns = compliance_authoring.lint_framework_file(opts.framework)
+    for warning in warns:
+        print(f"warning: {warning}")
+    if errors:
+        for error in errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(f"compliance framework OK: {opts.framework}")
+    return 0
+
+
+def _compliance_attestation_cli(args: list[str]) -> int:
+    """Handle `auditless compliance attestation REPORT.json` (exit code)."""
+    import json
+
+    from . import compliance_attestation
+    from .executive import load_report
+
+    parser = argparse.ArgumentParser(
+        prog="auditless compliance attestation",
+        description=(
+            "Build an offline auditor-ready compliance attestation pack "
+            "from an archived JSON report."
+        ),
+    )
+    parser.add_argument("report", help="JSON report path ('-' for stdin)")
+    parser.add_argument(
+        "--framework",
+        default="auto",
+        help="framework id, pinned id@version ref, or auto (default: auto)",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["pdf", "json"],
+        default="pdf",
+        help="output format (default: pdf)",
+    )
+    parser.add_argument(
+        "--redact",
+        default=None,
+        metavar="KINDS",
+        help="comma-separated fields to redact (hosts, ips, users)",
+    )
+    parser.add_argument("--output", default=None, help="write to PATH")
+    try:
+        opts = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    pdf_bytes: bytes | None = None
+    try:
+        kinds = parse_redact_kinds(opts.redact)
+        report = load_report(opts.report)
+        if opts.format == "json":
+            payload = compliance_attestation.build_attestation(
+                report, opts.framework, kinds
+            )
+            text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        else:
+            pdf_bytes = compliance_attestation.render_attestation_pdf(
+                report, opts.framework, kinds
+            )
+            text = ""
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if opts.output:
+        if pdf_bytes is not None:
+            Path(opts.output).write_bytes(pdf_bytes)
+        else:
+            Path(opts.output).write_text(text, encoding="utf-8")
+        print(f"Compliance attestation written to {opts.output}")
+    elif pdf_bytes is not None:
+        sys.stdout.buffer.write(pdf_bytes)
+        sys.stdout.buffer.flush()
+    else:
+        print(text, end="")
     return 0
 
 
