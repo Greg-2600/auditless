@@ -45,7 +45,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -59,6 +59,7 @@ from .host_import import (
     render_csv,
     render_json,
 )
+from .scanner import MAX_PORT, MIN_PORT, parse_port
 from .store import Store, decode_tags, normalize_tags
 
 MAX_JOBS = 50
@@ -238,6 +239,30 @@ class ScanJob:
         }
 
 
+class _BoundedPorts(BaseModel):
+    """Reject booleans before int coercion so ``True`` is not port 1."""
+
+    @field_validator("port", "jump_port", mode="before", check_fields=False)
+    @classmethod
+    def _reject_bool_port(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("port must be an integer from 1 to 65535")
+        return value
+
+
+def _validated_port_list(value: str) -> str:
+    """Reject a scan-port list that contains anything outside 1..65535."""
+    if not value or not value.strip():
+        return value
+    for part in value.split(","):
+        token = part.strip()
+        if token and parse_port(token) is None:
+            raise ValueError(
+                f"Invalid port: {token} (must be an integer from 1 to 65535)"
+            )
+    return value
+
+
 def _append_job_log(job: ScanJob, text: str) -> None:
     """Append timestamped text to a job log, capped to a fixed tail size."""
     if not text:
@@ -252,7 +277,7 @@ def _append_job_log(job: ScanJob, text: str) -> None:
         job.log = (job.log + chunk)[-MAX_JOB_LOG_CHARS:]
 
 
-class ScanRequest(BaseModel):
+class ScanRequest(_BoundedPorts):
     """Parameters for starting a scan. Password is write-only."""
 
     hostname: str = Field(default="", examples=["192.168.1.100"])
@@ -269,12 +294,12 @@ class ScanRequest(BaseModel):
         default=None,
         description="Saved host to scan (alternative to hostname/username).",
     )
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     timeout: float = 5.0
     command_timeout: float = 60.0
     scan_ports: str = Field(
         default="",
-        description="Comma-separated ports; default uses common ports.",
+        description="Comma-separated ports in 1-65535; default uses common ports.",
     )
     profile: str = Field(
         default="", description="Profile name or path (see GET /api/profiles)."
@@ -288,8 +313,13 @@ class ScanRequest(BaseModel):
         default=0, ge=0, le=10, description="Queue priority; higher runs first."
     )
 
+    @field_validator("scan_ports")
+    @classmethod
+    def _scan_ports_in_range(cls, value: str) -> str:
+        return _validated_port_list(value)
 
-class RangeScanRequest(BaseModel):
+
+class RangeScanRequest(_BoundedPorts):
     """Probe a network range for SSH and scan each reachable host.
 
     Credentials follow the same write-only rule as ``ScanRequest``: the
@@ -304,7 +334,7 @@ class RangeScanRequest(BaseModel):
     password: SecretStr | None = Field(
         default=None, description="SSH password. Memory-only; never stored or returned."
     )
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     max_hosts: int = Field(
         default=256, ge=1, le=1024, description="Cap on addresses in the range."
     )
@@ -327,6 +357,11 @@ class RangeScanRequest(BaseModel):
         default=False, description="Reject unknown host keys."
     )
 
+    @field_validator("scan_ports")
+    @classmethod
+    def _scan_ports_in_range(cls, value: str) -> str:
+        return _validated_port_list(value)
+
 
 class RangeJob(BaseModel):
     """One launched job, paired with the host it targets."""
@@ -344,13 +379,13 @@ class RangeScanResponse(BaseModel):
     jobs: list[RangeJob]
 
 
-class HostCreate(BaseModel):
+class HostCreate(_BoundedPorts):
     """Register a host for saved key auth and report history."""
 
     name: str = Field(examples=["prod-web-01"])
     hostname: str = Field(examples=["192.168.1.100"])
     username: str = Field(examples=["admin"])
-    port: int = 22
+    port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     auth: str = Field(
         default="password",
         description="'password' (prompted per scan) or 'key' (stored server-side).",
@@ -358,7 +393,7 @@ class HostCreate(BaseModel):
     jump_hostname: str = Field(
         default="", description="Bastion host (empty = direct connection)."
     )
-    jump_port: int = 22
+    jump_port: int = Field(default=22, ge=MIN_PORT, le=MAX_PORT)
     jump_username: str = ""
     jump_auth: str = Field(default="password", description="'password' or 'key'.")
     tags: list[str] = Field(
@@ -367,16 +402,16 @@ class HostCreate(BaseModel):
     )
 
 
-class HostUpdate(BaseModel):
+class HostUpdate(_BoundedPorts):
     """Partial host update (all fields optional)."""
 
     name: str | None = None
     hostname: str | None = None
     username: str | None = None
-    port: int | None = None
+    port: int | None = Field(default=None, ge=MIN_PORT, le=MAX_PORT)
     auth: str | None = None
     jump_hostname: str | None = None
-    jump_port: int | None = None
+    jump_port: int | None = Field(default=None, ge=MIN_PORT, le=MAX_PORT)
     jump_username: str | None = None
     jump_auth: str | None = None
     tags: list[str] | None = None

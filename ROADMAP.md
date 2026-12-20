@@ -3,10 +3,11 @@
 > Canonical repo: `Greg-2600/auditless`. Rebuilt from the 200-item v1
 > (53 shipped at the time, carried below as checked theme boxes; all 147
 > pending intents preserved, plus review candidates C-01…C-05 folded in).
-> Last refreshed 2026-12-16 after #288; delivered items were verified
-> in code and tests, not just by merge history. The 160–169 follow-up
-> wave is delivered; no small follow-ups remain queued.
-> Status: **108 shipped / 61 pending** (169 items). Suite: **1834 passed / 16 skipped** (e2e in CI).
+> Last refreshed 2026-12-17; delivered items were verified in code and
+> tests, not just by merge history. The 160–169 wave is delivered; the
+> new 170–174 wave is queued basics first (correctness/validation, then
+> packaging hygiene and setup docs).
+> Status: **111 shipped / 63 pending** (174 items). Suite: **1972 passed / 16 skipped** (e2e in CI).
 > Gates: ruff / black / mypy / pylint 10.00 / bandit HIGH-only — all green.
 > This file is the single prioritized backlog. Check a box only when the
 > work is merged to `main`.
@@ -98,7 +99,7 @@ Each item = check + test IDs + fixtures + docs. Registry (`test_ids.py`) is auth
 - [ ] 54 — [P2] Kerberos/GSSAPI auth path (enterprise AD-joined fleets). `ssh` (effort: L)
 - [ ] 55 — [P2] Offline/air-gap bundle (`auditless bundle` → run elsewhere → `auditless ingest`). `cli` (effort: M)
 - [ ] 56 — [P2] `cron.py` ↔ `scheduler.py` consolidation (one scheduler; today two modules overlap). `scheduler` (effort: M)
-- [ ] 57 — [P2] Maintenance windows (suppress alerts during windows, still record). `scheduler` (effort: M)
+- [x] 57 — [P2] Maintenance windows (suppress alerts during windows, still record). `scheduler` (effort: M) (done: `AUDITLESS_MAINTENANCE_WINDOWS` parses semicolon-separated UTC windows with day ranges and overnight spans; due scans still persist reports, webhook alerts are suppressed with an `alert.suppressed` audit record, digests retry after the window, and `/api/scheduler/status` exposes configured/active windows and config errors)
 - [ ] 58 — [P2] Backup encryption + restore drill (`POST /api/maintenance/restore` tested in CI). `store` (effort: M)
 - [ ] 59 — [P2] SQLite → Postgres optional backend (fleet-scale deployments) with migration path + parity test (same scan → same score on both). `store` (effort: L)
 - [ ] 60 — [P2] Data retention policies (auto-prune old reports/snapshots/logs per policy). `store` (effort: M)
@@ -288,11 +289,65 @@ those areas. Each is offline-testable and scoped to one iteration.
 
 ---
 
+## v2.6.x — Next up (170–174)
+
+Cut during the 2026-12-17 refresh, ordered basics first: correctness and
+input validation, then packaging hygiene and setup docs. Each item is
+small, offline-testable, and independent of held categories.
+
+- [ ] 170 — [P3] Fix duplicate text report summary rows. `reports` (effort: S)
+  `auditless/report.py::render_report_text` appends the Passed/Warnings/
+  Failed/Unknown block twice (lines 175–182), so every text report prints
+  the counts twice. Remove the duplicate and add a regression test that
+  asserts each summary line appears once.
+- [x] 171 — [P3] Validate profile loading and YAML. `config` (effort: S)
+  `auditless/config.py::load_profile` accepts non-mapping YAML (raises
+  `AttributeError`), turns string `skip_tests` into a character set, and
+  keeps invalid `timeout`/`command_timeout` despite `lint_profile`; the
+  CLI `--profile` path catches only `FileNotFoundError`/`ValueError`, so
+  malformed YAML (`yaml.YAMLError`) crashes with a traceback. Reject bad
+  fields with readable `ValueError`/warnings and cover both paths offline.
+  (done: `load_profile` rejects non-mapping YAML, string list fields and
+  non-integer or non-positive `timeout`/`command_timeout` with
+  `ValueError`, warns on unknown test IDs and overlapping filters, and
+  still falls back for invalid `fim_max_age_days`/`tls_cert_warn_days`;
+  `--profile` catches `yaml.YAMLError` and continues without a traceback)
+- [x] 172 — [P3] Bounds-check port inputs everywhere. `validation` (effort: S)
+  `auditless/scanner.py::scan_ports` filters only `>0`, so port 70000
+  reaches `socket.getaddrinfo` and wraps to 4464; `parse_ports` and the
+  `--port`/`--jump-port`/`--serve-port` flags accept 0/negative/large
+  values, and `HostCreate`/`HostUpdate`/`ScanRequest`/`RangeScanRequest`
+  plus `Store.upsert_host` store them unvalidated. Enforce 1–65535 with
+  argparse/field/store checks and offline tests (the existing
+  `test_scan_ports_filters_invalid` only passes `[80]`).
+  (done: `scan_ports` drops values outside 1–65535 before
+  `socket.getaddrinfo`; `parse_ports`, `--port`/`--jump-port`/`--serve-port`,
+  `HostCreate`/`HostUpdate`/`ScanRequest`/`RangeScanRequest` and
+  `Store.upsert_host` reject them, including 0, negatives, 65536, 70000
+  and non-integers, while 1 and 65535 stay valid)
+- [ ] 173 — [P3] Sync PyYAML dependency floor. `packaging` (effort: S)
+  `pyproject.toml` declares `pyyaml>=6.0` while `requirements.txt` pins
+  `pyyaml>=6.0.3`; `setup.py` mirrors requirements, so wheel/sdist metadata
+  disagree. Raise the pyproject floor to `>=6.0.3` and extend
+  `tests/test_packaging_meta.py::test_requirements_match_pyproject_deps` to
+  compare version specifiers, not just package names.
+- [ ] 174 — [P3] Refresh stale setup and authoring docs. `docs` (effort: S)
+  README "From Source"/Development setup omits `pip install -e .` so the
+  documented `auditless` console script is not installed, and "Adding
+  Custom Security Checks" still shows the legacy `_run`/no-test_id flow and
+  `run_all_checks` wiring instead of `auditless new-check`, `CHECK_TEST_IDS`
+  and `_check_thunks` (`docs/CHECK_AUTHORING.md`); its Runtime Requirements
+  table also says paramiko 3.0.0+ and PyYAML optional. `.github/CONTRIBUTING.md`
+  links a dead `#adding-security-checks` anchor and repeats the old
+  checklist; bring both in line with current docs.
+
+---
+
 ## Release plan
 
 - **v2.6.0 (platform):** sections Checks wave 2 + Platform API/UI + Platform fleet/SSH/store + Reports/CLI (items 12–62, 103–120) — dashboard/API hardening, scheduler observability, machine-readable outputs. Release decision is a maintainer call, not loop work.
 - **v3.0.0 (compliance + remediation):** sections Compliance + Remediation (items 63–102) — framework expansion, bundles/approvals, attestation packs.
-- **Continuous:** Supply chain/ops (121–139) and Quality/backlog (140–169) ride every release; next milestone review at 90.
+- **Continuous:** Supply chain/ops (121–139) and Quality/backlog (140–174) ride every release; next milestone review at 90.
 
 ## Supersedes
 

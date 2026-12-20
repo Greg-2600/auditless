@@ -316,7 +316,8 @@ docker run --rm -p 127.0.0.1:8080:8080 auditless --serve
   update without polling; browser `EventSource` clients pass the bearer
   token as `?token=...` because the API cannot set request headers
 - `GET /api/scheduler/status` reports scheduler queue health: next runs,
-  lag, recent failures, and whether the scheduler worker is busy
+  lag, recent failures, whether the scheduler worker is busy, and the
+  configured maintenance windows plus any currently active one
 - `GET /api/search?q=...` searches saved hosts, stored reports, check IDs
   and CVE strings; the UI exposes the same search with `Ctrl+K`/`Cmd+K`
   and returns only safe metadata (matched test IDs, never raw evidence)
@@ -750,6 +751,15 @@ api.create_schedule(host_id, "watch", "*/30 * * * *",
   to 30 seconds, so many hosts on the same cron do not all start at
   once. The overlap guard still skips a schedule that is already
   running; a later tick never stacks a second copy.
+- **Maintenance windows** suppress webhook alerts while planned work is
+  in progress without skipping the scan or losing its report. Set UTC
+  windows in `AUDITLESS_MAINTENANCE_WINDOWS` as semicolon-separated
+  `DAYS HH:MM-HH:MM` entries, for example
+  `sat,sun 02:00-05:00;mon-fri 23:00-00:30` (`daily`/`*` covers every
+  day; overnight windows include the next day's early minutes). Each
+  suppressed alert is recorded in the audit trail as `alert.suppressed`
+  with its schedule, report id and matching window; invalid config is
+  ignored (alerts still send) and reported by `/api/scheduler/status`.
 - **Trends** (`GET /api/hosts/{id}/trend`) return chronological hardening
   scores for charting; the UI draws per-host SVG sparklines.
 - **Range scan** (`POST /api/scans/range`) probes a network for hosts with
@@ -1643,6 +1653,15 @@ produced by this version carry `"schema_version": "1.0"` in `scan_info`.
 ### Scan Profiles & Configuration System
 
 Customize scan behavior, skip irrelevant checks, and optimize performance with flexible YAML-based configuration profiles—ideal for environment-specific scanning requirements. Tune FIM database freshness (`FINT-4316`) with `fim_max_age_days` (1-3650 days, default 90; bad values fall back to 90), and the local service certificate warning window (`TLS-4500`) with `tls_cert_warn_days` (1-3650 days, default 30; bad values fall back to 30).
+
+A profile that is not a YAML mapping, or that gives a field the wrong
+type, is rejected with `ValueError`. A string `skip_tests` is not split
+into characters, and `timeout` and `command_timeout` must be positive
+integers. Unknown test IDs, overlapping `only_tests` and `skip_tests`,
+and invalid freshness thresholds produce warnings (the thresholds still
+fall back to their defaults). `--profile` prints the error for a bad or
+malformed file, including invalid YAML, and continues without that
+profile.
 
 #### Profile Structure
 

@@ -110,6 +110,71 @@ def test_main_warns_on_unloadable_profile(
     assert "Warning: Failed to load profile missing.yaml" in capsys.readouterr().out
 
 
+def test_main_warns_on_malformed_profile_yaml(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Malformed YAML warns and the scan continues without a traceback."""
+    _stub_scan(monkeypatch)
+    profile = tmp_path / "broken.yaml"
+    profile.write_text("name: [unclosed\n", encoding="utf-8")
+    output = tmp_path / "report.md"
+    assert (
+        cli.main(["h", "u", "pw", "--profile", str(profile), "--output", str(output)])
+        == 0
+    )
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert f"Warning: Failed to load profile {profile}" in captured.out
+    assert "Traceback" not in combined
+    assert output.is_file()
+
+
+def test_main_warns_on_invalid_profile_fields(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A string skip_tests warns and does not abort the scan."""
+    _stub_scan(monkeypatch)
+    profile = tmp_path / "bad.yaml"
+    profile.write_text("skip_tests: STOR-6310\n", encoding="utf-8")
+    output = tmp_path / "report.md"
+    assert (
+        cli.main(["h", "u", "pw", "--profile", str(profile), "--output", str(output)])
+        == 0
+    )
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "Warning: Failed to load profile" in captured.out
+    assert "skip_tests" in captured.out
+    assert "Traceback" not in combined
+    assert output.is_file()
+
+
+def test_is_yaml_error_matches_pyyaml() -> None:
+    """The CLI classifier accepts PyYAML errors and rejects other types."""
+    import yaml
+
+    assert cli._is_yaml_error(ValueError("nope")) is False
+    with pytest.raises(yaml.YAMLError) as exc_info:
+        yaml.safe_load("name: [unclosed\n")
+    assert cli._is_yaml_error(exc_info.value) is True
+
+
+def test_main_reraises_unexpected_profile_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only YAML, missing-file and ValueError failures are swallowed."""
+    _stub_scan(monkeypatch)
+
+    def boom(path: str) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "load_profile", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        cli.main(
+            ["h", "u", "pw", "--profile", "x.yaml", "--output", str(tmp_path / "r.md")]
+        )
+
+
 def test_main_builds_bastion_gateway(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

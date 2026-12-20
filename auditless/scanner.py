@@ -25,6 +25,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Iterable, List
 
+MIN_PORT = 1
+MAX_PORT = 65535
+
 COMMON_PORTS = [
     22,
     80,
@@ -61,6 +64,36 @@ class PortStatus:
     banner: str | None = None
     service: str | None = None
     version: str | None = None
+
+
+def parse_port(value: object) -> int | None:
+    """Return ``value`` when it is a TCP port in 1..65535.
+
+    Integers and base-10 integer strings are accepted. Booleans, floats,
+    and other non-integers are rejected, as are ``0`` and values above
+    65535. ``socket.getaddrinfo`` wraps those large values (70000 becomes
+    4464), so callers must drop them before any socket call.
+
+    Args:
+        value: Candidate port from a flag, model, or scan list
+
+    Returns:
+        The port, or None when it is not an integer in range
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            number = int(value.strip(), 10)
+        except ValueError:
+            return None
+    elif isinstance(value, int):
+        number = value
+    else:
+        return None
+    if number < MIN_PORT or number > MAX_PORT:
+        return None
+    return number
 
 
 #: Well-known service per port (top-20 coverage; refined by banners).
@@ -189,6 +222,12 @@ def _scan_single(
         connect-based scanning. Handles all exceptions gracefully for
         robust concurrent execution.
     """
+    if port < MIN_PORT or port > MAX_PORT:
+        return PortStatus(
+            port=port,
+            open=False,
+            reason="port must be an integer from 1 to 65535",
+        )
     target = normalize_host(host)
     try:
         addrinfos = socket.getaddrinfo(target, port, type=socket.SOCK_STREAM)
@@ -221,7 +260,7 @@ def _scan_single(
 
 def scan_ports(
     host: str,
-    ports: Iterable[int],
+    ports: Iterable[object],
     timeout: float = 0.7,
     max_workers: int = 50,
     grab_banners: bool = True,
@@ -233,7 +272,9 @@ def scan_ports(
 
     Args:
         host: Target hostname or IP address (v4/v6, brackets optional)
-        ports: Iterable of port numbers to scan (duplicates removed)
+        ports: Iterable of port numbers to scan. Duplicates and values
+            outside 1..65535, including non-integers, are dropped before
+            any socket call.
         timeout: Per-port connection timeout in seconds (default: 0.7)
         max_workers: Maximum concurrent threads (default: 50)
         grab_banners: Capture service banners on open ports (default: True)
@@ -253,7 +294,9 @@ def scan_ports(
         ...     print(f':{r.port} {status}')
     """
     target = normalize_host(host)
-    unique_ports = sorted({int(p) for p in ports if int(p) > 0})
+    unique_ports = sorted(
+        {port for raw in ports if (port := parse_port(raw)) is not None}
+    )
     results: list[PortStatus] = []
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_port = {
