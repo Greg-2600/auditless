@@ -31,6 +31,7 @@ same confirmation before running any line.
 
 from __future__ import annotations
 
+import base64
 import difflib
 import json
 import re
@@ -318,6 +319,45 @@ def preview_fetch_command(path: str) -> str:
         'sudo -S sh -c \'if [ -e "$1" ]; then cat -- "$1"; else exit 3; fi\' _ '
         + shlex.quote(path)
     )
+
+
+def rollback_restore_command(path: str, content: str) -> str:
+    """Write snapshot content back to ``path`` as root.
+
+    The payload is base64-encoded and passed as an argument rather than on
+    stdin so the sudo password read by ``sudo -S`` never competes with the
+    file data. ``path`` stays a positional argument to avoid shell quoting.
+    """
+    payload = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    return (
+        'sudo -S sh -c \'printf %s "$1" | base64 -d > "$2"\' _ '
+        + shlex.quote(payload)
+        + " "
+        + shlex.quote(path)
+    )
+
+
+def rollback_remove_command(path: str) -> str:
+    """Remove a file that did not exist before the fix was applied."""
+    return 'sudo -S sh -c \'if [ -e "$1" ]; then rm -f -- "$1"; fi\' _ ' + shlex.quote(
+        path
+    )
+
+
+def rollback_commands(snapshot: dict[str, str | None]) -> list[str]:
+    """Commands restoring a pre-apply snapshot (``None`` means absent).
+
+    Paths are ordered deterministically so rollback diffs and tests never
+    depend on dict insertion order.
+    """
+    commands: list[str] = []
+    for path in sorted(snapshot):
+        content = snapshot[path]
+        if content is None:
+            commands.append(rollback_remove_command(path))
+        else:
+            commands.append(rollback_restore_command(path, content))
+    return commands
 
 
 def preview_remediation(entry: Remediation, files: dict[str, str]) -> dict[str, Any]:

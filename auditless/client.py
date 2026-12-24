@@ -630,6 +630,21 @@ class ApiClient:
         )
         return result
 
+    def rollback_remediation(
+        self,
+        proposal_id: str,
+        host_id: str,
+        password: str = "",
+    ) -> dict[str, Any]:
+        """Restore the pre-apply snapshot, then verify (POST .../rollback)."""
+        payload: dict[str, Any] = {"host_id": host_id}
+        if password:
+            payload["password"] = password
+        result: dict[str, Any] = self._request(
+            "POST", f"/api/remediations/{proposal_id}/rollback", payload
+        )
+        return result
+
     def host_compliance(self, host_id: str, framework: str = "auto") -> dict[str, Any]:
         """Compliance of the host's latest report (GET .../compliance)."""
         result: dict[str, Any] = self._request(

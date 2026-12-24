@@ -21,6 +21,9 @@ from auditless.remediations import (
     propose_for_report,
     remediation_history,
     remediation_metrics,
+    rollback_commands,
+    rollback_remove_command,
+    rollback_restore_command,
 )
 
 SENTINEL = "apply-pw-SENTINEL"
@@ -556,10 +559,13 @@ def test_propose_and_apply_flow(client, monkeypatch):
     monkeypatch.setattr("auditless.checks._run", fake_run)
     monkeypatch.setattr(dash, "run_scan", fake_scan)
     result = client.apply_remediation(usb["proposal_id"], host["id"], password=SENTINEL)
-    assert commands == usb["preflight"] + usb["script"]
+    snapshot_fetch = preview_fetch_command(usb["preview_files"][0])
+    assert commands == usb["preflight"] + [snapshot_fetch] + usb["script"]
     assert [row["command"] for row in result["preflight"]] == usb["preflight"]
     assert result["results"][0]["exit_code"] == 0
     assert result["verification_job_id"]
+    assert result["rollback_available"] is True
+    assert result["snapshot_files"] == usb["preview_files"]
     client.wait_for(result["verification_job_id"])
 
     events = [
@@ -605,6 +611,174 @@ def test_propose_and_apply_flow(client, monkeypatch):
     with pytest.raises(ApiError) as exc_info:
         client.apply_remediation("missing", host["id"], password="x")
     assert exc_info.value.status == 404
+
+
+def test_rollback_commands_restore_and_remove_files(tmp_path):
+    """Restore writes exact bytes and remove deletes files absent pre-apply."""
+    if os.name == "nt" or not shutil.which("sh") or not shutil.which("base64"):
+        pytest.skip("POSIX shell and base64 required")
+    existing = tmp_path / "config with space.conf"
+    existing.write_text("changed by fix\n", encoding="utf-8")
+    missing = tmp_path / "created-by-fix.conf"
+    missing.write_text("new file\n", encoding="utf-8")
+    original = "line 1\nquoted '$HOME' \\ end\n"
+    snapshot = {str(existing): original, str(missing): None}
+    commands = rollback_commands(snapshot)
+    assert commands == [
+        rollback_restore_command(str(existing), original),
+        rollback_remove_command(str(missing)),
+    ]
+    for command in commands:
+        assert command.startswith("sudo -S ")
+        completed = subprocess.run(
+            ["sh", "-c", command[len("sudo -S ") :]],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert completed.returncode == 0, completed.stderr
+    assert existing.read_text(encoding="utf-8") == original
+    assert not missing.exists()
+
+
+def test_apply_snapshots_files_and_rolls_back_with_verify(client, monkeypatch):
+    """Apply captures pre-fix contents; rollback restores them and rescans."""
+    import auditless.dashboard as dash
+
+    report = _report(("USB-1000", "USB storage", "warn"))
+    stored_id = "remediation-rollback-r1"
+    dash.get_store().save_report(
+        stored_id, "h", "u", "done", report, None, None, 1.0, 2.0
+    )
+    proposal = client.propose_remediations(stored_id)[0]
+    path = proposal["preview_files"][0]
+    fetch_cmd = preview_fetch_command(path)
+    host = client.create_host("rollback-target", "10.9.9.5", "root", auth="password")
+    other = client.create_host("other-target", "10.9.9.4", "root", auth="password")
+    commands: list[str] = []
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_run(ssh, command, password="", **kwargs):
+        assert kwargs.get("use_cache") is False
+        commands.append(command)
+        if command == fetch_cmd:
+            return 0, "original line\n", ""
+        return 0, "ok", ""
+
+    def fake_scan(params):
+        params["password"] = None
+        return None
+
+    monkeypatch.setattr("auditless.ssh_client.SSHSession", FakeSession)
+    monkeypatch.setattr("auditless.checks._run", fake_run)
+    monkeypatch.setattr(dash, "run_scan", fake_scan)
+
+    fresh = client.propose_remediations(stored_id)[0]
+    with pytest.raises(ApiError) as exc_info:
+        client.rollback_remediation(fresh["proposal_id"], host["id"])
+    assert exc_info.value.status == 409
+    with pytest.raises(ApiError) as exc_info:
+        client.rollback_remediation("missing", host["id"])
+    assert exc_info.value.status == 404
+
+    applied = client.apply_remediation(
+        proposal["proposal_id"], host["id"], password=SENTINEL
+    )
+    assert applied["rollback_available"] is True
+    assert commands == proposal["preflight"] + [fetch_cmd] + proposal["script"]
+    client.wait_for(applied["verification_job_id"])
+
+    with pytest.raises(ApiError) as exc_info:
+        client.rollback_remediation(proposal["proposal_id"], other["id"])
+    assert exc_info.value.status == 400
+
+    commands.clear()
+    rolled = client.rollback_remediation(
+        proposal["proposal_id"], host["id"], password=SENTINEL
+    )
+    assert rolled["proposal_id"] == proposal["proposal_id"]
+    assert rolled["reverted_files"] == [path]
+    assert rolled["results"][0]["command"] == rollback_restore_command(
+        path, "original line\n"
+    )
+    assert commands == [rollback_restore_command(path, "original line\n")]
+    assert rolled["verification_job_id"]
+    client.wait_for(rolled["verification_job_id"])
+
+    events = [
+        (row["action"], row["target_id"], row["detail"])
+        for row in dash.get_store().list_audit(limit=50)
+    ]
+    assert (
+        "remediation.rollback",
+        proposal["proposal_id"],
+        proposal["remediation_id"],
+    ) in events
+    assert (
+        "remediation.rollback_verify",
+        proposal["proposal_id"],
+        rolled["verification_job_id"],
+    ) in events
+    assert dash.get_store().verify_audit()["ok"] is True
+
+
+def test_apply_aborts_when_rollback_snapshot_fails(client, monkeypatch):
+    """A failed backup blocks the fix before any script line executes."""
+    import auditless.dashboard as dash
+
+    report = _report(("USB-1000", "USB storage", "warn"))
+    stored_id = "remediation-snapshot-fail-r1"
+    dash.get_store().save_report(
+        stored_id, "h", "u", "done", report, None, None, 1.0, 2.0
+    )
+    proposal = client.propose_remediations(stored_id)[0]
+    fetch_cmd = preview_fetch_command(proposal["preview_files"][0])
+    host = client.create_host("snapshot-target", "10.9.9.3", "root", auth="password")
+    commands: list[str] = []
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_run(ssh, command, password="", **kwargs):
+        assert kwargs.get("use_cache") is False
+        commands.append(command)
+        if command == fetch_cmd:
+            return 1, "", "permission denied"
+        return 0, "ok", ""
+
+    def fail_scan(_params):
+        raise AssertionError("verification scan must not start")
+
+    monkeypatch.setattr("auditless.ssh_client.SSHSession", FakeSession)
+    monkeypatch.setattr("auditless.checks._run", fake_run)
+    monkeypatch.setattr(dash, "run_scan", fail_scan)
+    with pytest.raises(ApiError) as exc_info:
+        client.apply_remediation(proposal["proposal_id"], host["id"], password=SENTINEL)
+    assert exc_info.value.status == 409
+    assert "snapshot failed" in exc_info.value.body
+    assert commands == proposal["preflight"] + [fetch_cmd]
+    events = [
+        (row["action"], row["target_id"])
+        for row in dash.get_store().list_audit(limit=50)
+    ]
+    assert ("remediation.snapshot_failed", proposal["proposal_id"]) in events
+    assert ("remediation.apply", proposal["proposal_id"]) not in events
 
 
 def test_apply_aborts_when_preflight_fails(client, monkeypatch):
@@ -786,6 +960,9 @@ def test_remediation_metrics_endpoint_and_ui(client):
     assert "(p.risk_badges||[p.risk])" in html
     assert "Preview diff" in html
     assert "async function previewFix(pid)" in html
+    assert "async function rollbackFix(pid)" in html
+    assert "/rollback" in html
+    assert "Rollback fix" in html
     assert (
         "propose a fix from a saved report to start tracking MTTR and success rate"
         in html
