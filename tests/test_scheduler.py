@@ -49,12 +49,28 @@ def test_cron_invalid_rejected():
         "* * * *",
         "* * * * * *",
         "61 * * * *",
+        "0 24 * * *",
+        "* * 0 * *",
+        "* * * 13 *",
+        "* * * * 8",
         "*/0 * * * *",
         "9-7 * * * *",
         "nope * * * *",
     ):
         with pytest.raises(ValueError):
             CronExpr(bad)
+
+
+def test_cron_sunday_alias_normalizes_to_zero():
+    """Cron accepts Sunday as both 0 and 7, matching Sunday only."""
+    seven = CronExpr("0 3 * * 7")
+    zero = CronExpr("0 3 * * 0")
+    sunday = datetime.datetime(2026, 5, 3, 3, 0)  # Sunday
+    monday = datetime.datetime(2026, 5, 4, 3, 0)  # Monday
+    assert seven.matches(sunday) is True
+    assert seven.matches(monday) is False
+    assert seven.allowed["weekday"] == {0}
+    assert seven.allowed["weekday"] == zero.allowed["weekday"]
 
 
 def test_cron_empty_list_part_rejected():
@@ -129,6 +145,39 @@ def test_next_run_includes_stable_jitter(store, monkeypatch):
     refreshed = store.get_schedule(sched["id"])
     assert refreshed is not None
     assert refreshed["next_run"] == pytest.approx(fixed.timestamp() + 12.0)
+
+
+def test_mark_schedule_run_records_and_advances_next_run(store):
+    """A recorded run stamps last_run and pushes next_run to the next firing."""
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "yearly", "0 0 1 1 *")
+    _force_due(store, sched["id"])
+    store.mark_schedule_run(sched["id"])
+    updated = store.get_schedule(sched["id"])
+    assert updated is not None
+    assert updated["last_run"] is not None and updated["last_run"] <= time.time()
+    assert updated["next_run"] > time.time()  # advanced past the run just taken
+
+
+def test_update_schedule_cron_recomputes_next_run(store):
+    """Changing cron moves next_run onto the new expression's schedule."""
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "n", "0 0 1 1 *")
+    far = sched["next_run"]
+    updated = store.update_schedule(sched["id"], cron="* * * * *")
+    assert updated is not None
+    assert updated["cron"] == "* * * * *"
+    assert updated["next_run"] < far  # pulled forward to the next minute
+    assert updated["next_run"] > time.time()
+
+
+def test_update_schedule_rejects_invalid_cron(store):
+    """An invalid cron never reaches the row; the stored expression stands."""
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "n", "0 3 * * *")
+    with pytest.raises(ValueError):
+        store.update_schedule(sched["id"], cron="0 25 * * *")
+    assert store.get_schedule(sched["id"])["cron"] == "0 3 * * *"
 
 
 def test_schedule_webhook_never_listed(store):
@@ -372,6 +421,48 @@ def test_run_due_skips_future_and_disabled(store):
     outcomes = run_due_schedules(store, lambda h, o: calls.append(h) or (None, None))
     assert outcomes == []
     assert calls == []
+
+
+def test_scheduler_status_excludes_disabled_schedules(store):
+    """Disabled schedules leave the queue-health snapshot entirely."""
+    host = _host(store)
+    store.create_schedule(host["id"], "on", "0 3 * * *")
+    off = store.create_schedule(host["id"], "off", "0 4 * * *")
+    store.update_schedule(off["id"], enabled=False)
+
+    status = scheduler_status(store)
+
+    assert status["enabled_schedules"] == 1
+    assert [row["name"] for row in status["next_runs"]] == ["on"]
+
+
+def test_reenabled_schedule_runs_when_due(store):
+    """Toggling a schedule back on makes it eligible for the next tick."""
+    from auditless import dashboard
+
+    host = _host(store)
+    sched = store.create_schedule(host["id"], "n", "* * * * *")
+    store.update_schedule(sched["id"], enabled=False)
+    _force_due(store, sched["id"])
+
+    calls = []
+    skipped = run_due_schedules(store, lambda h, o: calls.append(h) or (None, None))
+    assert skipped == []
+    assert calls == []
+
+    store.update_schedule(sched["id"], enabled=True)
+    _force_due(store, sched["id"])
+
+    def fake_scan_host(host_id, overrides):
+        calls.append(host_id)
+        job = dashboard.ScanJob(id="job1", hostname="h", username="u")
+        return job, _canned(80)
+
+    outcomes = run_due_schedules(store, fake_scan_host)
+    assert len(outcomes) == 1
+    assert outcomes[0]["report_id"] == "job1"
+    assert outcomes[0]["notified"] is False  # no webhook, no regression baseline
+    assert calls == [host["id"]]
 
 
 def test_post_webhook_delivery(monkeypatch):
