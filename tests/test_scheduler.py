@@ -778,3 +778,74 @@ def test_scheduler_loop_survives_backup_and_tick_failures(monkeypatch, capsys):
     sched_mod.scheduler_loop(store, OneTickStop(), interval=0)
 
     assert "scheduler tick failed: tick boom" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "expression",
+    (
+        "*/x * * * *",
+        "*/ * * * *",
+        "1-2-3 * * * *",
+        "1/2/3 * * * *",
+        "60-61 * * * *",
+        "* * * 12-13 *",
+        "* * * * -1",
+    ),
+)
+def test_cron_malformed_steps_and_ranges_are_rejected(expression):
+    """Malformed steps and out-of-bounds ranges fail during parsing."""
+    with pytest.raises(ValueError):
+        CronExpr(expression)
+
+
+def test_cron_step_range_and_comma_list_expansion():
+    """Steps apply within ranges and comma-separated field parts combine."""
+    expr = CronExpr("5,10-20/5 8-12/2 2-8/3 1-7/3 1-7/2")
+
+    assert expr.allowed["minute"] == {5, 10, 15, 20}
+    assert expr.allowed["hour"] == {8, 10, 12}
+    assert expr.allowed["day"] == {2, 5, 8}
+    assert expr.allowed["month"] == {1, 4, 7}
+    assert expr.allowed["weekday"] == {0, 1, 3, 5}
+
+
+@pytest.mark.parametrize(
+    ("expression", "moment"),
+    (
+        ("0 0 1 1 0", datetime.datetime(2023, 1, 1, 0, 0)),
+        ("59 23 31 12 6", datetime.datetime(2022, 12, 31, 23, 59)),
+    ),
+)
+def test_cron_matches_field_boundary_values(expression, moment):
+    """Minimum and maximum values are inclusive for every cron field."""
+    assert CronExpr(expression).matches(moment) is True
+
+
+@pytest.mark.parametrize(
+    ("expression", "moment", "expected"),
+    (
+        (
+            "0 0 1 * *",
+            datetime.datetime(2026, 1, 31, 23, 59),
+            datetime.datetime(2026, 2, 1, 0, 0),
+        ),
+        (
+            "0 0 1 1 *",
+            datetime.datetime(2026, 12, 31, 23, 59),
+            datetime.datetime(2027, 1, 1, 0, 0),
+        ),
+        (
+            "0 9 * * 1-5",
+            datetime.datetime(2026, 5, 8, 9, 1),
+            datetime.datetime(2026, 5, 11, 9, 0),
+        ),
+        (
+            "0 0 * * 0",
+            datetime.datetime(2026, 5, 2, 23, 59),
+            datetime.datetime(2026, 5, 3, 0, 0),
+        ),
+    ),
+)
+def test_cron_next_run_crosses_month_and_weekday_edges(expression, moment, expected):
+    """Next-run lookup advances correctly across calendar and weekday edges."""
+    assert CronExpr(expression).next_after(moment) == expected
