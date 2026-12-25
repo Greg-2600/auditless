@@ -2094,6 +2094,35 @@ class TestReportRendering:
         assert "Ubuntu" in report
         assert "Total Checks:  0" in report
 
+    def test_render_report_text_summary_lines_not_duplicated(self):
+        """Each status summary line appears exactly once (regression for #309)."""
+        system = SystemInfo(
+            hostname="test", kernel="5.15", os="Ubuntu", uptime="1 day", users="1"
+        )
+        checks = [
+            CheckResult(
+                category="Test",
+                item="Check A",
+                status="pass",
+                details="OK",
+                recommendation="None",
+            ),
+            CheckResult(
+                category="Test",
+                item="Check B",
+                status="warn",
+                details="Careful",
+                recommendation="Review",
+            ),
+        ]
+
+        report = render_report_text(system, checks, [])
+
+        assert report.count("✅ Passed:") == 1
+        assert report.count("⚠️  Warnings:") == 1
+        assert report.count("❌ Failed:") == 1
+        assert report.count("❓ Unknown:") == 1
+
     def test_render_report_markdown_with_checks(self):
         """Test markdown report with checks"""
         system = SystemInfo(

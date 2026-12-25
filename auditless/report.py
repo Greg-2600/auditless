@@ -176,10 +176,6 @@ def render_report_text(
     lines.append(f"  ⚠️  Warnings:   {warned}")
     lines.append(f"  ❌ Failed:     {failed}")
     lines.append(f"  ❓ Unknown:    {unknown} (not assessed, excluded from index)")
-    lines.append(f"  ✅ Passed:     {passed}")
-    lines.append(f"  ⚠️  Warnings:   {warned}")
-    lines.append(f"  ❌ Failed:     {failed}")
-    lines.append(f"  ❓ Unknown:    {unknown} (not assessed, excluded from index)")
     lines.append("")
     lines.append(
         f"  HARDENING INDEX: {hardening['overall_index']}/100 {level_icon} ({level})"
