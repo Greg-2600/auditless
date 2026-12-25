@@ -144,6 +144,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Extended the scheduler unit tests to cover next-run computation
+  (`mark_schedule_run` and cron-change refresh), disabled/re-enabled
+  schedules in the run loop and status snapshot, and invalid cron
+  rejection on `update_schedule`. No behavior changes.
 - Refreshed `ROADMAP.md` after the 160–164 follow-up wave merged: those
   five items are marked delivered, and a new small next-up wave
   (165–169) covers check detail, fix catalog, JSON executive summaries,
