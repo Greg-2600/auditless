@@ -118,6 +118,50 @@ def test_redact_report_unknown_kind_and_noop() -> None:
         redact_report(text, ["passwords"])
 
 
+def test_redaction_edge_cases_empty_and_none_kinds() -> None:
+    """Test edge cases: empty text, None or empty redact kind lists, unknown kinds, boundary shapes, already redacted."""
+    # 1. Empty text input
+    assert redact_report("", ["ips", "users", "hosts"]) == ""
+
+    # 2. None or empty redact kind lists / empty iterables
+    assert redact_report("host 192.168.1.1 user bob", []) == "host 192.168.1.1 user bob"
+    assert (
+        redact_report("host 192.168.1.1 user bob", set()) == "host 192.168.1.1 user bob"
+    )
+
+    # 3. Unknown kinds via redact_report or parse_redact_kinds
+    with pytest.raises(ValueError, match="unknown redaction kind"):
+        redact_report("some text", ["bogus"])
+    with pytest.raises(ValueError, match="unknown redaction kind"):
+        parse_redact_kinds("ips, unknown_kind, hosts")
+
+    # 4. Boundary IP and hostname shapes
+    # Boundary IPs (e.g. 0.0.0.0, 255.255.255.255, ::1, loopback/multicast/edge octets)
+    boundary_ip_text = "start 0.0.0.0 end 255.255.255.255 loop ::1 local fe80::1 end"
+    redacted_ips = redact_report(boundary_ip_text, ["ips"])
+    assert redacted_ips.count(IP_PLACEHOLDER) == 4
+    for ip_lit in ("0.0.0.0", "255.255.255.255", "::1", "fe80::1"):
+        assert ip_lit not in redacted_ips
+
+    # Boundary hostname shapes (e.g. single-label, numeric-prefixed valid hosts, dot-terminated, uppercase/mixed)
+    boundary_host_text = (
+        "LINUX HOST HEALTH REPORT: My-Prod_Host.Domain.Co.Uk\n"
+        "Hostname: 123host.local\n"
+        "Embedded My-Prod_Host.Domain.Co.Uk and 123host.local reference."
+    )
+    redacted_hosts = redact_report(boundary_host_text, ["hosts"])
+    assert HOST_PLACEHOLDER in redacted_hosts
+    assert "My-Prod_Host.Domain.Co.Uk" not in redacted_hosts
+    assert "123host.local" not in redacted_hosts
+
+    # 5. Text that is already redacted (idempotency / no duplication or corruption)
+    already_redacted = (
+        f"Server {HOST_PLACEHOLDER} at {IP_PLACEHOLDER} for user {USER_PLACEHOLDER}"
+    )
+    out_redacted = redact_report(already_redacted, ["hosts", "ips", "users"])
+    assert out_redacted == already_redacted
+
+
 def test_redact_hosts_detects_report_fields_and_embedded_mentions() -> None:
     system = SystemInfo("prod-web-01.example.com", "TestOS 1.0", "1.0", "1 day", "greg")
     checks = [
