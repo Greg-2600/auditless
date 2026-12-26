@@ -184,3 +184,44 @@ def test_get_distro_rhel_and_alpine() -> None:
     """Family coverage across the remaining fixtures."""
     assert get_distro(_mock_ssh("rhel", (0, RHEL_9))).family == "rhel"
     assert get_distro(_mock_ssh("alpine", (0, ALPINE_319))).family == "alpine"
+
+
+def test_parse_os_release_edge_cases() -> None:
+    """Cover missing os-release fields, quoted/unquoted values, unknown distro IDs, and malformed version strings."""
+    # 1. Missing fields (no ID, no NAME, no VERSION_ID, no ID_LIKE)
+    info_missing = parse_os_release("SOME_RANDOM_KEY=value\n")
+    assert info_missing == DistroInfo(
+        id="",
+        name="",
+        version_id="",
+        like=(),
+        family="unknown",
+    )
+
+    # 2. Quoted and unquoted values, mixed casing, extra whitespace
+    content_quoted = """  ID = "FOO_BAR"
+  NAME = 'Some Custom Linux'
+  VERSION_ID = "12.3.4-beta+build"
+  ID_LIKE = 'debian rhel'
+"""
+    info_quoted = parse_os_release(content_quoted)
+    assert info_quoted.id == "foo_bar"
+    assert info_quoted.name == "Some Custom Linux"
+    assert info_quoted.version_id == "12.3.4-beta+build"
+    assert info_quoted.like == ("debian", "rhel")
+    # Resolution checks debian via ID_LIKE or custom family logic
+    assert info_quoted.family == "debian"
+
+    # 3. Unknown distro IDs and malformed version strings
+    content_unknown = """ID=totally-unknown-distro-99
+NAME="Unknown OS"
+VERSION_ID=malformed...version@@string
+ID_LIKE=unknown-like-token
+"""
+    info_unknown = parse_os_release(content_unknown)
+    assert info_unknown.id == "totally-unknown-distro-99"
+    assert info_unknown.name == "Unknown OS"
+    assert info_unknown.version_id == "malformed...version@@string"
+    assert info_unknown.like == ("unknown-like-token",)
+    assert info_unknown.family == "unknown"
+
