@@ -90,6 +90,33 @@ def test_grab_banner_truncated() -> None:
         assert len(_grab_banner(sock, port, 2.0)) <= 256
 
 
+def test_grab_banner_empty_non_http_response() -> None:
+    """An empty greeting on a non-HTTP port is returned as an empty banner."""
+    sock = _StubSocket([b""])
+    assert _grab_banner(sock, 22, 2.0) == ""
+    assert sock.sent == []
+
+
+def test_grab_banner_normalizes_multiline_control_whitespace() -> None:
+    """Line breaks and whitespace controls collapse without losing other data."""
+    sock = _StubSocket([b"SSH-2.0-Test\r\nServer:\tExample\x01/1.0"])
+    assert _grab_banner(sock, 22, 2.0) == "SSH-2.0-Test Server: Example\x01/1.0"
+
+
+def test_grab_banner_preserves_unicode() -> None:
+    """Valid non-ASCII banner text survives UTF-8 decoding."""
+    sock = _StubSocket(["SSH-2.0-例え🔒\r\n".encode("utf-8")])
+    assert _grab_banner(sock, 22, 2.0) == "SSH-2.0-例え🔒"
+
+
+def test_grab_banner_truncates_long_protocol_banner() -> None:
+    """Long protocol banners retain their prefix and respect the size cap."""
+    sock = _StubSocket([b"SSH-2.0-" + b"A" * 500 + b"\r\n"])
+    banner = _grab_banner(sock, 22, 2.0)
+    assert banner.startswith("SSH-2.0-")
+    assert len(banner) == 256
+
+
 def test_grab_banner_http_probe() -> None:
     """Silent HTTP ports answer the HEAD probe with Server headers."""
     import threading
