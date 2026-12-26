@@ -929,6 +929,7 @@ def test_openapi_spec_is_complete(client):
         "/api/hosts/{host_id}/trend",
         "/api/hosts/{host_id}/remediation-history",
         "/api/fleet",
+        "/api/fleet/groups",
         "/api/fleet/health",
         "/api/fleet/heatmap",
         "/api/compliance/controls",
