@@ -8,8 +8,11 @@ import pytest
 import auditless.checks_tls as tls_module
 from auditless.checks import disable_command_cache, reset_command_cache
 from auditless.checks_tls import (
+    _certificate_label,
+    _expand_cert_path,
     _extract_tls_cert_paths,
     _parse_not_after,
+    _strip_config_value,
     check_tls_certificate_expiry,
     get_tls_cert_warn_days,
     run_all_tls_checks,
@@ -40,6 +43,26 @@ def _config_line(path: str, key: str, value: str, line: int = 1) -> str:
 
 def _expiry(days: float) -> str:
     when = datetime.now(timezone.utc) + timedelta(days=days)
+    return f"notAfter={when.strftime('%b %d %H:%M:%S %Y GMT')}\n"
+
+
+#: Fixed clock used by the boundary-threshold tests.
+_FROZEN_NOW = datetime(2030, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _freeze_now(monkeypatch, frozen: datetime) -> None:
+    """Pin ``checks_tls`` clock reads to a fixed instant."""
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(tls_module, "datetime", FrozenDatetime)
+
+
+def _frozen_expiry(delta: timedelta) -> str:
+    when = _FROZEN_NOW + delta
     return f"notAfter={when.strftime('%b %d %H:%M:%S %Y GMT')}\n"
 
 
@@ -401,3 +424,332 @@ def test_run_all_tls_checks_returns_one_result():
 
     assert len(results) == 1
     assert results[0].test_id == "TLS-4500"
+
+
+class TestTlsExpiryBoundaryThresholds:
+    """Exact pass/warn/fail boundaries with a frozen clock."""
+
+    def test_expiry_exactly_now_is_treated_as_expired(self, monkeypatch):
+        _freeze_now(monkeypatch, _FROZEN_NOW)
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    _config_line(
+                        "/etc/nginx/nginx.conf",
+                        "ssl_certificate",
+                        "/etc/nginx/boundary.pem",
+                    ),
+                    "",
+                ),
+                (0, _frozen_expiry(timedelta(0)), ""),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh, warn_days=1)
+
+        assert result.status == "fail"
+        assert "Expired certificate(s)" in result.details
+        assert "0.0 days" in result.details
+
+    def test_expiry_one_second_before_now_is_expired(self, monkeypatch):
+        _freeze_now(monkeypatch, _FROZEN_NOW)
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    _config_line(
+                        "/etc/nginx/nginx.conf",
+                        "ssl_certificate",
+                        "/etc/nginx/old.pem",
+                    ),
+                    "",
+                ),
+                (0, _frozen_expiry(timedelta(seconds=-1)), ""),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh, warn_days=1)
+
+        assert result.status == "fail"
+        assert "Expired certificate(s)" in result.details
+
+    def test_expiry_exactly_at_threshold_warns(self, monkeypatch):
+        _freeze_now(monkeypatch, _FROZEN_NOW)
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    _config_line(
+                        "/etc/nginx/nginx.conf",
+                        "ssl_certificate",
+                        "/etc/nginx/edge.pem",
+                    ),
+                    "",
+                ),
+                (0, _frozen_expiry(timedelta(days=1)), ""),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh, warn_days=1)
+
+        assert result.status == "warn"
+        assert "expiring within 1 days" in result.details
+
+    def test_expiry_one_second_past_threshold_passes(self, monkeypatch):
+        _freeze_now(monkeypatch, _FROZEN_NOW)
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    _config_line(
+                        "/etc/nginx/nginx.conf",
+                        "ssl_certificate",
+                        "/etc/nginx/far.pem",
+                    ),
+                    "",
+                ),
+                (0, _frozen_expiry(timedelta(days=1, seconds=1)), ""),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh, warn_days=1)
+
+        assert result.status == "pass"
+        assert "valid for more than 1 days" in result.details
+
+    def test_certificate_label_formats_remaining_days(self):
+        now = _FROZEN_NOW
+
+        label = _certificate_label(
+            "nginx", "/etc/nginx/cert.pem", now + timedelta(days=10.5), now
+        )
+        assert label == (
+            "nginx /etc/nginx/cert.pem (expires 2030-06-26 00:00 UTC, " "10.5 days)"
+        )
+
+        expired = _certificate_label(
+            "apache", "/etc/apache2/cert.pem", now - timedelta(days=2), now
+        )
+        assert expired == (
+            "apache /etc/apache2/cert.pem (expires 2030-06-13 12:00 UTC, " "-2.0 days)"
+        )
+
+
+class TestTlsMissingAndEmptyCertificateFields:
+    """Certificates referenced by empty, quoted or placeholder values."""
+
+    def test_empty_placeholder_values_produce_no_references(self):
+        output = (
+            '/etc/nginx/nginx.conf:1:ssl_certificate ""\n'
+            "/etc/nginx/nginx.conf:2:ssl_certificate #\n"
+            "/etc/nginx/nginx.conf:3:ssl_certificate <\n"
+            '/etc/nginx/nginx.conf:4:ssl_certificate "   "\n'
+            "/etc/postfix/main.cf:5:smtpd_tls_cert_file = ;\n"
+        )
+
+        assert _extract_tls_cert_paths(output) == []
+
+    def test_host_with_only_empty_values_never_reads_certificates(self):
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    '/etc/nginx/nginx.conf:1:ssl_certificate ""\n'
+                    "/etc/postfix/main.cf:2:smtpd_tls_cert_file = ;\n",
+                    "",
+                ),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh)
+
+        assert result.status == "pass"
+        assert "No TLS certificates" in result.details
+        assert ssh.run.call_count == 1
+
+    def test_empty_value_alongside_valid_reference_is_skipped(self):
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    '/etc/nginx/nginx.conf:1:ssl_certificate ""\n'
+                    "/etc/nginx/nginx.conf:2:ssl_certificate "
+                    "/etc/nginx/real.pem\n",
+                    "",
+                ),
+                (0, _expiry(200), ""),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh)
+
+        assert result.status == "pass"
+        assert "1 local service certificate(s)" in result.details
+        assert "/etc/nginx/real.pem" in result.details
+        assert ssh.run.call_count == 2
+
+    def test_strip_config_value_edge_cases(self):
+        assert _strip_config_value(";") == ""
+        assert _strip_config_value('""') == ""
+        assert _strip_config_value("<") == ""
+        assert _strip_config_value(" # only a comment") == ""
+        assert _strip_config_value("  /etc/cert.pem  ") == "/etc/cert.pem"
+
+    def test_expand_cert_path_edge_cases(self):
+        assert _expand_cert_path("$config_directory/cert.pem", "/x/main.cf") == (
+            "/etc/postfix/cert.pem"
+        )
+        assert _expand_cert_path("", "/x/main.cf") == ""
+        assert _expand_cert_path("$", "/x/main.cf") == ""
+        assert _expand_cert_path("/abs/cert.pem", "/x/main.cf") == "/abs/cert.pem"
+
+    def test_parse_not_after_rejects_empty_dates(self):
+        assert _parse_not_after("notAfter=") is None
+        assert _parse_not_after("notAfter=   ") is None
+
+    def test_parse_not_after_uses_first_not_after_line(self):
+        parsed = _parse_not_after(
+            "notAfter=Jan  1 00:00:00 2030 GMT\nnotAfter=Jan  1 00:00:00 2040 GMT"
+        )
+
+        assert parsed is not None
+        assert parsed.year == 2030
+
+
+class TestTlsConnectionAndTimeoutErrors:
+    """SSH failure handling around probe and per-certificate reads."""
+
+    def test_probe_connection_error_fails(self):
+        ssh = mock_ssh_exec([ConnectionError("connection reset by peer")])
+
+        result = check_tls_certificate_expiry(ssh)
+
+        assert result.status == "fail"
+        assert "Error checking local service certificate expiry" in result.details
+        assert "connection reset by peer" in result.details
+
+    def test_probe_timeout_fails(self):
+        ssh = mock_ssh_exec([TimeoutError("timed out")])
+
+        result = check_tls_certificate_expiry(ssh)
+
+        assert result.status == "fail"
+        assert "timed out" in result.details
+
+    def test_timeout_while_reading_a_certificate_fails(self):
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    _config_line(
+                        "/etc/postfix/main.cf",
+                        "smtpd_tls_cert_file",
+                        "/etc/postfix/cert.pem",
+                    ),
+                    "",
+                ),
+                TimeoutError("openssl hung"),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh)
+
+        assert result.status == "fail"
+        assert "Error checking local service certificate expiry" in result.details
+        assert "openssl hung" in result.details
+
+    def test_failure_midway_does_not_report_partial_success(self):
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    _config_line(
+                        "/etc/nginx/nginx.conf",
+                        "ssl_certificate",
+                        "/etc/nginx/ok.pem",
+                    )
+                    + _config_line(
+                        "/etc/apache2/sites-enabled/default-ssl.conf",
+                        "SSLCertificateFile",
+                        "/etc/apache2/other.pem",
+                    ),
+                    "",
+                ),
+                (0, _expiry(200), ""),
+                ConnectionError("channel closed"),
+            ]
+        )
+
+        result = check_tls_certificate_expiry(ssh)
+
+        assert result.status == "fail"
+        assert "channel closed" in result.details
+        assert "valid for more than" not in result.details
+
+    def test_timeout_is_forwarded_to_ssh_runs(self):
+        ssh = MagicMock()
+        ssh._client = None
+        ssh.hostname = "tls-test"
+        ssh.run.return_value = (0, "", "")
+
+        check_tls_certificate_expiry(ssh, timeout=7)
+
+        assert ssh.run.call_count == 1
+        for call in ssh.run.call_args_list:
+            assert call.kwargs["timeout"] == 7
+
+    def test_timeout_is_forwarded_to_certificate_reads(self):
+        ssh = mock_ssh_exec(
+            [
+                (
+                    0,
+                    _config_line(
+                        "/etc/nginx/nginx.conf",
+                        "ssl_certificate",
+                        "/etc/nginx/cert.pem",
+                    ),
+                    "",
+                ),
+                (0, _expiry(200), ""),
+            ]
+        )
+
+        check_tls_certificate_expiry(ssh, timeout=9)
+
+        assert ssh.run.call_count == 2
+        assert all(call.kwargs["timeout"] == 9 for call in ssh.run.call_args_list)
+
+
+@pytest.mark.parametrize("bad_value", [0, -5, "30", True, 2.5])
+def test_invalid_warn_days_falls_back_to_default(bad_value):
+    ssh = mock_ssh_exec(
+        [
+            (
+                0,
+                _config_line(
+                    "/etc/nginx/nginx.conf", "ssl_certificate", "/etc/nginx/cert.pem"
+                ),
+                "",
+            ),
+            (0, _expiry(10), ""),
+        ]
+    )
+
+    result = check_tls_certificate_expiry(ssh, warn_days=bad_value)
+
+    assert result.status == "warn"
+    assert "expiring within 30 days" in result.details
+
+
+def test_set_tls_cert_warn_days_rejects_bad_values(monkeypatch):
+    monkeypatch.setattr(tls_module, "TLS_CERT_WARN_DAYS", 999)
+
+    set_tls_cert_warn_days("not-a-number")
+    assert get_tls_cert_warn_days() == 30
+
+    set_tls_cert_warn_days(0)
+    assert get_tls_cert_warn_days() == 30
+
+    set_tls_cert_warn_days(45)
+    assert get_tls_cert_warn_days() == 45
