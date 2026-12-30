@@ -362,6 +362,78 @@ class TestVersionReporting:
         assert result.status == "warn"
         assert "dnsmasq (Dnsmasq version 2.90)" in result.details
 
+    def test_unbound_version_reported(self):
+        """Unbound's version is included when its version probe succeeds."""
+        ssh = create_mock_ssh(
+            [
+                (1, "", ""),  # which named
+                (1, "", ""),  # which dnsmasq
+                (0, "/usr/sbin/unbound", ""),  # which unbound
+                (0, "Version 1.17.0", ""),  # unbound -V
+            ]
+        )
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "warn"
+        assert "Unbound (Version 1.17.0)" in result.details
+
+    def test_bind_version_failed(self):
+        """BIND version fallback when named -v fails."""
+        ssh = create_mock_ssh(
+            [
+                (0, "/usr/sbin/named", ""),  # which named
+                (1, "", "error"),  # named -v fails
+                (1, "", ""),  # which dnsmasq
+                (1, "", ""),  # which unbound
+            ]
+        )
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "warn"
+        assert "BIND" in result.details
+
+    def test_dnsmasq_version_failed(self):
+        """dnsmasq version fallback when --version fails."""
+        ssh = create_mock_ssh(
+            [
+                (1, "", ""),  # which named
+                (0, "/usr/sbin/dnsmasq", ""),  # which dnsmasq
+                (1, "", "error"),  # dnsmasq --version fails
+                (1, "", ""),  # which unbound
+            ]
+        )
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "warn"
+        assert "dnsmasq" in result.details
+
+    def test_unbound_version_failed(self):
+        """Unbound version fallback when -V fails."""
+        ssh = create_mock_ssh(
+            [
+                (1, "", ""),  # which named
+                (1, "", ""),  # which dnsmasq
+                (0, "/usr/sbin/unbound", ""),  # which unbound
+                (1, "", "error"),  # unbound -V fails
+            ]
+        )
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "warn"
+        assert "Unbound" in result.details
+
+    def test_dns_server_edge_cases(self):
+        """No detected DNS servers is reported as a pass."""
+        ssh = create_mock_ssh([(1, "", ""), (1, "", ""), (1, "", "")])
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "pass"
+        assert result.details == "No DNS server software detected"
+        assert ssh._client.exec_command.call_count == 3
+
+    def test_dns_server_timeout_propagates(self):
+        """An SSH timeout is raised instead of being reported as a clean result."""
+        ssh = MagicMock()
+        ssh._client = MagicMock()
+        ssh._client.exec_command.side_effect = TimeoutError("Resolver timeout")
+        with pytest.raises(TimeoutError, match="Resolver timeout"):
+            check_dns_server_installed(ssh, "password")
+
 
 class TestTypeCheckingBranch:
     """Coverage for the type-checking-only import branch."""
