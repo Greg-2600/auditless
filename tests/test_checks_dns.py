@@ -423,7 +423,9 @@ class TestVersionReporting:
         # Test resolver error/timeout simulation using custom exec_command mock raising exception or returning error codes
         ssh = MagicMock()
         ssh._client = MagicMock()
-        ssh._client.exec_command.side_effect = Exception("Resolver timeout / connection error")
+        ssh._client.exec_command.side_effect = Exception(
+            "Resolver timeout / connection error"
+        )
 
         # Calling check_dns_server_installed with an exception-raising ssh client should handle or raise appropriately per check contract
         # But wait, standard checks use _run which catches exceptions or raises? Let's check how _run handles exceptions in checks.py.
