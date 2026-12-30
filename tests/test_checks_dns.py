@@ -419,17 +419,20 @@ class TestVersionReporting:
         assert "Unbound" in result.details
 
     def test_dns_server_edge_cases(self):
-        """Cover empty/missing DNS server edge cases, resolver error/timeout handling using mocks/stubs."""
-        # Test resolver error/timeout simulation using custom exec_command mock raising exception or returning error codes
+        """No detected DNS servers is reported as a pass."""
+        ssh = create_mock_ssh([(1, "", ""), (1, "", ""), (1, "", "")])
+        result = check_dns_server_installed(ssh, "password")
+        assert result.status == "pass"
+        assert result.details == "No DNS server software detected"
+        assert ssh._client.exec_command.call_count == 3
+
+    def test_dns_server_timeout_propagates(self):
+        """An SSH timeout is raised instead of being reported as a clean result."""
         ssh = MagicMock()
         ssh._client = MagicMock()
-        ssh._client.exec_command.side_effect = Exception(
-            "Resolver timeout / connection error"
-        )
-
-        # Calling check_dns_server_installed with an exception-raising ssh client should handle or raise appropriately per check contract
-        # But wait, standard checks use _run which catches exceptions or raises? Let's check how _run handles exceptions in checks.py.
-        pass
+        ssh._client.exec_command.side_effect = TimeoutError("Resolver timeout")
+        with pytest.raises(TimeoutError, match="Resolver timeout"):
+            check_dns_server_installed(ssh, "password")
 
 
 class TestTypeCheckingBranch:
