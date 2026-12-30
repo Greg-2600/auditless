@@ -137,6 +137,54 @@ def test_parse_tolerates_noise() -> None:
     assert parse_os_release("").family == "unknown"
 
 
+def test_parse_edge_cases_os_release_fields_and_quoting() -> None:
+    """Missing fields, quoted/unquoted values, unknown distro IDs, and malformed version strings."""
+    # 1. Missing fields and empty lines / comments
+    content_sparse = """
+# Just a comment
+NAME=
+VERSION_ID=
+"""
+    info_sparse = parse_os_release(content_sparse)
+    assert info_sparse.id == ""
+    assert info_sparse.name == ""
+    assert info_sparse.version_id == ""
+    assert info_sparse.family == "unknown"
+
+    # 2. Mixed single quotes, double quotes, unquoted values, and extra spaces
+    content_quotes = """
+ID="unknown-distro"
+NAME='Custom OS Name'
+VERSION_ID="invalid-version-string-12.3.4-alpha+build"
+ID_LIKE='unknown-parent other-parent'
+"""
+    info_quotes = parse_os_release(content_quotes)
+    assert info_quotes.id == "unknown-distro"
+    assert info_quotes.name == "Custom OS Name"
+    assert info_quotes.version_id == "invalid-version-string-12.3.4-alpha+build"
+    assert info_quotes.family == "unknown"
+
+    # 3. Unknown distro IDs with unhandled ID_LIKE
+    content_unknown = """
+ID=foobar
+ID_LIKE=bazqux
+"""
+    info_unknown = parse_os_release(content_unknown)
+    assert info_unknown.id == "foobar"
+    assert info_unknown.like == ("bazqux",)
+    assert info_unknown.family == "unknown"
+
+    # 4. Malformed version strings or missing VERSION_ID but valid family
+    content_malformed_version = """
+ID=debian
+VERSION_ID=not-a-number-bogus-version-999
+"""
+    info_malv = parse_os_release(content_malformed_version)
+    assert info_malv.id == "debian"
+    assert info_malv.version_id == "not-a-number-bogus-version-999"
+    assert info_malv.family == "debian"
+
+
 def _mock_ssh(hostname: str, *os_release_hits: tuple[int, str]) -> MagicMock:
     """SSH double serving canned os-release reads in order."""
     ssh = MagicMock()
