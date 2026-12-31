@@ -144,6 +144,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Added offline edge-case tests for `auditless/client.py` with every
+  network call mocked: request building (URL, query params, JSON payload,
+  scheme guard), timeout plumbing and `wait_for` retry polling, non-2xx
+  responses (status/body, truncation, invalid UTF-8, file cleanup),
+  malformed JSON bodies and Bearer auth header handling. No behavior
+  changes (issue 346).
 - Extended the scheduler unit tests to cover next-run computation
   (`mark_schedule_run` and cron-change refresh), disabled/re-enabled
   schedules in the run loop and status snapshot, and invalid cron
