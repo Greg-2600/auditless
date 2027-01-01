@@ -144,6 +144,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Added offline edge-case tests for `auditless/sbom.py`: empty component
+  lists, duplicate and unusual package names and versions (PEP 503
+  normalization, percent-encoded purls), deterministic output ordering
+  and invalid requirement/timestamp inputs. No behavior changes
+  (issue 349).
 - Added offline edge-case tests for `auditless/client.py` with every
   network call mocked: request building (URL, query params, JSON payload,
   scheme guard), timeout plumbing and `wait_for` retry polling, non-2xx
