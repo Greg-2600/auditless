@@ -149,6 +149,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   normalization, percent-encoded purls), deterministic output ordering
   and invalid requirement/timestamp inputs. No behavior changes
   (issue 349).
+- Added offline edge-case tests for `auditless/executive.py`: empty scan
+  results, all-pass and all-fail fleets, severity rollups (FAIL above WARN,
+  pass/unknown excluded), score/exposure boundary clamping and four-decimal
+  rounding, and stable output across repeated renders and input
+  permutations. No behavior changes (issue 350).
 - Added offline edge-case tests for `auditless/client.py` with every
   network call mocked: request building (URL, query params, JSON payload,
   scheme guard), timeout plumbing and `wait_for` retry polling, non-2xx
