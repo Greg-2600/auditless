@@ -1214,3 +1214,64 @@ def test_compliance_all_unknown_control() -> None:
     assert by_control["1.4.1"]["status"] == "unknown"
     assert by_control["1.4.1"]["score"] is None
     assert summary["overall_score"] is None
+
+
+def test_compliance_maps_checks_and_rolls_up_pass_fail_and_not_applicable():
+    """Mapped findings roll up per control; N/A check results remain passes."""
+    report = _report(
+        ("BOOT-5122", "pass"),
+        ("USB-1000", "fail"),
+        ("STOR-6310", "pass"),
+    )
+    report["checks"][0]["details"] = "Boot password not applicable on this host"
+
+    summary = compliance_summary(report)
+    by_control = {control["control"]: control for control in summary["controls"]}
+
+    assert by_control["1.4.1"]["tests"][0]["test_id"] == "BOOT-5122"
+    assert (by_control["1.4.1"]["status"], by_control["1.4.1"]["score"]) == (
+        "pass",
+        100,
+    )
+    assert by_control["1.4.1"]["tests"][0]["status"] == "pass"
+    assert (by_control["1.1.23"]["status"], by_control["1.1.23"]["score"]) == (
+        "fail",
+        0,
+    )
+    assert summary["overall_score"] == 50
+    assert summary["coverage"] == {"mapped_checks": 2, "total_checks": 3, "percent": 67}
+
+
+def test_compliance_unknown_and_missing_control_ids_are_extended():
+    """Unknown IDs and absent IDs are preserved as unmapped evidence."""
+    report = _report(("NOT-REGISTERED", "fail"), ("", "pass"))
+
+    summary = compliance_summary(report)
+
+    assert summary["controls"] == []
+    assert summary["overall_score"] == 0
+    assert summary["coverage"] == {"mapped_checks": 0, "total_checks": 2, "percent": 0}
+    assert [entry["test_id"] for entry in summary["extended"]] == [
+        "NOT-REGISTERED",
+        "",
+    ]
+
+
+def test_compliance_empty_results_and_control_order_are_stable():
+    """Empty input is zeroed, and controls sort independently of check order."""
+    empty = compliance_summary({"summary": {}, "checks": []})
+    assert empty["controls"] == []
+    assert empty["sections"] == {}
+    assert empty["overall_score"] == 0
+    assert empty["coverage"] == {"mapped_checks": 0, "total_checks": 0, "percent": 0}
+
+    report = _report(("USB-1000", "fail"), ("BOOT-5122", "pass"))
+    forward = compliance_summary(report)
+    reverse = compliance_summary(
+        {"summary": {}, "checks": list(reversed(report["checks"]))}
+    )
+
+    expected = [control["control"] for control in forward["controls"]]
+    assert expected == sorted(expected)
+    assert [control["control"] for control in reverse["controls"]] == expected
+    assert list(forward["sections"]) == sorted(forward["sections"])
