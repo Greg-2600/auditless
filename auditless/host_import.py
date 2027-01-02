@@ -15,6 +15,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .store import decode_tags, normalize_tags
+
 MAX_IMPORT_ROWS = 500
 MAX_IMPORT_CHARS = 1_000_000
 
@@ -28,6 +30,7 @@ EXPORT_COLUMNS = (
     "jump_port",
     "jump_username",
     "jump_auth",
+    "tags",
 )
 
 _SECRET_KEYS = frozenset(
@@ -60,6 +63,7 @@ class ImportRow:
     jump_port: int = 22
     jump_username: str = ""
     jump_auth: str = "password"
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -136,19 +140,30 @@ def render_csv(rows: Iterable[Mapping[str, Any]]) -> str:
     writer.writeheader()
     for row in rows:
         record = export_record(row)
-        writer.writerow({key: _formula_guard(record[key]) for key in EXPORT_COLUMNS})
+        cells: dict[str, str] = {}
+        for key in EXPORT_COLUMNS:
+            value = record[key]
+            if isinstance(value, list):
+                value = ";".join(value)
+            cells[key] = _formula_guard(value)
+        writer.writerow(cells)
     return buffer.getvalue()
 
 
-def render_json(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, str | int]]:
+def render_json(
+    rows: Iterable[Mapping[str, Any]],
+) -> list[dict[str, str | int | list[str]]]:
     """Render hosts as JSON objects. Keys and passwords are omitted."""
     return [export_record(row) for row in rows]
 
 
-def export_record(row: Mapping[str, Any]) -> dict[str, str | int]:
+def export_record(row: Mapping[str, Any]) -> dict[str, str | int | list[str]]:
     """Public inventory fields for one host. Secret material is not copied."""
-    record: dict[str, str | int] = {}
+    record: dict[str, str | int | list[str]] = {}
     for key in EXPORT_COLUMNS:
+        if key == "tags":
+            record[key] = _export_tags(row.get("tags"))
+            continue
         value = row.get(key, "")
         if key in _PORT_KEYS:
             record[key] = _export_port(value)
@@ -158,6 +173,22 @@ def export_record(row: Mapping[str, Any]) -> dict[str, str | int]:
         else:
             record[key] = "" if value is None else str(value)
     return record
+
+
+def _export_tags(value: object) -> list[str]:
+    if isinstance(value, str) and value.strip().startswith("["):
+        return decode_tags(value)
+    if isinstance(value, str):
+        try:
+            return normalize_tags(value)
+        except ValueError:
+            return []
+    if isinstance(value, (list, tuple)):
+        try:
+            return normalize_tags(value)
+        except ValueError:
+            return []
+    return []
 
 
 def _export_port(value: object) -> int:
@@ -315,6 +346,7 @@ def _validate_row(
     jump_port = _port(raw, "jump_port", "jump port", problems, 22)
     auth = _auth(raw, "auth", "auth", problems)
     jump_auth = _auth(raw, "jump_auth", "jump auth", problems)
+    tags = _tags(raw, problems)
     if problems:
         return None, RowIssue(number, "; ".join(problems))
     return (
@@ -329,6 +361,7 @@ def _validate_row(
             jump_port=jump_port,
             jump_username=jump_username,
             jump_auth=jump_auth,
+            tags=tuple(tags),
         ),
         None,
     )
@@ -426,6 +459,34 @@ def _auth(raw: Mapping[str, object], key: str, label: str, problems: list[str]) 
         return text or "password"
     problems.append(f"{label} must be password or key")
     return "password"
+
+
+def _tags(raw: Mapping[str, object], problems: list[str]) -> list[str]:
+    if "tags" not in raw or raw["tags"] is None:
+        return []
+    value = raw["tags"]
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        if text.startswith("["):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                problems.append("tags must be a list or separated text")
+                return []
+        elif ";" in text:
+            value = text.split(";")
+        else:
+            value = text.split(",")
+    if not isinstance(value, (list, tuple)):
+        problems.append("tags must be a list of strings or separated text")
+        return []
+    try:
+        return normalize_tags(value)
+    except ValueError as exc:
+        problems.append(str(exc))
+        return []
 
 
 def _nonempty(value: object) -> bool:

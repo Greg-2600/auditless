@@ -19,7 +19,9 @@ logged, or included in any response.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -28,6 +30,75 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .scanner import parse_port
+
+MAX_HOST_TAGS = 20
+MAX_TAG_LENGTH = 40
+_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9._:/-]*$")
+
+
+def normalize_tags(value: object) -> list[str]:
+    """Normalize host tags toward a sorted, lowercase, unique list.
+
+    Accepts a list/tuple of tag strings, a JSON encoded list, or
+    comma/semicolon-separated text (the CSV inventory shape). Tags are
+    deliberately restricted to short labels so they stay safe in URLs,
+    exports and audit details.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        if text.startswith("["):
+            try:
+                value = json.loads(text)
+            except ValueError as exc:
+                raise ValueError("tags must be a list or separated text") from exc
+        elif ";" in text:
+            value = text.split(";")
+        else:
+            value = text.split(",")
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        raise ValueError("tags must be a list of strings")
+    tags: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, str):
+            raise ValueError("tags must be a list of strings")
+        tag = raw.strip().lower()
+        if not tag:
+            continue
+        if len(tag) > MAX_TAG_LENGTH:
+            raise ValueError(f"tag must be {MAX_TAG_LENGTH} characters or fewer")
+        if not _TAG_RE.fullmatch(tag):
+            raise ValueError(
+                "tags may only contain letters, digits, '.', '_', ':', '/' and '-'"
+            )
+        tags.add(tag)
+    if len(tags) > MAX_HOST_TAGS:
+        raise ValueError(f"at most {MAX_HOST_TAGS} tags per host")
+    return sorted(tags)
+
+
+def decode_tags(value: object) -> list[str]:
+    """Decode the stored JSON tag column into a normalized list."""
+    if isinstance(value, (list, tuple)):
+        try:
+            return normalize_tags(value)
+        except ValueError:
+            return []
+    if not isinstance(value, str) or not value.strip():
+        return []
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    try:
+        return normalize_tags(parsed)
+    except ValueError:
+        return []
 
 
 def data_dir() -> Path:
@@ -52,8 +123,6 @@ def _require_port(value: object, label: str) -> int:
 
 def _safe_id(host_id: str) -> str:
     """Validate an id before it touches the filesystem (traversal guard)."""
-    import re
-
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", host_id or ""):
         raise ValueError(f"invalid host id: {host_id!r}")
     return host_id
@@ -88,6 +157,7 @@ CREATE TABLE IF NOT EXISTS hosts (
     jump_username TEXT NOT NULL DEFAULT '',
     jump_auth TEXT NOT NULL DEFAULT 'password',
     has_jump_key INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -172,6 +242,7 @@ class Store:
                 ("jump_username", "TEXT NOT NULL DEFAULT ''"),
                 ("jump_auth", "TEXT NOT NULL DEFAULT 'password'"),
                 ("has_jump_key", "INTEGER NOT NULL DEFAULT 0"),
+                ("tags", "TEXT NOT NULL DEFAULT '[]'"),
             ):
                 if column not in existing:
                     conn.execute(f"ALTER TABLE hosts ADD COLUMN {column} {ddl}")
@@ -190,9 +261,12 @@ class Store:
         jump_port: int = 22,
         jump_username: str = "",
         jump_auth: str = "password",
+        tags: object = None,
     ) -> dict:
         """Create or replace a host record (key material untouched).
 
+        ``tags`` replaces the host's tags when supplied; omitting it (None)
+        preserves existing tags on update and initializes a new host empty.
         Raises:
             ValueError: If auth is unknown or a port is outside 1..65535.
         """
@@ -200,22 +274,25 @@ class Store:
             raise ValueError("auth must be 'password' or 'key'")
         if jump_auth not in ("password", "key"):
             raise ValueError("jump_auth must be 'password' or 'key'")
+        normalized_tags = normalize_tags(tags) if tags is not None else None
         port = _require_port(port, "port")
         jump_port = _require_port(jump_port, "jump_port")
         now = time.time()
         hid = host_id or uuid.uuid4().hex[:12]
         with _connect(self.db_path) as conn:
             row = conn.execute(
-                "SELECT has_key, has_jump_key FROM hosts WHERE id = ?", (hid,)
+                "SELECT has_key, has_jump_key, tags FROM hosts WHERE id = ?", (hid,)
             ).fetchone()
             has_key = row["has_key"] if row else 0
             has_jump_key = row["has_jump_key"] if row else 0
+            if normalized_tags is None:
+                normalized_tags = decode_tags(row["tags"]) if row else []
             conn.execute(
                 "INSERT OR REPLACE INTO hosts"
                 " (id, name, hostname, port, username, auth, has_key,"
                 " jump_hostname, jump_port, jump_username, jump_auth,"
-                " has_jump_key, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE("
+                " has_jump_key, tags, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE("
                 "  (SELECT created_at FROM hosts WHERE id = ?), ?), ?)",
                 (
                     hid,
@@ -230,6 +307,7 @@ class Store:
                     jump_username,
                     jump_auth,
                     has_jump_key,
+                    json.dumps(normalized_tags),
                     hid,
                     now,
                     now,
@@ -254,12 +332,21 @@ class Store:
         host: str | None = None,
         since: float | None = None,
         until: float | None = None,
+        tag: str | None = None,
     ) -> list[dict]:
         """Hosts newest first, optionally filtered and paginated.
 
-        ``host`` matches a name or hostname substring. Omitting every
+        ``host`` matches a name or hostname substring. ``tag`` matches one
+        normalized host tag exactly (multiple tags can be supplied to the
+        API as separate filters by calling once per tag). Omitting every
         argument keeps the historical "all hosts" response.
         """
+        tag_filter: str | None = None
+        if tag is not None and tag.strip():
+            normalized = normalize_tags(tag)
+            if len(normalized) != 1:
+                raise ValueError("tag must be a single tag")
+            tag_filter = normalized[0]
         clauses: list[str] = []
         params: list[Any] = []
         if host:
@@ -276,18 +363,25 @@ class Store:
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY created_at DESC"
-        if limit is not None:
-            query += " LIMIT ?"
-            params.append(limit)
-            if offset:
-                query += " OFFSET ?"
+        if tag_filter is None:
+            if limit is not None:
+                query += " LIMIT ?"
+                params.append(limit)
+                if offset:
+                    query += " OFFSET ?"
+                    params.append(offset)
+            elif offset:
+                query += " LIMIT -1 OFFSET ?"
                 params.append(offset)
-        elif offset:
-            query += " LIMIT -1 OFFSET ?"
-            params.append(offset)
         with _connect(self.db_path) as conn:
-            rows = conn.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+            rows = [dict(row) for row in conn.execute(query, params).fetchall()]
+        if tag_filter is not None:
+            rows = [row for row in rows if tag_filter in decode_tags(row.get("tags"))]
+            if offset:
+                rows = rows[offset:]
+            if limit is not None:
+                rows = rows[:limit]
+        return rows
 
     def delete_host(self, host_id: str) -> bool:
         """Delete a host and all its stored key material."""
@@ -675,8 +769,6 @@ class Store:
         finished_at: float | None,
     ) -> None:
         """Persist a finished scan (credentials never included)."""
-        import json
-
         hardening = None
         if report:
             hardening = (report.get("summary") or {}).get("hardening_index")

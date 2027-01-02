@@ -243,14 +243,17 @@ class ApiClient:
         until: str | float | None = None,
         limit: int | None = None,
         offset: int = 0,
+        tag: str | None = None,
     ) -> list[dict[str, Any]]:
         """Saved hosts, metadata only (GET /api/hosts).
 
-        Optional host substring, created-at range and paging.
+        Optional host substring, tag group, created-at range and paging.
         """
         params: dict[str, str] = {}
         if host:
             params["host"] = host
+        if tag:
+            params["tag"] = tag
         if since is not None:
             params["since"] = str(since)
         if until is not None:
@@ -462,9 +465,15 @@ class ApiClient:
         )
         return result
 
-    def fleet(self) -> list[dict[str, Any]]:
-        """Latest score per saved host (GET /api/fleet)."""
-        result: list[dict[str, Any]] = self._request("GET", "/api/fleet")
+    def fleet(self, tag: str | None = None) -> list[dict[str, Any]]:
+        """Latest score per saved host (GET /api/fleet), optionally by tag."""
+        params = {"tag": tag} if tag else None
+        result: list[dict[str, Any]] = self._request("GET", "/api/fleet", params=params)
+        return result
+
+    def fleet_groups(self) -> list[dict[str, Any]]:
+        """Latest-index rollups grouped by host tag (GET /api/fleet/groups)."""
+        result: list[dict[str, Any]] = self._request("GET", "/api/fleet/groups")
         return result
 
     def fleet_health(self, refresh: bool = False) -> list[dict[str, Any]]:

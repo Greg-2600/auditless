@@ -191,6 +191,7 @@ def test_field_rules_and_formula_round_trip() -> None:
             "jump_port": 22,
             "jump_username": "",
             "jump_auth": "password",
+            "tags": [],
         }
     ]
     assert "has_key" not in rendered[0]
