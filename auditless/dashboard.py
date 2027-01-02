@@ -491,6 +491,11 @@ class ScheduleCreate(BaseModel):
         examples=["0 3 * * *"],
         description="5-field cron (minute hour day month weekday).",
     )
+    timezone: str = Field(
+        default="UTC",
+        examples=["UTC", "America/New_York"],
+        description="IANA timezone used for the cron's local wall clock.",
+    )
     profile: str = ""
     webhook_url: str = Field(
         default="",
@@ -511,6 +516,7 @@ class ScheduleUpdate(BaseModel):
 
     name: str | None = None
     cron: str | None = None
+    timezone: str | None = None
     profile: str | None = None
     webhook_url: str | None = None
     notify_on: str | None = None
@@ -525,6 +531,7 @@ class SchedulePublic(BaseModel):
     host_id: str
     name: str
     cron: str
+    timezone: str
     profile: str
     has_webhook: bool
     notify_on: str
@@ -1478,11 +1485,12 @@ run only &mdash; never stored or logged. Binds to localhost; do not expose witho
 <div id="heatdetail" class="hist" style="margin-top:8px"></div>
 </div>
 <div class="card"><h3 style="margin-top:0">Scan schedules</h3>
-<div class="row" style="grid-template-columns:1fr 1fr 140px 120px">
+<div class="row" style="grid-template-columns:1fr 1fr 140px 120px 160px">
 <div><label for="schedhost">Host</label><select id="schedhost"></select></div>
 <div><label for="schedname">Name</label><input id="schedname" placeholder="nightly"></div>
 <div><label for="schedcron">Cron</label><input id="schedcron" value="0 3 * * *"></div>
 <div><label for="schednotify">Notify</label><select id="schednotify"><option value="regression">regression</option><option value="threshold">threshold</option><option value="always">always</option><option value="never">never</option><option value="digest">digest (daily summary)</option></select></div>
+<div><label for="schedtz">Timezone</label><input id="schedtz" value="UTC" placeholder="America/New_York"></div>
 </div>
 <div class="row" style="grid-template-columns:1fr 120px">
 <div><label for="schedhook">Webhook URL (optional, stored server-side, never shown)</label><input id="schedhook" placeholder="https://hooks.example.com/..."></div>
@@ -2088,7 +2096,7 @@ async function loadScheds(){
   const hosts=await api("/api/hosts");
   schedhost.innerHTML=hosts.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("");
   document.getElementById("scheds").innerHTML=s.length?s.map(x=>
-   `<div>${esc(x.name)} &mdash; <code>${esc(x.cron)}</code> &mdash; `+
+   `<div>${esc(x.name)} &mdash; <code>${esc(x.cron)}</code> (${esc(x.timezone)}) &mdash; `+
    `${x.enabled?"enabled":"disabled"} &mdash; notify:${x.notify_on}`+
    `${x.has_webhook?" (webhook)":""} &mdash; next:${x.next_run?new Date(x.next_run*1000).toLocaleString():"?"}`+
    ` <a onclick="runSched('${x.id}')">run now</a> `+
@@ -2097,6 +2105,7 @@ async function loadScheds(){
  catch(e){document.getElementById("scheds").textContent="unavailable"}}
 async function addSched(){
  const b={host_id:schedhost.value,name:schedname.value,cron:schedcron.value,
+  timezone:schedtz.value||"UTC",
   notify_on:schednotify.value,webhook_url:schedhook.value};
  if(schedmin.value)b.min_index=parseInt(schedmin.value,10);
  try{await api("/api/schedules",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -2988,6 +2997,7 @@ def _schedule_public(row: dict) -> SchedulePublic:
         host_id=str(row["host_id"]),
         name=str(row["name"]),
         cron=str(row["cron"]),
+        timezone=str(row.get("timezone") or "UTC"),
         profile=str(row.get("profile") or ""),
         has_webhook=bool(row.get("webhook_url")),
         notify_on=str(row["notify_on"]),
@@ -3863,6 +3873,7 @@ def api_create_schedule(
             data.notify_on,
             data.min_index,
             data.enabled,
+            data.timezone,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
