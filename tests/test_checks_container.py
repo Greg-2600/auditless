@@ -195,6 +195,49 @@ class TestCheckContainerRuntimeSocketExposure(unittest.TestCase):
                 assert result.status == "pass"
                 assert f"(660 root:{group})" in result.details
 
+    def test_docker_and_podman_world_accessible_sockets_fail_in_probe_order(self):
+        """Docker and Podman sockets are both detected in stable path order."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "/var/run/docker.sock 666 root:docker\n"
+                    "/run/podman/podman.sock 666 root:root\n",
+                    "",
+                )
+            ]
+        )
+
+        result = check_container_runtime_socket_exposure(client)
+
+        assert result.status == "fail"
+        assert result.details == (
+            "World-accessible container runtime socket(s): "
+            "/var/run/docker.sock (666 root:docker), "
+            "/run/podman/podman.sock (666 root:root)"
+        )
+        client.run.assert_called_once()
+
+    def test_root_owned_docker_and_podman_sockets_are_reported(self):
+        """Root-equivalent Docker and Podman socket access is recognized."""
+        client = mock_ssh_exec(
+            [
+                (
+                    0,
+                    "/var/run/docker.sock 660 root:docker\n"
+                    "/run/podman/podman.sock 660 root:podman\n",
+                    "",
+                )
+            ]
+        )
+
+        result = check_container_runtime_socket_exposure(client)
+
+        assert result.status == "pass"
+        assert "/var/run/docker.sock (660 root:docker)" in result.details
+        assert "/run/podman/podman.sock (660 root:podman)" in result.details
+        assert "root-equivalent" in result.details
+
     def test_group_writable_root_users_socket_warns(self):
         """Group write outside the trusted runtime groups warns."""
         client = mock_ssh_exec(
@@ -686,6 +729,44 @@ class TestCheckDockerContainerRuntime(unittest.TestCase):
         result = check_docker_container_runtime(client)
         assert result.status == "fail"
         assert "2 privileged containers" in result.details
+
+    def test_missing_and_malformed_privileged_inspect_counts_fail_closed(self):
+        """Missing or non-numeric inspect counts produce a failure result."""
+        for inspect_count in ("", "not-a-count\n"):
+            with self.subTest(inspect_count=inspect_count):
+                client = mock_ssh_exec(
+                    [
+                        (0, "", ""),  # docker info
+                        (0, "1\n", ""),  # running containers
+                        (0, inspect_count, ""),  # privileged inspect count
+                    ]
+                )
+
+                result = check_docker_container_runtime(client)
+
+                assert result.status == "fail"
+                assert "Error checking container runtime security" in result.details
+                assert client.run.call_count == 3
+
+    def test_runtime_findings_have_stable_order(self):
+        """Combined runtime findings retain their documented order."""
+        client = mock_ssh_exec(
+            [
+                (0, "", ""),
+                (0, "150\n", ""),  # excessive container count
+                (0, "2\n", ""),  # privileged containers
+                (0, "1\n", ""),  # host-network containers
+            ]
+        )
+
+        result = check_docker_container_runtime(client)
+
+        assert result.status == "fail"
+        assert result.details == (
+            "Container runtime security issues: 2 privileged containers, "
+            "1 containers using host network, excessive running containers (150)"
+        )
+        assert client.run.call_count == 4
 
     def test_host_network_containers(self):
         """Test some containers using host network."""
